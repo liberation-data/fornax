@@ -122,7 +122,8 @@ A reasoning model, such as Qwen3 or gpt-oss, thinks before it answers. llama.cpp
 keeps that out of the answer, so `fornax chat` shows only the answer; `--think` shows the reasoning too, between
 `<think>` tags, as it comes, and `--no-think` asks the model not to reason at all, where its chat template can turn
 that off (Qwen3.5, Qwen3's hybrids). Other options: `--system`, `--max-tokens`,
-`--temperature`, `--seed`, `--ctx` and `--gpu-layers` (`fornax chat --help`).
+`--temperature`, `--seed`, `--ctx`, `--gpu-layers` and `--engine jitllm`, which runs the model on
+[jitllm](/docs/guides/jitllm/) instead of llama.cpp (`fornax chat --help`).
 
 ## Making things
 

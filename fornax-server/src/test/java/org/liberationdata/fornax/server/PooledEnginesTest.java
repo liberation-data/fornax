@@ -168,5 +168,50 @@ class PooledEnginesTest {
                 .parallel(4).contextSize(0).build());
         assertTrue(e.getMessage().contains("contextSize"), e.getMessage());
         assertEquals(before, reapers.getAsLong(), "no model pool left behind");
+        // jitllm: --parallel, and a missing TornadoVM SDK, are refused there too
+        e = assertThrows(IllegalArgumentException.class, () -> FornaxServer.builder().port(0).hub(hub()).log(s -> {})
+                .parallel(4).contextSize(2048).languageEngine(FornaxServer.LanguageEngine.JITLLM).build());
+        assertTrue(e.getMessage().contains("jitllm"), e.getMessage());
+        String sdk = System.getProperty("fornax.tornadovm.home");
+        System.setProperty("fornax.tornadovm.home", dir.resolve("no-sdk").toString());
+        try {
+            var noSdk = assertThrows(IllegalStateException.class, () -> FornaxServer.builder().port(0).hub(hub()).log(s -> {})
+                    .languageEngine(FornaxServer.LanguageEngine.JITLLM).build());
+            assertTrue(noSdk.getMessage().contains("has no tornado-argfile"), noSdk.getMessage());
+        } finally {
+            if (sdk == null) System.clearProperty("fornax.tornadovm.home"); else System.setProperty("fornax.tornadovm.home", sdk);
+        }
+        assertEquals(before, reapers.getAsLong(), "no model pool left behind");
+    }
+
+    PooledEngines jitllm(boolean allowDownloads, String... models) {
+        return new PooledEngines(hub(), new ModelPool(1L << 30, null), List.of(models), 0, 1, PullListener.NONE, s -> {},
+                allowDownloads, FornaxServer.LanguageEngine.JITLLM);
+    }
+
+    @Test void jitllmRefusesWhatItCantRunBeforeLoadingAnything() {
+        try (var e = jitllm(true)) {
+            e.checkChat("qwen3-4b", false);
+            ApiError vision = assertThrows(ApiError.class, () -> e.checkChat("qwen3-vl-4b", false));
+            assertEquals(400, vision.status);
+            assertTrue(vision.getMessage().contains("vision model"), vision.getMessage());
+            ApiError images = assertThrows(ApiError.class, () -> e.checkChat("qwen3-4b", true));
+            assertEquals(400, images.status);
+            assertTrue(images.getMessage().contains("jitllm"), images.getMessage());
+            assertEquals(1, e.slots(e.find("qwen3-4b", Use.CHAT, false)));
+        }
+        try (var e = jitllm(false, "qwen3-vl-4b")) {   // offline: a download would fail differently
+            ApiError startup = assertThrows(ApiError.class, e::warm);
+            assertTrue(startup.getMessage().contains("vision model"), startup.getMessage());
+        }
+        assertThrows(IllegalArgumentException.class, () -> new PooledEngines(hub(), new ModelPool(1L << 30, null), List.of(),
+                2048, 4, PullListener.NONE, s -> {}, false, FornaxServer.LanguageEngine.JITLLM));
+    }
+
+    /** jitllm reserves an embedding model's whole context when it loads: llama.cpp's embedding default, not 8192. */
+    @Test void aJitllmEmbeddingModelHasLlamaCppsEmbeddingContextAtMost() {
+        assertEquals(2048, PooledEngines.jitllmEmbeddingContext(8192));
+        assertEquals(2048, PooledEngines.jitllmEmbeddingContext(0));   // the model's own would reserve the most
+        assertEquals(512, PooledEngines.jitllmEmbeddingContext(512));
     }
 }
