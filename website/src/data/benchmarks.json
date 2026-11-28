@@ -17,7 +17,7 @@
     {
       "id": "chat",
       "title": "Chat: Qwen3 4B Instruct 2507, Q4_K_M",
-      "note": "A 553-token prompt, then 128 tokens generated after it, all layers on the GPU, llama.cpp's default batch sizes and flash attention. llama-bench's generation test runs at the same depth (-d 553); its time to the first token is the prompt plus one generated token, as Fornax's is.",
+      "note": "A 553-token prompt, then 128 tokens generated after it, all layers on the GPU, llama.cpp's default batch sizes and flash attention. llama-bench's generation test runs at the same depth (-d 553); its time to the first token is the prompt's pass, as Fornax's is (Fornax hands over the first token from that pass, before any one-token decode). Run 2026-11-29, after #170 corrected llama-bench's time to the first token.",
       "columns": [
         "Time to first token",
         "Generation",
@@ -28,8 +28,8 @@
           "runner": "Fornax",
           "engine": "LlamaModel (llama.cpp 22b99122e1)",
           "values": [
-            "0.30 s",
-            "74.9 tok/s",
+            "0.31 s",
+            "70.2 tok/s",
             "3.8 GB"
           ],
           "command": "./gradlew :fornax-bench:benchmarks --args='out/benchmarks chat' -Pllama.bench=<llama-bench>"
@@ -38,8 +38,8 @@
           "runner": "llama-bench",
           "engine": "llama.cpp 22b99122e1",
           "values": [
-            "0.30 s",
-            "73.7 tok/s",
+            "0.29 s",
+            "72.3 tok/s",
             "3.5 GB"
           ],
           "command": "llama-bench -m <Qwen3-4B-Instruct-2507-Q4_K_M.gguf> -p 553 -n 128 -d 0,553 -ngl 99 -r 3 -o json"

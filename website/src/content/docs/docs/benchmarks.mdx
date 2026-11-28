@@ -27,9 +27,9 @@ Engines: llama.cpp <code>{data.machine['llama.cpp']}</code>, stable-diffusion.cp
 
 <BenchTable id="chat" />
 
-Through Fornax, llama.cpp runs as fast as it does in its own benchmark: the first token arrives at the same time, and
-generation is within 2% of it. Fornax's peak memory is a little higher because the model loads with a 4096-token
-context, where llama-bench sizes its own to the test.
+Through Fornax, llama.cpp runs nearly as fast as it does in its own benchmark: the first token arrives about 5% later
+(0.31 s against 0.29 s), and generation is within 3% of it. Fornax's peak memory is a little higher because the model
+loads with a 4096-token context, where llama-bench sizes its own to the test.
 
 ## Serving many clients
 

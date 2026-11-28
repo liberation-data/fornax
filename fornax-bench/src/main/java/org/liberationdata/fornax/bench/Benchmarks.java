@@ -134,7 +134,8 @@ public class Benchmarks {
 
         // The reference: llama.cpp's own benchmark at the pin Fornax builds. Its prompt test runs on an empty context
         // and its generation test after `depth` tokens, as Fornax's did. Time to first token, as Fornax measures it,
-        // is the prompt plus one generated token.
+        // is the prompt's pass alone: fornax_llama_complete samples the first token from it, before any one-token
+        // decode (#170).
         List<String> cmd = List.of(bench, "-m", gguf.toString(), "-p", String.valueOf(depth), "-n", String.valueOf(GEN_TOKENS),
                 "-d", "0," + depth, "-ngl", "99", "-r", String.valueOf(REPS), "-o", "json");
         var ref = GpuMemory.peakDuring(() -> run(cmd));
@@ -156,7 +157,7 @@ public class Benchmarks {
         if (pp <= 0 || tgAtDepth <= 0)
             throw new IllegalStateException("llama-bench gave no prompt test at depth 0 or no generation test at depth " + depth + ":\n" + json);
         Map<String, Double> m = new LinkedHashMap<>();
-        m.put("timeToFirstTokenSeconds", depth / pp + 1 / tgAtDepth);
+        m.put("timeToFirstTokenSeconds", depth / pp);
         m.put("genTokensPerSecond", tgAtDepth);
         m.put("promptTokensPerSecond", pp);
         return m;

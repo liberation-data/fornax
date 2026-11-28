@@ -29,7 +29,8 @@ class BenchmarksTest {
         Map<String, Double> m = Benchmarks.llamaBench(LLAMA_BENCH, 553);
         assertEquals(2000.0, m.get("promptTokensPerSecond"));
         assertEquals(75.0, m.get("genTokensPerSecond"));
-        assertEquals(553 / 2000.0 + 1 / 75.0, m.get("timeToFirstTokenSeconds"), 1e-12);
+        // the prompt's pass alone: Fornax hands over the first token before any one-token decode (#170)
+        assertEquals(553 / 2000.0, m.get("timeToFirstTokenSeconds"), 1e-12);
     }
 
     @Test
