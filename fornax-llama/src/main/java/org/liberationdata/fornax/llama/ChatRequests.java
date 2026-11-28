@@ -21,8 +21,8 @@ final class ChatRequests {
     }
 
     /**
-     * The request for {@link LlamaModel#chat} when it goes through chatJson: with {@code thinking} false (chat's
-     * sampling, the template's thinking off), or with audio, which only chatJson's path takes.
+     * The request for {@link LlamaModel#chat}, which goes through chatJson: chat's sampling, and the template's
+     * thinking off when {@code thinking} is false.
      */
     static String chat(List<Message> messages, Options o, List<Image> images, List<Audio> audio) {
         return chat(messages, o, images, audio, false);

@@ -21,6 +21,15 @@
 
 ### Added
 
+- `fornax server`: an OpenAI-compatible HTTP API over the engines, JDK only (#65, #101, #113).
+- The `fornax` command line: published with its natives and a JBang catalog (#70), with `image`, `song`, `speak`,
+  `transcribe` and `see` beside `chat` and `test`, each downloading its model on first use (#64).
+- Slots: a language model with slots decodes several requests together, in process, in a worker or through `Dispatch`
+  and `ModelPool`, and `fornax server --parallel` serves them (#92, #94, #100, #102).
+- Windows natives, built in MSYS2's MinGW-w64 (#95).
+- Studio's server gets models from the catalogue, with progress, cancel and gated repos' terms (#61).
+- Embeddings report the tokens they took (#114).
+- A JSON schema past what llama.cpp's grammar takes is refused before the engine (#125).
 - `Options.withThinking(false)`, and `--no-think` for `fornax chat` and `fornax see`, to ask a model to answer without
   reasoning (#148).
 - `chat_template_kwargs` and `reasoning_effort` in `chatJson` requests and on the OpenAI-compatible server (#164).
@@ -35,6 +44,9 @@
 
 ### Fixed
 
+- Embeddings and reranking default to a 2048-token context, as llama-embedding does (#105).
+- On Metal, a process no longer aborts at exit on leftover residency sets (#107).
+- Long LTX clips survive amdgpu's job timeout: stable-diffusion.cpp splits long GPU dispatches (#97).
 - Vulkan flash attention keeps its output accumulator in f32, which fixes hazy long LTX clips (#112, #169).
 - ACE-Step's LM cache is cleared between songs, so a request repeats in one process (#176).
 

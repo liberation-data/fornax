@@ -234,7 +234,9 @@ surprises you.
 
 - **`chatJson`'s stream callback only fires on content.** Reasoning and tool-call tokens add no content, so a callback
   that only sees content can't stop them. The shim calls it with an empty piece for those tokens, which LlamaModel
-  doesn't pass on but uses to check for a cancel.
+  doesn't pass on but uses to check for a cancel. With `"stream_reasoning": true` (LlamaModel's chat with an
+  onReasoning) it is called with the reasoning too, each piece marked by a leading 0x01 byte that ChatRequests.demux
+  takes off.
 - **Upcalls must not throw.** An exception that escapes an FFM upcall can't unwind through C++ frames: the JVM prints
   "Unrecoverable uncaught exception encountered" and exits. Every Fornax upcall catches it and stops the engine instead.
 

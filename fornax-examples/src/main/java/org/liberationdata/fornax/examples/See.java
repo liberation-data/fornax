@@ -45,6 +45,7 @@ public class See {
                     System.out.print(piece);
                 });
                 long end = System.nanoTime();
+                if (first[0] == 0) first[0] = end;   // no answer streamed: all reasoning, or nothing
                 double ttft = (first[0] - g0) / 1e9, gen = (end - first[0]) / 1e9;
                 System.out.printf("%n[fornax] %d prompt tokens (with the image) read in %.2fs; %d tokens generated in %.1fs (%.1f tok/s)%n",
                         r.promptTokens(), ttft, r.generatedTokens(), gen, Math.max(0, r.generatedTokens() - 1) / Math.max(gen, 1e-9));

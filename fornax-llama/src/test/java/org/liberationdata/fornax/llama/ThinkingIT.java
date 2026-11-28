@@ -65,8 +65,10 @@ class ThinkingIT {
         assertFalse(r.text().contains("<think>") || r.text().contains("</think>"), r.text());
         assertTrue(r.text().toLowerCase().contains("fornax"), r.text());
         assertFalse(r.reasoning().isBlank(), "no reasoning: " + r);
-        assertEquals(r.text(), answer.toString());
-        assertEquals(r.reasoning(), reasoning.toString());
+        // streamed as produced; the parser holds back a partial tag at the very end, which only the result has
+        assertFalse(answer.isEmpty() || reasoning.isEmpty(), r.toString());
+        assertTrue(r.text().startsWith(answer.toString().strip()), answer + " / " + r.text());
+        assertTrue(r.reasoning().startsWith(reasoning.toString().strip()), reasoning + " / " + r.reasoning());
         assertEquals(r.text(), m.chat(ASK, Options.DEFAULT.withTemperature(0).withMaxTokens(512)).text());   // with no consumers too
     }
 

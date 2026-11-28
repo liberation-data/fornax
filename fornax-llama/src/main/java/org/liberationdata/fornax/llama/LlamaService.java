@@ -8,7 +8,6 @@ import org.liberationdata.fornax.WorkerService;
 import org.liberationdata.fornax.llama.LlamaModel.EmbedOptions;
 import org.liberationdata.fornax.llama.LlamaModel.Embeddings;
 import org.liberationdata.fornax.llama.LlamaModel.Image;
-import org.liberationdata.fornax.llama.LlamaModel.Message;
 import org.liberationdata.fornax.llama.LlamaModel.Mode;
 import org.liberationdata.fornax.llama.LlamaModel.Options;
 import org.liberationdata.fornax.llama.LlamaModel.Result;
@@ -49,11 +48,6 @@ public final class LlamaService implements WorkerService {
             case "info" -> new Wire.Out().bool(model.supportsVision())
                     .integer(model.mode() == Mode.EMBED ? model.embeddingSize() : 0)
                     .bool(model.supportsAudio()).integer(model.audioSampleRate()).toBytes();
-            case "chat" -> {
-                List<Message> messages = messages(in);
-                Options o = options(in);
-                yield result(model.chatOn(call, messages, o, in.bool() ? pieces(events) : null));
-            }
             case "chatJson" -> {
                 String request = in.string();
                 List<Image> images = images(in);
@@ -89,16 +83,6 @@ public final class LlamaService implements WorkerService {
     static byte[] config(String gguf, String mmproj, Mode mode, int gpuLayers, int contextSize, int slots) {
         return new Wire.Out().string(gguf).string(mmproj).string(mode.name()).integer(gpuLayers).integer(contextSize)
                 .integer(slots).toBytes();
-    }
-
-    /** A message's audio isn't sent: a chat with audio goes to the worker as chatJson (LlamaModel.chatOn). */
-    static byte[] chatArgs(List<Message> messages, Options o, boolean stream) {
-        Wire.Out out = new Wire.Out().integer(messages.size());
-        for (Message m : messages) {
-            out.string(m.role()).string(m.content());
-            images(out, m.images());
-        }
-        return options(out, o).bool(stream).toBytes();
     }
 
     /** audio goes as mono: the parent has already mixed it down and resampled it to the model's rate. */
@@ -216,15 +200,8 @@ public final class LlamaService implements WorkerService {
         return images;
     }
 
-    static List<Message> messages(Wire.In in) {
-        int n = in.integer();
-        List<Message> messages = new ArrayList<>(n);
-        for (int i = 0; i < n; i++) messages.add(new Message(in.string(), in.string(), images(in)));
-        return messages;
-    }
-
-    // Options.thinking isn't sent: a chat with it off goes to the worker as chatJson (LlamaModel.chatOn), and
-    // complete has no template to turn it off in.
+    // Options.thinking isn't sent: every chat goes to the worker as chatJson (LlamaModel.chatOn), and complete has no
+    // template to turn it off in.
     private static Wire.Out options(Wire.Out out, Options o) {
         return out.integer(o.maxTokens()).floatValue(o.temperature()).floatValue(o.topP()).floatValue(o.minP()).integer(o.seed());
     }
