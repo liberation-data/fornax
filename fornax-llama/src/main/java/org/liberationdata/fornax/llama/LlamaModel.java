@@ -284,6 +284,30 @@ public final class LlamaModel implements AutoCloseable {
          */
         OCRIA_1("llamaindex/OCRia-1-GGUF", "OCRia-1-Q8_0.gguf", "mmproj-OCRia-1-f16.gguf"),
         /**
+         * Qwen3.5 4B (Q4_K_M): chat and images, a hybrid thinker. With thinking on it can reason until maxTokens runs
+         * out, so ask it with {@link Options#withThinking withThinking(false)} unless the reasoning is what you want.
+         * Apache-2.0.
+         */
+        QWEN3_5_4B("unsloth/Qwen3.5-4B-GGUF", "Qwen3.5-4B-Q4_K_M.gguf", "mmproj-F16.gguf"),
+        /** Qwen3.5 9B (Q4_K_M): as {@link #QWEN3_5_4B}, larger; thinking off for direct answers. Apache-2.0. */
+        QWEN3_5_9B("unsloth/Qwen3.5-9B-GGUF", "Qwen3.5-9B-Q4_K_M.gguf", "mmproj-F16.gguf"),
+        /**
+         * Google Gemma 4 26B-A4B (UD-Q4_K_M, about 17 GB): a mixture of experts with about 4B parameters active per
+         * token, chat and images, for 32 GB machines. Apache-2.0.
+         */
+        GEMMA4_26B("unsloth/gemma-4-26B-A4B-it-GGUF", "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf", "mmproj-F16.gguf"),
+        /**
+         * Thinking Machines Inkling-2-Mini (26B, Q8_0, about 28 GB): chat and images, a 1M-token context; it reasons
+         * before answering whatever {@link Options#withThinking} says. Apache-2.0.
+         */
+        INKLING_2_MINI("ggml-org/Inkling-2-Mini-GGUF", "Inkling-2-Mini-Q8_0.gguf", "mmproj-Inkling-2-Mini-Q8_0.gguf"),
+        /**
+         * OpenAI gpt-oss-120b (MXFP4, 63 GB): text only; a mixture of experts with about 5B parameters active per token,
+         * for 128 GB machines (it needs about 65 GB of GPU memory). It reasons before answering, for as long as
+         * {@link Options#withReasoningEffort} says: "low", "medium" (its default) or "high". Apache-2.0.
+         */
+        GPT_OSS_120B("ggml-org/gpt-oss-120b-GGUF", "gpt-oss-120b-MXFP4.gguf", null),
+        /**
          * Qwen3-Embedding 0.6B (Q8_0): 1024-dimension text embeddings, 100+ languages; load it in {@link Mode#EMBED}.
          * Queries take an instruction ({@link EmbedOptions#query}); documents don't. Apache-2.0.
          */
@@ -361,18 +385,35 @@ public final class LlamaModel implements AutoCloseable {
      * <p>{@code thinking} false asks a model whose chat template can turn its reasoning off (Qwen3.5, Qwen3's hybrids,
      * OCRia-1) to answer without it, as {@code "enable_thinking": false} does in a {@link #chatJson} request. A model
      * with no such switch ignores it. true, the default, leaves the template as it is.
+     *
+     * <p>{@code reasoningEffort} is how long a model whose template takes it reasons: "low", "medium" or "high"
+     * (gpt-oss). null, the default, leaves it to the template; a model whose template doesn't take it ignores it.
      */
-    public record Options(int maxTokens, float temperature, float topP, float minP, int seed, boolean thinking) {
-        public static final Options DEFAULT = new Options(512, 0.7f, 0.9f, 0.05f, -1, true);
-        /** Thinking left to the template, as {@link #DEFAULT} has it. */
-        public Options(int maxTokens, float temperature, float topP, float minP, int seed) {
-            this(maxTokens, temperature, topP, minP, seed, true);
+    public record Options(int maxTokens, float temperature, float topP, float minP, int seed, boolean thinking,
+                          String reasoningEffort) {
+        public static final Options DEFAULT = new Options(512, 0.7f, 0.9f, 0.05f, -1, true, null);
+        /** The efforts a template takes; others are refused here, before the engine. */
+        static final java.util.Set<String> EFFORTS = java.util.Set.of("low", "medium", "high");
+
+        public Options {
+            if (reasoningEffort != null && !EFFORTS.contains(reasoningEffort))
+                throw new IllegalArgumentException("reasoningEffort is low, medium or high (or null), not " + reasoningEffort);
         }
-        public Options withSeed(int s) { return new Options(maxTokens, temperature, topP, minP, s, thinking); }
-        public Options withMaxTokens(int n) { return new Options(n, temperature, topP, minP, seed, thinking); }
-        public Options withTemperature(float t) { return new Options(maxTokens, t, topP, minP, seed, thinking); }
+        /** Thinking and effort left to the template, as {@link #DEFAULT} has them. */
+        public Options(int maxTokens, float temperature, float topP, float minP, int seed) {
+            this(maxTokens, temperature, topP, minP, seed, true, null);
+        }
+        /** Effort left to the template. */
+        public Options(int maxTokens, float temperature, float topP, float minP, int seed, boolean thinking) {
+            this(maxTokens, temperature, topP, minP, seed, thinking, null);
+        }
+        public Options withSeed(int s) { return new Options(maxTokens, temperature, topP, minP, s, thinking, reasoningEffort); }
+        public Options withMaxTokens(int n) { return new Options(n, temperature, topP, minP, seed, thinking, reasoningEffort); }
+        public Options withTemperature(float t) { return new Options(maxTokens, t, topP, minP, seed, thinking, reasoningEffort); }
         /** false: answer without reasoning, where the model's template can turn it off. */
-        public Options withThinking(boolean on) { return new Options(maxTokens, temperature, topP, minP, seed, on); }
+        public Options withThinking(boolean on) { return new Options(maxTokens, temperature, topP, minP, seed, on, reasoningEffort); }
+        /** "low", "medium" or "high": how long to reason, where the model's template takes it (gpt-oss); null for its own. */
+        public Options withReasoningEffort(String effort) { return new Options(maxTokens, temperature, topP, minP, seed, thinking, effort); }
     }
 
     /**

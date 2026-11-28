@@ -67,6 +67,16 @@ public final class ModelCatalog {
 
     private static boolean distilled(ModelSet m) { return m.id().equals("z-image-turbo") || m.id().equals("ernie-image-turbo"); }
 
+    /**
+     * Whether a model's thinking is better off by default, where the CLI and Studio ask it: OCRia-1 writes the page
+     * twice with it on, and Qwen3.5 can reason until it runs out of tokens. id is a set's id or alias; null is false.
+     */
+    public static boolean thinksTooLong(String id) {
+        return byName(id == null ? "" : id).map(m -> THINKS_TOO_LONG.contains(m.id())).orElse(false);
+    }
+
+    private static final java.util.Set<String> THINKS_TOO_LONG = java.util.Set.of("ocria-1", "qwen3.5-4b", "qwen3.5-9b");
+
     private static List<ModelSet> build() {
         List<ModelSet> l = new ArrayList<>();
 
@@ -75,6 +85,9 @@ public final class ModelCatalog {
                 Part.of("gguf", "Qwen/Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q8_0.gguf")));
         l.add(ModelSet.of("qwen3-4b", Kind.CHAT, "Qwen3 4B Instruct 2507", "llama.cpp",
                 Part.of("gguf", "unsloth/Qwen3-4B-Instruct-2507-GGUF", "Qwen3-4B-Instruct-2507-Q4_K_M.gguf")));
+        // gpt-oss-120b: 63 GB, for 128 GB machines; it reasons first, as long as its reasoning effort says
+        l.add(ModelSet.of("gpt-oss-120b", Kind.CHAT, "gpt-oss-120b", "llama.cpp",
+                Part.of("gguf", "ggml-org/gpt-oss-120b-GGUF", "gpt-oss-120b-MXFP4.gguf")));
 
         // vision (llama.cpp with mtmd): LlamaModel.Weights
         l.add(ModelSet.of("qwen3-vl-4b", Kind.VISION, "Qwen3-VL 4B", "llama.cpp",
@@ -93,6 +106,16 @@ public final class ModelCatalog {
                 Part.of("gguf", "llamaindex/OCRia-1-GGUF", "OCRia-1-Q8_0.gguf"),
                 Part.of("mmproj", "llamaindex/OCRia-1-GGUF", "mmproj-OCRia-1-f16.gguf"))
                 .withLicense(OCRIA_LICENSE).withAliases("vision:ocria-1"));
+        // chat and images both, so the CLI's chat takes them as its own: Qwen3.5 (thinking off by default, see
+        // thinksTooLong), Gemma 4 26B-A4B and Inkling-2-Mini (for 32 GB machines)
+        for (String[] v : List.of(
+                new String[] {"qwen3.5-4b", "Qwen3.5 4B", "unsloth/Qwen3.5-4B-GGUF", "Qwen3.5-4B-Q4_K_M.gguf", "mmproj-F16.gguf"},
+                new String[] {"qwen3.5-9b", "Qwen3.5 9B", "unsloth/Qwen3.5-9B-GGUF", "Qwen3.5-9B-Q4_K_M.gguf", "mmproj-F16.gguf"},
+                new String[] {"gemma4-26b", "Gemma 4 26B-A4B", "unsloth/gemma-4-26B-A4B-it-GGUF", "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf", "mmproj-F16.gguf"},
+                new String[] {"inkling-2-mini", "Inkling-2-Mini", "ggml-org/Inkling-2-Mini-GGUF", "Inkling-2-Mini-Q8_0.gguf",
+                        "mmproj-Inkling-2-Mini-Q8_0.gguf"}))
+            l.add(ModelSet.of(v[0], Kind.VISION, v[1], "llama.cpp", Part.of("gguf", v[2], v[3]), Part.of("mmproj", v[2], v[4]))
+                    .withAliases("vision:" + v[0]));
 
         // speech (llama.cpp text to speech): TtsModel.Weights.KOKORO, the default voice model
         l.add(ModelSet.of("kokoro", Kind.SPEECH, "Kokoro 82M", "llama.cpp",

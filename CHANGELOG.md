@@ -32,7 +32,11 @@
 - A JSON schema past what llama.cpp's grammar takes is refused before the engine (#125).
 - `Options.withThinking(false)`, and `--no-think` for `fornax chat` and `fornax see`, to ask a model to answer without
   reasoning (#148).
-- `chat_template_kwargs` and `reasoning_effort` in `chatJson` requests and on the OpenAI-compatible server (#164).
+- `chat_template_kwargs` and `reasoning_effort` in `chatJson` requests and on the OpenAI-compatible server (#164), and
+  `Options.withReasoningEffort` with `--effort` in the CLI (#158).
+- Larger chat and vision models in the catalogue: Qwen3.5 4B and 9B (thinking off by default in the CLI and Studio, as
+  they can reason until the token limit), Gemma 4 26B-A4B and Inkling-2-Mini (32 GB machines), and gpt-oss-120b
+  (about 65 GB) (#149, #150, #151, #158).
 - Audio input in `LlamaModel`, for speech recognition through llama.cpp's mtmd (#168).
 - Catalogue additions:
   - OCRia-1, with its licence flagged (#147);

@@ -41,7 +41,8 @@ final class See {
               --seed N             default random
               --ctx N              context size in tokens, the image's included (default 8192; 0 = the model's own)
               --gpu-layers N       layers to offload (default -1 = all)
-              --think              show the model's reasoning, between <think> tags
+              --think              show the model's reasoning, between <think> tags (and let Qwen3.5 reason, which
+                                   it doesn't by default, as it can reason until --max-tokens runs out)
               --no-think           answer without reasoning (Qwen3.5, Qwen3's hybrids; others ignore it)""".formatted(QUESTION, TRANSCRIBE,
             Models.ids(Kind.VISION));
 
@@ -57,7 +58,7 @@ final class See {
             throw new UsageException(spec + " needs its mmproj (the vision encoder): --mmproj org/name:mmproj-file.gguf or a path");
         var m = Models.fetch(spec, Kind.VISION, "see", true, hub, err, Main.terminal());
         String alias = m.set() == null ? null : m.set().id();
-        var o = options(given, alias);
+        var o = options(given, alias, a.has("think"));
         Path mmproj = mmprojSpec != null ? Models.fetch(mmprojSpec, Kind.VISION, "see --mmproj", true, hub, err, Main.terminal()).file("gguf")
                 : m.file("mmproj");
 
@@ -83,12 +84,9 @@ final class See {
 
     static boolean isOcria(String alias) { return "ocria-1".equals(alias); }
 
-    /**
-     * The options given, with thinking always off for OCRia-1, which writes the page twice with it on (in its think
-     * block, then again).
-     */
-    static LlamaModel.Options options(LlamaModel.Options given, String alias) {
-        return isOcria(alias) ? given.withThinking(false) : given;
+    /** The options given, for this catalogue model: {@link Chat#forModel}. */
+    static LlamaModel.Options options(LlamaModel.Options given, String alias, boolean think) {
+        return Chat.forModel(given, alias, think);
     }
 
     private static LlamaModel.Image read(Path file) {

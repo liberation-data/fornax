@@ -202,12 +202,27 @@ class CommandsTest {
     }
 
     @Test
+    void effortIsLowMediumOrHigh() {
+        assertNull(Chat.options(Args.parse(List.of(), Chat.OPTIONS, Chat.FLAGS)).reasoningEffort());
+        assertEquals("low", Chat.options(Args.parse(List.of("--effort", "low"), Chat.OPTIONS, Chat.FLAGS)).reasoningEffort());
+        var e = assertThrows(Args.UsageException.class, () -> Chat.options(Args.parse(List.of("--effort", "max"), Chat.OPTIONS, Chat.FLAGS)));
+        assertTrue(e.getMessage().contains("low, medium or high"), e.getMessage());
+    }
+
+    @Test
     void noThinkTurnsThinkingOffAndItIsOnOtherwise() {
         assertTrue(Chat.options(Args.parse(List.of(), Chat.OPTIONS, Chat.FLAGS)).thinking());
         assertFalse(Chat.options(Args.parse(List.of("--no-think"), Chat.OPTIONS, Chat.FLAGS)).thinking());
         assertFalse(Chat.options(Args.parse(List.of("--no-think", "--think"), See.OPTIONS, See.FLAGS)).thinking());
-        assertFalse(See.options(Options.DEFAULT, "ocria-1").thinking());   // always off for it
-        assertTrue(See.options(Options.DEFAULT, "qwen3-vl-4b").thinking());
+        assertFalse(See.options(Options.DEFAULT, "ocria-1", false).thinking());   // always off for it
+        assertFalse(See.options(Options.DEFAULT, "ocria-1", true).thinking());    // --think too
+        assertTrue(See.options(Options.DEFAULT, "qwen3-vl-4b", false).thinking());
+        // Qwen3.5 can reason until it runs out of tokens: off unless --think asks for the reasoning
+        assertFalse(Chat.forModel(Options.DEFAULT, "qwen3.5-4b", false).thinking());
+        assertFalse(Chat.forModel(Options.DEFAULT, "vision:qwen3.5-9b", false).thinking());
+        assertTrue(Chat.forModel(Options.DEFAULT, "qwen3.5-4b", true).thinking());
+        assertTrue(Chat.forModel(Options.DEFAULT, null, false).thinking());   // a GGUF by path: as given
+        assertTrue(Chat.forModel(Options.DEFAULT, "gpt-oss-120b", false).thinking());
     }
 
     @Test

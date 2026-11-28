@@ -4,6 +4,7 @@ import org.liberationdata.fornax.hub.ModelSet.Kind;
 
 import org.liberationdata.fornax.cli.Args.UsageException;
 import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.jitllm.JitLlmModel;
 import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.llama.LlamaModel.Message;
@@ -22,7 +23,7 @@ import java.util.function.Consumer;
 
 /** {@code fornax chat}: one-shot or interactive streaming chat with a GGUF model. */
 final class Chat {
-    static final Set<String> OPTIONS = Set.of("system", "max-tokens", "temperature", "seed", "ctx", "gpu-layers", "engine");
+    static final Set<String> OPTIONS = Set.of("system", "max-tokens", "temperature", "seed", "ctx", "gpu-layers", "engine", "effort");
     static final Set<String> FLAGS = Set.of("think", "no-think");
 
     static final String USAGE = """
@@ -46,12 +47,30 @@ final class Chat {
               --gpu-layers N       layers to offload (default -1 = all; llama.cpp only, refused with jitllm)
               --engine E           llama.cpp (default) or jitllm, a Java engine on the GPU through TornadoVM
                                    (needs TORNADOVM_HOME; language models only, no images)
-              --think              show the model's reasoning, between <think> tags
-              --no-think           answer without reasoning (Qwen3.5, Qwen3's hybrids; others ignore it)""";
+              --think              show the model's reasoning, between <think> tags (and let Qwen3.5 reason, which
+                                   it doesn't by default, as it can reason until --max-tokens runs out)
+              --no-think           answer without reasoning (Qwen3.5, Qwen3's hybrids; others ignore it)
+              --effort E           low, medium or high: how long gpt-oss reasons (default its own, medium; llama.cpp
+                                   only, refused with jitllm)""";
 
     static Options options(Args a) {
-        return new Options(a.intOption("max-tokens", 1024), a.floatOption("temperature", 0.7f),
-                Options.DEFAULT.topP(), Options.DEFAULT.minP(), a.intOption("seed", -1), !a.has("no-think"));
+        try {
+            return new Options(a.intOption("max-tokens", 1024), a.floatOption("temperature", 0.7f),
+                    Options.DEFAULT.topP(), Options.DEFAULT.minP(), a.intOption("seed", -1), !a.has("no-think"),
+                    a.option("effort", null));
+        } catch (IllegalArgumentException e) {
+            throw new UsageException("--effort is low, medium or high, not " + a.option("effort", null));
+        }
+    }
+
+    /**
+     * The options for a catalogue model: thinking off where it is better off by default ({@link
+     * ModelCatalog#thinksTooLong}) unless --think asks for the reasoning, and always for OCRia-1, which writes the page
+     * twice with it on (in its think block, then again). alias is the set's id, or null for a GGUF by path or reference.
+     */
+    static Options forModel(Options given, String alias, boolean think) {
+        if ("ocria-1".equals(alias) || ModelCatalog.thinksTooLong(alias) && !think) return given.withThinking(false);
+        return given;
     }
 
     static int run(Args a, FornaxHub hub, BufferedReader in, PrintStream out, PrintStream err) throws IOException {
@@ -60,6 +79,8 @@ final class Chat {
         Engine engine = engine(a);
         if (engine == Engine.JITLLM && a.option("gpu-layers", null) != null)
             throw new UsageException("--gpu-layers is for llama.cpp; jitllm runs every layer on the GPU");
+        if (engine == Engine.JITLLM && a.option("effort", null) != null)
+            throw new UsageException("--effort is for llama.cpp; jitllm doesn't pass a reasoning effort on");
         // jitllm runs language models only: a vision model is refused first, then a missing SDK, both before any
         // download
         var kinds = engine == Engine.JITLLM ? java.util.EnumSet.of(Kind.CHAT)
@@ -70,16 +91,18 @@ final class Chat {
             catch (IllegalStateException e) { throw new Main.Failure(e.getMessage()); }
         }
         // downloaded first when it isn't in the cache; a model of another kind is refused before that
-        Path gguf = Models.fetch(spec, kinds, "chat", true, hub, err, Main.terminal()).file("gguf");
+        Options given = options(a);   // a bad option is refused before a download
+        var fetched = Models.fetch(spec, kinds, "chat", true, hub, err, Main.terminal());
+        Path gguf = fetched.file("gguf");
         String prompt = String.join(" ", a.rest(1));
         boolean interactive = prompt.isBlank() && Main.terminal();
         if (prompt.isBlank() && !interactive) {
             prompt = readAll(in);
             if (prompt.isBlank()) throw new UsageException("no prompt (give one, or pipe it on stdin)");
         }
-        Options o = options(a);
         String system = a.option("system", null);
         boolean think = a.has("think");
+        Options o = forModel(given, fetched.set() == null ? null : fetched.set().id(), think);
 
         err.println("[fornax] loading " + gguf);
         long t0 = System.nanoTime();

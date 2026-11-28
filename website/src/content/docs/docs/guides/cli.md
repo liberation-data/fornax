@@ -121,9 +121,10 @@ progress line as `fornax pull`, and refuse one of another kind before downloadin
 A reasoning model, such as Qwen3 or gpt-oss, thinks before it answers. llama.cpp's parser for the model's chat format
 keeps that out of the answer, so `fornax chat` shows only the answer; `--think` shows the reasoning too, between
 `<think>` tags, as it comes, and `--no-think` asks the model not to reason at all, where its chat template can turn
-that off (Qwen3.5, Qwen3's hybrids). Other options: `--system`, `--max-tokens`,
-`--temperature`, `--seed`, `--ctx`, `--gpu-layers` and `--engine jitllm`, which runs the model on
-[jitllm](/docs/guides/jitllm/) instead of llama.cpp (`fornax chat --help`).
+that off (Qwen3.5, Qwen3's hybrids). Qwen3.5 is asked with thinking off unless `--think` is given, as it can reason until
+`--max-tokens` runs out. `--effort low`, `medium` or `high` sets how long gpt-oss reasons. Other options: `--system`,
+`--max-tokens`, `--temperature`, `--seed`, `--ctx`, `--gpu-layers` and `--engine jitllm`, which runs the model on
+[jitllm](/docs/guides/jitllm/) instead of llama.cpp, with neither `--gpu-layers` nor `--effort` (`fornax chat --help`).
 
 ## Making things
 
@@ -176,7 +177,8 @@ chat model and names the image models.
   `qwen3-asr-1.7b`, through llama.cpp: they time no words, so `--words` and `--language` are refused with them, and
   audio over 4 minutes is cut at pauses and heard a piece at a time
   ([Which to use](/docs/guides/speech-to-text/#which-to-use)).
-- **see** takes a vision alias (`qwen3-vl-4b`, `paddleocr-vl`, `medgemma-4b`, `ocria-1`), or a GGUF by reference or path with
+- **see** takes a vision alias (`qwen3-vl-4b`, `paddleocr-vl`, `medgemma-4b`, `ocria-1`, `qwen3.5-4b`, `qwen3.5-9b`,
+  `gemma4-26b`, `inkling-2-mini`), or a GGUF by reference or path with
   its `--mmproj`, an image (PNG, JPEG, BMP or GIF) and a question, and streams the answer as `chat` does, with
   `chat`'s options. Without a question it asks "Describe this image.", or for `paddleocr-vl` "OCR:", which reads
   the image's text out. For `ocria-1` it asks "Transcribe this page in markdown.", and turns its thinking off, which
