@@ -1186,7 +1186,9 @@ const theme = 'vitesse-dark';
                 }
             }
             // The hero's fire: the loop loads only where it will play (not on phones, with reduced motion or Save-Data),
-            // plays while the hero is in view, and fades in over the still photo once it's playing.
+            // plays while the hero is in view and the page is showing, and fades in over the still photo once it's
+            // playing. The browser pauses it while the tab or window is hidden; coming back plays it again at once,
+            // rather than waiting for the next scroll or mouse move.
             {
                 const video = document.querySelector<HTMLVideoElement>('.hero > .hero-fire');
                 const still = matchMedia('(prefers-reduced-motion: reduce), (max-width: 800px)');
@@ -1194,7 +1196,7 @@ const theme = 'vitesse-dark';
                 if (video && !saveData) {
                     let inView = false, loaded = false;
                     const sync = () => {
-                        if (still.matches || !inView) { video.pause(); return; }
+                        if (still.matches || !inView || document.hidden) { video.pause(); return; }
                         if (!loaded) {
                             loaded = true;
                             for (const [src, type] of [['/video/hero-fire.webm', 'video/webm'], ['/video/hero-fire.mp4', 'video/mp4']]) {
@@ -1209,6 +1211,8 @@ const theme = 'vitesse-dark';
                     };
                     video.addEventListener('playing', () => video.classList.add('on'));
                     new IntersectionObserver((entries) => { inView = entries.some((it) => it.isIntersecting); sync(); }).observe(video);
+                    document.addEventListener('visibilitychange', sync);
+                    addEventListener('pageshow', sync);   // back to the page from the back/forward cache
                     still.addEventListener('change', () => { if (still.matches) video.classList.remove('on'); sync(); });
                 }
             }
