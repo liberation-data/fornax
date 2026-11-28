@@ -34,6 +34,17 @@ class TranscribeIT {
         narration = Stream.of("videos/explainer/narration", "../videos/explainer/narration").map(Path::of)
                 .filter(Files::isDirectory).findFirst().orElse(null);
         assumeTrue(narration != null, "the explainer's narration isn't in this checkout");
+        assumeTrue(llamaLoads(), "libfornax_llama isn't built for this checkout, or has no GPU to run on");
+    }
+
+    /** Whether llama.cpp's library loads here: a checkout with the models but no natives built skips rather than fails. */
+    static boolean llamaLoads() {
+        try {
+            org.liberationdata.fornax.NativeLibrary.load("fornax_llama");
+            return true;
+        } catch (UnsatisfiedLinkError e) {
+            return false;
+        }
     }
 
     final ByteArrayOutputStream out = new ByteArrayOutputStream(), err = new ByteArrayOutputStream();
