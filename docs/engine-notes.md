@@ -154,7 +154,8 @@ surprises you.
   memsets, each its own submission) and 13 ms on ROCm, for a request that gives its metadata (one that has the LM
   write it uses the sets twice, so twice that). `AceStepRepeatIT` generates a request twice and compares the
   codes. Whether a request shows it depends on where the window's padding falls; the benchmark's request repeated on
-  HIP and Metal before the fix. Upstream master (973517b) still skips the rezero; not yet reported there.
+  HIP and Metal before the fix. Upstream master (973517b) still skips the rezero; offered there as
+  [ServeurpersoCom/acestep.cpp#136](https://github.com/ServeurpersoCom/acestep.cpp/pull/136).
 
 ## whisper.cpp (fornax-whisper)
 

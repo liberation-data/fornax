@@ -9,8 +9,8 @@ run twice on one loaded model gave two songs: diverging at code 4 on Vulkan and 
 ace-server --keep-loaded, and in Fornax (fornax#171). Clearing the cache between the two calls gave the first song's
 codes back. The set is now zeroed on reset when it was used: 1.15 GB per set for the 4B LM at max_seq 8192, two sets per
 generation with CFG, about 72 ms per generation on Vulkan (Radeon 8060S) and 13 ms on ROCm. Upstream
-ServeurpersoCom/acestep.cpp master (973517b, 2026-11-17) still skips the rezero; not yet reported there. Drop this once
-the pinned engine has a fix.
+ServeurpersoCom/acestep.cpp master (973517b, 2026-11-17) still skips the rezero; offered upstream as PR #136. Drop
+this once the pinned engine has a fix.
 
 diff --git a/src/qwen3-lm.h b/src/qwen3-lm.h
 --- a/src/qwen3-lm.h
