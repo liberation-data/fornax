@@ -97,8 +97,8 @@ With `thinking` false, `chat` asks the template to turn reasoning off, as `"enab
 :::note[Qwen3.5 thinks for a long time]
 Asked with thinking on, Qwen3.5 4B and 9B can reason until `maxTokens` runs out and never answer: on a 120-word
 question they used all 2,048 tokens on reasoning, where with thinking off they answered in about 160. Use
-`withThinking(false)` unless the reasoning is what you want, or give it plenty of `maxTokens`. `fornax chat`,
-`fornax see` and Fornax Studio ask it with thinking off unless told otherwise (`--think`).
+`withThinking(false)` unless the reasoning is what you want, or give it plenty of `maxTokens`. `fornax chat` and
+`fornax see` ask it by its alias with thinking off unless told otherwise (`--think`), as Studio's Inspect window does.
 :::
 
 ### Larger models

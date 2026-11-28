@@ -121,10 +121,12 @@ progress line as `fornax pull`, and refuse one of another kind before downloadin
 A reasoning model, such as Qwen3 or gpt-oss, thinks before it answers. llama.cpp's parser for the model's chat format
 keeps that out of the answer, so `fornax chat` shows only the answer; `--think` shows the reasoning too, between
 `<think>` tags, as it comes, and `--no-think` asks the model not to reason at all, where its chat template can turn
-that off (Qwen3.5, Qwen3's hybrids). Qwen3.5 is asked with thinking off unless `--think` is given, as it can reason until
-`--max-tokens` runs out. `--effort low`, `medium` or `high` sets how long gpt-oss reasons. Other options: `--system`,
-`--max-tokens`, `--temperature`, `--seed`, `--ctx`, `--gpu-layers` and `--engine jitllm`, which runs the model on
-[jitllm](/docs/guides/jitllm/) instead of llama.cpp, with neither `--gpu-layers` nor `--effort` (`fornax chat --help`).
+that off (Qwen3.5, Qwen3's hybrids). Qwen3.5 by its alias (`qwen3.5-4b`, `qwen3.5-9b`) is asked with thinking off
+unless `--think` is given, as it can reason until `--max-tokens` runs out; a GGUF by path or reference is asked as
+given, so add `--no-think` for one. `--effort low`, `medium` or `high` sets how long gpt-oss reasons. Other options:
+`--system`, `--max-tokens`, `--temperature`, `--seed`, `--ctx`, `--gpu-layers` and `--engine jitllm`, which runs the
+model on [jitllm](/docs/guides/jitllm/) instead of llama.cpp, with neither `--gpu-layers` nor `--effort`
+(`fornax chat --help`).
 
 ## Making things
 
