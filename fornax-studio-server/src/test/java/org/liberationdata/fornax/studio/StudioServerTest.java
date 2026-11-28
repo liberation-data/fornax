@@ -4,6 +4,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.llama.LlamaModel;
 
 import java.net.URI;
@@ -13,6 +14,7 @@ import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
@@ -47,6 +49,9 @@ class StudioServerTest {
             put(cache, w.repo, w.modelFile);
             put(cache, w.repo, w.mmprojFile);
         }
+        put(cache, "ggerganov/whisper.cpp", "ggml-large-v3-turbo-q5_0.bin");
+        put(cache, LlamaModel.Weights.QWEN3_ASR_0_6B.repo, LlamaModel.Weights.QWEN3_ASR_0_6B.modelFile);
+        put(cache, LlamaModel.Weights.QWEN3_ASR_0_6B.repo, LlamaModel.Weights.QWEN3_ASR_0_6B.mmprojFile);
         studio = new Studio(new Catalog(cache), 1L << 30, null, EnumSet.allOf(Catalog.Kind.class), dir.resolve("outputs"));
         server = new StudioServer(studio, 0);
         server.start();
@@ -283,6 +288,197 @@ class StudioServerTest {
         var out = new java.io.ByteArrayOutputStream();
         javax.imageio.ImageIO.write(img, "png", out);
         return "data:image/png;base64," + java.util.Base64.getEncoder().encodeToString(out.toByteArray());
+    }
+
+    /** seconds of silence at 16 kHz, mono, as a WAV data: URL. */
+    private static String wavDataUrl(double seconds) {
+        byte[] wav = Audio.ofMono(new float[(int) (seconds * 16000)], 16000).wav();
+        return "data:audio/wav;base64," + Base64.getEncoder().encodeToString(wav);
+    }
+
+    @Test void whisperTranscribesWithWordTimesWhenAsked() throws Exception {
+        var whisper = model("transcription:whisper-large-v3-turbo");
+        assertEquals("transcription", whisper.get("kind"));
+        assertEquals("whisper.cpp", whisper.get("engine"));
+        assertEquals(true, whisper.get("available"));
+        assertEquals(Map.of("words", true, "fast", false), whisper.get("defaults"));
+        String s = call("POST", "/api/transcribe", "{\"model\": \"transcription:whisper-large-v3-turbo\", \"audio\": \""
+                + wavDataUrl(2) + "\", \"language\": \"de\", \"words\": true}").body();
+        assertEquals("generating", event(s, "status").get("state"));
+        assertEquals(100L, event(s, "progress").get("percent"));
+        var done = event(s, "done");
+        assertEquals("(stub) 2.0 seconds of audio.", done.get("text"));
+        assertEquals("de", done.get("language"));
+        assertEquals(2.0, done.get("audioSeconds"));
+        assertEquals(true, done.get("stub"));
+        assertTrue(Json.dbl(done, "realtime", 0) > 0, done.toString());
+        @SuppressWarnings("unchecked") var first = (Map<String, Object>) Json.list(done, "words").getFirst();
+        assertEquals("(stub)", first.get("text"));   // stripped of whisper's leading space
+        assertEquals(0.0, first.get("start"));
+        assertEquals(1.0, first.get("end"));
+        // without words asked for, none are sent, and the language is detected
+        var plain = event(call("POST", "/api/transcribe", "{\"model\": \"transcription:whisper-large-v3-turbo\", \"audio\": \""
+                + wavDataUrl(1) + "\", \"language\": \"auto\"}").body(), "done");
+        assertNull(plain.get("words"));
+        assertEquals("en", plain.get("language"));
+    }
+
+    @Test void qwen3AsrIsFastAndTextOnlyAndRefusesWordsAndALanguage() throws Exception {
+        var asr = model("transcription:qwen3-asr-0.6b");
+        assertEquals(Map.of("words", false, "fast", true), asr.get("defaults"));
+        assertEquals("llama.cpp", asr.get("engine"));
+        assertEquals(false, model("transcription:qwen3-asr-1.7b").get("available"));
+        String audio = "\"audio\": \"" + wavDataUrl(1) + "\"";
+        var words = call("POST", "/api/transcribe", "{\"model\": \"transcription:qwen3-asr-0.6b\", " + audio + ", \"words\": true}");
+        assertEquals(400, words.statusCode());
+        assertTrue(words.body().contains("Qwen3-ASR 0.6B gives text only, with no word times: choose a Whisper model for them"), words.body());
+        var language = call("POST", "/api/transcribe", "{\"model\": \"transcription:qwen3-asr-0.6b\", " + audio + ", \"language\": \"de\"}");
+        assertEquals(400, language.statusCode());
+        assertTrue(language.body().contains("detects the language itself"), language.body());
+        assertEquals(false, model("transcription:qwen3-asr-0.6b").get("loaded"));   // refused before it loads
+        var done = event(call("POST", "/api/transcribe", "{\"model\": \"transcription:qwen3-asr-0.6b\", " + audio
+                + ", \"language\": \"auto\", \"words\": false}").body(), "done");
+        assertEquals("(stub) 1.0 seconds of audio.", done.get("text"));
+        assertNull(done.get("language"));
+        assertNull(done.get("words"));
+    }
+
+    @Test void longAudioIsHeardInPiecesByQwen3Asr() throws Exception {
+        String s = call("POST", "/api/transcribe", "{\"model\": \"transcription:qwen3-asr-0.6b\", \"audio\": \""
+                + wavDataUrl(500) + "\"}").body();   // over two 240 s pieces: cut twice
+        var percents = java.util.Arrays.stream(s.split("\n\n")).filter(b -> b.startsWith("event: progress\n"))
+                .map(b -> Json.object(b.substring(b.indexOf("data: ") + 6)).get("percent")).toList();
+        assertEquals(List.of(33L, 66L, 100L), percents);
+        String text = (String) event(s, "done").get("text");
+        assertEquals(3, text.split("\\(stub\\)").length - 1, text);
+        assertEquals(false, event(s, "done").get("cutShort"));
+    }
+
+    @Test void cutShortIsWhenAnyPieceOfQwen3AsrsMayBe() throws Exception {
+        // 500 s is three pieces; the stub's takes every token when it starts at full scale: the first piece does, alone.
+        float[] pcm = new float[16000 * 500];
+        pcm[0] = 1;
+        String audio = "\"audio\": \"" + Base64.getEncoder().encodeToString(Audio.ofMono(pcm, 16000).wav()) + "\"}";
+        assertEquals(true, event(call("POST", "/api/transcribe", "{\"model\": \"transcription:qwen3-asr-0.6b\", " + audio).body(), "done")
+                .get("cutShort"));
+        // Whisper never, of audio that Qwen3-ASR's is
+        audio = "\"audio\": \"" + Base64.getEncoder().encodeToString(Audio.ofMono(new float[]{1, 0, 0, 0}, 16000).wav()) + "\"}";
+        assertEquals(false, event(call("POST", "/api/transcribe", "{\"model\": \"transcription:whisper-large-v3-turbo\", " + audio).body(), "done")
+                .get("cutShort"));
+    }
+
+    @Test void audioTooShortToHearIsTheEmptyTextFromQwen3AsrWithoutLoadingIt() throws Exception {
+        String s = call("POST", "/api/transcribe", "{\"model\": \"transcription:qwen3-asr-0.6b\", \"audio\": \""
+                + wavDataUrl(0.05) + "\"}").body();
+        var done = event(s, "done");
+        assertEquals("", done.get("text"));
+        assertNull(done.get("realtime"));
+        assertEquals(false, done.get("cutShort"));
+        assertFalse(s.contains("\"loading\""), s);
+        assertEquals(false, model("transcription:qwen3-asr-0.6b").get("loaded"));
+        // Whisper pads it, and is asked
+        assertEquals("(stub) 0.1 seconds of audio.", event(call("POST", "/api/transcribe",
+                "{\"model\": \"transcription:whisper-large-v3-turbo\", \"audio\": \"" + wavDataUrl(0.06) + "\"}").body(), "done").get("text"));
+    }
+
+    @Test void transcribeRefusesWhatIsntAWavOrNotATranscriptionModel() throws Exception {
+        var notWav = call("POST", "/api/transcribe", "{\"model\": \"transcription:whisper-large-v3-turbo\", \"audio\": \"aGVsbG8=\"}");
+        assertEquals(400, notWav.statusCode());
+        assertTrue(notWav.body().contains("ffmpeg"), notWav.body());
+        var none = call("POST", "/api/transcribe", "{\"model\": \"transcription:whisper-large-v3-turbo\"}");
+        assertEquals(400, none.statusCode());
+        assertTrue(none.body().contains("no audio"), none.body());
+        var slow = Audio.ofMono(new float[10], 1000).wav();
+        var rate = call("POST", "/api/transcribe", "{\"model\": \"transcription:whisper-large-v3-turbo\", \"audio\": \""
+                + Base64.getEncoder().encodeToString(slow) + "\"}");
+        assertEquals(400, rate.statusCode());
+        assertTrue(rate.body().contains("sample rate must be from 8000"), rate.body());
+        var fast = call("POST", "/api/transcribe", "{\"model\": \"transcription:whisper-large-v3-turbo\", \"audio\": \""
+                + Base64.getEncoder().encodeToString(Audio.ofMono(new float[10], 384_001).wav()) + "\"}");
+        assertEquals(400, fast.statusCode());
+        assertTrue(fast.body().contains("not 384001"), fast.body());
+        var notBase64 = call("POST", "/api/transcribe", "{\"model\": \"transcription:whisper-large-v3-turbo\", \"audio\": \"A\"}");
+        assertEquals(400, notBase64.statusCode());
+        assertTrue(notBase64.body().contains("the audio is not base64"), notBase64.body());
+        var chat = call("POST", "/api/transcribe", "{\"model\": \"chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf\", \"audio\": \""
+                + wavDataUrl(1) + "\"}");
+        assertEquals(400, chat.statusCode());
+        assertTrue(chat.body().contains("not a transcription model"), chat.body());
+    }
+
+    @Test void aTranscriptionThatFailsIsAnErrorEvent() throws Exception {
+        studio.close();   // its pool then refuses to load anything
+        var r = call("POST", "/api/transcribe", "{\"model\": \"transcription:whisper-large-v3-turbo\", \"audio\": \"" + wavDataUrl(0.2) + "\"}");
+        assertEquals(200, r.statusCode());
+        assertNotNull(event(r.body(), "error").get("message"));
+        assertFalse(r.body().contains("event: done"), r.body());
+    }
+
+    @Test void aTranscribeRequestOverItsLimitIsA413() throws Exception {
+        server.maxTranscribeBytes = 1 << 10;
+        String whisper = "{\"model\": \"transcription:whisper-large-v3-turbo\", \"audio\": \"" + wavDataUrl(0.2) + "\"}";
+        var declared = call("POST", "/api/transcribe", whisper);
+        assertEquals(413, declared.statusCode(), declared.body());
+        // with no length declared, as it is read
+        var chunked = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/api/transcribe"))
+                .timeout(Duration.ofSeconds(20)).POST(HttpRequest.BodyPublishers.ofInputStream(
+                        () -> new java.io.ByteArrayInputStream(whisper.getBytes()))).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(413, chunked.statusCode(), chunked.body());
+        assertEquals(false, model("transcription:whisper-large-v3-turbo").get("loaded"));
+        server.maxTranscribeBytes = whisper.length();   // at the limit, taken
+        assertEquals(200, call("POST", "/api/transcribe", whisper).statusCode());
+    }
+
+    /** Past the drain the 413 closes the connection (a caller still sending may see a reset), and the server goes on. */
+    @Test void aTranscribeRequestFarOverItsLimitLeavesTheServerFit() throws Exception {
+        server.maxTranscribeBytes = 1 << 10;
+        int length = StudioServer.DRAIN_BYTES * 4;
+        for (boolean chunked : new boolean[]{false, true}) {
+            int refused = 0;
+            for (int i = 0; i < 10; i++) {
+                var reply = new java.io.ByteArrayOutputStream();   // kept when a reset follows it
+                try (var socket = new java.net.Socket("127.0.0.1", server.port())) {
+                    socket.setSoTimeout(5000);
+                    var out = socket.getOutputStream();
+                    out.write(("POST /api/transcribe HTTP/1.1\r\nHost: 127.0.0.1:" + server.port() + "\r\n"
+                            + (chunked ? "Transfer-Encoding: chunked\r\n\r\n" + Integer.toHexString(length) + "\r\n"
+                            : "Content-Length: " + length + "\r\n\r\n")).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    out.write(new byte[length]);
+                    if (chunked) out.write("\r\n0\r\n\r\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    for (int c; (c = socket.getInputStream().read()) != -1; ) reply.write(c);   // to its close: not kept open
+                } catch (java.net.SocketException reset) { /* accepted past the drain; a timeout is not */ }
+                String r = reply.toString(java.nio.charset.StandardCharsets.UTF_8);
+                if (r.isEmpty()) continue;   // the reset came first
+                assertTrue(r.startsWith("HTTP/1.1 413"), r);
+                assertTrue(r.toLowerCase(java.util.Locale.ROOT).contains("\r\nconnection: close"), r);
+                refused++;
+            }
+            assertTrue(refused > 0, "the 413 arrived at least once in 10, chunked " + chunked);
+        }
+        server.maxTranscribeBytes = StudioServer.MAX_TRANSCRIBE_BYTES;
+        assertEquals(200, call("POST", "/api/transcribe", "{\"model\": \"transcription:whisper-large-v3-turbo\", \"audio\": \""
+                + wavDataUrl(0.2) + "\"}").statusCode());
+    }
+
+    @Test void aPageThatLeavesStopsTheTranscription() throws Exception {
+        // The stub hears 100 s of audio in ten steps of a second each, unless the page going stops it.
+        String body = "{\"model\": \"transcription:whisper-large-v3-turbo\", \"audio\": \"" + wavDataUrl(100) + "\"}";
+        try (var socket = new java.net.Socket("127.0.0.1", server.port())) {
+            byte[] b = body.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            socket.getOutputStream().write(("POST /api/transcribe HTTP/1.1\r\nHost: 127.0.0.1:" + server.port() + "\r\nContent-Type: application/json\r\n"
+                    + "Content-Length: " + b.length + "\r\n\r\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            socket.getOutputStream().write(b);
+            var in = new java.io.BufferedReader(new java.io.InputStreamReader(socket.getInputStream(), java.nio.charset.StandardCharsets.UTF_8));
+            String line;
+            while ((line = in.readLine()) != null && !line.equals("event: progress")) {}
+            assertNotNull(line, "no progress: the transcription never started");
+        }
+        // The model is free again within moments, not when the abandoned transcription would have ended.
+        long t0 = System.nanoTime();
+        var done = event(call("POST", "/api/transcribe", "{\"model\": \"transcription:whisper-large-v3-turbo\", \"audio\": \""
+                + wavDataUrl(1) + "\"}").body(), "done");
+        assertEquals("(stub) 1.0 seconds of audio.", done.get("text"));
+        assertTrue(System.nanoTime() - t0 < 5_000_000_000L, "waited " + (System.nanoTime() - t0) / 1e9 + " s for the abandoned transcription");
     }
 
     @Test void inspectStreamsAReplyAboutTheImage() throws Exception {

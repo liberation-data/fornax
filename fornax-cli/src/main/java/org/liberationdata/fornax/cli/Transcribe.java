@@ -7,7 +7,7 @@ import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
 import org.liberationdata.fornax.llama.LlamaModel;
-import org.liberationdata.fornax.llama.LlamaModel.Message;
+import org.liberationdata.fornax.llama.SpeechRecognition;
 import org.liberationdata.fornax.whisper.WhisperModel;
 import org.liberationdata.fornax.whisper.WhisperModel.Alignment;
 import org.liberationdata.fornax.whisper.WhisperModel.Options;
@@ -17,7 +17,6 @@ import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -30,24 +29,6 @@ final class Transcribe {
     static final Set<String> OPTIONS = Set.of("model", "language");
     static final Set<String> FLAGS = Set.of("words");
     static final String MODEL = "whisper-base.en";
-
-    /** What Qwen3-ASR is asked, as llama-server's transcription endpoint asks it (LlamaModel.Weights.QWEN3_ASR_0_6B). */
-    static final String ASK = "Transcribe audio to text";
-    /**
-     * The longest piece Qwen3-ASR hears at once. It takes a whole clip into its context, at 13 tokens a second, and
-     * writes the transcript into the same context: 240 s is 3120 tokens of audio and, at speech's 3 to 4 tokens a second,
-     * under 1000 of transcript, well inside {@link #ASR_CONTEXT}. Longer audio is cut at pauses
-     * ({@link Audio#splitAtPauses}) and the pieces' transcripts joined.
-     */
-    static final double ASR_PIECE_SECONDS = 240;
-    static final int ASR_CONTEXT = 8192;
-    /**
-     * Less audio than this has nothing in it to hear. Qwen3-ASR's preprocessor refuses no samples at all, so such a file
-     * gets the empty transcript Whisper gives it (whisper.cpp skips input under 100 ms), without loading the model.
-     */
-    static final double ASR_MIN_SECONDS = 0.1;
-    /** Greedy, as its model card runs it, with room for a piece's transcript and to spare. */
-    static final LlamaModel.Options ASR_OPTIONS = LlamaModel.Options.DEFAULT.withTemperature(0).withMaxTokens(2048);
 
     static final String USAGE = """
             usage: fornax transcribe <audio.wav> [options]
@@ -81,7 +62,7 @@ final class Transcribe {
         catch (IOException e) {
             throw new Main.Failure(wav + ": " + e.getMessage() + " (convert other formats first, e.g. ffmpeg -i in.mp3 in.wav)");
         }
-        if (textOnly && !(audio.seconds() >= ASR_MIN_SECONDS)) {
+        if (textOnly && SpeechRecognition.tooShort(audio)) {
             out.print("\n");
             out.flush();
             err.printf(Locale.ROOT, "[fornax] %.0f ms of audio: too short to hear anything in%n", audio.seconds() * 1000);
@@ -109,33 +90,24 @@ final class Transcribe {
         return 0;
     }
 
-    /** Qwen3-ASR: each piece of the audio (see {@link #ASR_PIECE_SECONDS}) in a chat of its own, the transcripts joined. */
+    /** Qwen3-ASR, as {@link SpeechRecognition} runs it: each piece of the audio in a chat of its own, the transcripts joined. */
     private static int qwen3Asr(Models.Fetched m, Audio audio, PrintStream out, PrintStream err) {
         err.println("[fornax] loading " + m.name());
         long t0 = System.nanoTime();
-        try (var asr = new LlamaModel(m.file("gguf").toString(), m.file("mmproj").toString(), -1, ASR_CONTEXT)) {
+        try (var asr = new LlamaModel(m.file("gguf").toString(), m.file("mmproj").toString(), -1, SpeechRecognition.CONTEXT)) {
             err.printf("[fornax] loaded in %s%n", Fmt.seconds(secs(t0)));
             long g0 = System.nanoTime();
-            // what the model hears, mono at its encoder's rate, so the pieces cost no more than that
-            int rate = asr.audioSampleRate();
-            float[] mono = audio.sampleRate() == rate ? audio.mono() : Audio.resample(audio.mono(), audio.sampleRate(), rate);
-            Audio heard = new Audio(mono, mono, rate);
-            List<Audio> pieces = heard.splitAtPauses(ASR_PIECE_SECONDS);
-            StringBuilder text = new StringBuilder();
-            for (int i = 0; i < pieces.size(); i++) {
-                var r = asr.chat(List.of(Message.user(ASK, pieces.get(i))), ASR_OPTIONS);
-                if (r.generatedTokens() >= ASR_OPTIONS.maxTokens())
-                    err.printf("[fornax] warning: the transcript of piece %d of %d may be cut short (%d tokens)%n", i + 1,
-                            pieces.size(), r.generatedTokens());
-                String said = r.text().strip();
-                if (!said.isEmpty()) text.append(text.isEmpty() ? "" : " ").append(said);
-            }
+            var t = SpeechRecognition.transcribe(asr, audio, (piece, pieces, r) -> {
+                if (SpeechRecognition.cutShort(r))
+                    err.printf("[fornax] warning: the transcript of piece %d of %d may be cut short (%d tokens)%n", piece,
+                            pieces, r.generatedTokens());
+            });
             double s = secs(g0);
-            out.print(text + "\n");
+            out.print(t.text() + "\n");
             out.flush();
-            int words = text.isEmpty() ? 0 : text.toString().split("\\s+").length;
+            int words = t.text().isEmpty() ? 0 : t.text().split("\\s+").length;
             err.printf(Locale.ROOT, "[fornax] %s of audio in %s (%.1fx real time), %d words%s%n", Fmt.seconds(audio.seconds()),
-                    Fmt.seconds(s), audio.seconds() / s, words, pieces.size() > 1 ? ", in " + pieces.size() + " pieces" : "");
+                    Fmt.seconds(s), audio.seconds() / s, words, t.pieces() > 1 ? ", in " + t.pieces() + " pieces" : "");
         }
         return 0;
     }

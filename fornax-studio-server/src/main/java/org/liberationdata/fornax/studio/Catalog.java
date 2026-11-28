@@ -2,6 +2,8 @@ package org.liberationdata.fornax.studio;
 
 import org.liberationdata.fornax.HfCache;
 import org.liberationdata.fornax.hub.GgufFiles;
+import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.llama.LlamaModel;
 
 import java.io.IOException;
@@ -26,13 +28,15 @@ import java.util.stream.Stream;
  *   <li><b>image</b>, <b>song</b> and <b>video</b>: the presets the Fornax examples use (stable-diffusion.cpp, ACE-Step,
  *       YuE2, LTX-2.5), each a set of files, available when all of them are downloaded;</li>
  *   <li><b>vision</b>: the vision language models Fornax knows by name ({@link LlamaModel.Weights}), each a GGUF and its
- *       mmproj (llama.cpp's mtmd), for the Inspect window.</li>
+ *       mmproj (llama.cpp's mtmd), for the Inspect window;</li>
+ *   <li><b>transcription</b>: speech to text, the catalogue's sets ({@link ModelCatalog}): Whisper (whisper.cpp, with
+ *       each word's times) by default, or Qwen3-ASR (llama.cpp's mtmd), faster but text alone.</li>
  * </ul>
  * Read afresh on each call, so a model downloaded while the studio runs shows up on the next refresh.
  */
 final class Catalog {
 
-    enum Kind { chat, image, song, video, vision }
+    enum Kind { chat, image, song, video, vision, transcription }
 
     /** One file a model needs: which part it is, where on the Hub it comes from, and where it is now (or null). */
     record Part(String role, String repo, String file, Path path) {
@@ -81,10 +85,11 @@ final class Catalog {
             LlamaModel.Weights.QWEN3_VL_4B, LlamaModel.Weights.PADDLEOCR_VL, LlamaModel.Weights.MEDGEMMA_4B, LlamaModel.Weights.OCRIA_1);
 
     // GGUFs in the cache that aren't chat models: the song engines' own weights, ERNIE-Image's diffusion model, embedders,
-    // VAEs and vision projectors, and the vision models, which the Inspect window loads with their projectors.
+    // VAEs and vision projectors, the vision models, which the Inspect window loads with their projectors, and Qwen3-ASR
+    // (its audio projector keeps it out too, when its header can be read).
     private static final Set<String> NOT_CHAT_REPOS = Set.of("Serveurperso/ACE-Step-1.5-GGUF", YUE2, "unsloth/ERNIE-Image-Turbo-GGUF",
             LlamaModel.Weights.QWEN3_VL_4B.repo, LlamaModel.Weights.PADDLEOCR_VL.repo, LlamaModel.Weights.MEDGEMMA_4B.repo,
-            LlamaModel.Weights.OCRIA_1.repo);
+            LlamaModel.Weights.OCRIA_1.repo, LlamaModel.Weights.QWEN3_ASR_0_6B.repo, LlamaModel.Weights.QWEN3_ASR_1_7B.repo);
     private static final Pattern NOT_CHAT_FILE = Pattern.compile("(?i).*(embed|vae|mmproj|reranker).*");
     // Of a split GGUF, the first shard names the model (llama.cpp loads the rest beside it).
     private static final Pattern SHARD = Pattern.compile("(?i)(.*)-(\\d{5})-of-(\\d{5})\\.gguf");
@@ -120,6 +125,7 @@ final class Catalog {
         all.addAll(songPresets());
         all.addAll(videoPresets());
         all.addAll(visionPresets());
+        all.addAll(transcriptionPresets());
         return all;
     }
 
@@ -277,6 +283,29 @@ final class Catalog {
                     }, "llama.cpp", defaults, part("gguf", w.repo, w.modelFile), part("mmproj", w.repo, w.mmprojFile));
             out.add(w == LlamaModel.Weights.MEDGEMMA_4B ? m.licensed(MEDGEMMA_LICENSE)
                     : w == LlamaModel.Weights.OCRIA_1 ? m.licensed(org.liberationdata.fornax.hub.ModelCatalog.OCRIA_LICENSE) : m);
+        }
+        return out;
+    }
+
+    /** The speech-to-text model about twice as fast as Whisper large-v3-turbo, its {@code fast} default true. */
+    static final String FAST_TRANSCRIPTION = "qwen3-asr-0.6b";
+
+    /**
+     * The speech-to-text models: the catalogue's sets, in its order, Whisper large-v3-turbo first (the default), each by
+     * its {@code transcription:} alias, so the studio's downloads find it. Their {@code words} default says whether the
+     * model times each word (Whisper does; Qwen3-ASR gives text alone, and refuses a request for word times or a
+     * language), and {@code fast} marks Qwen3-ASR 0.6B, about twice large-v3-turbo's speed (0.59 s a clip against
+     * 1.2 s, at a word error rate of 9.2% against 8.0%, in the speech-to-text guide's comparison).
+     */
+    List<Model> transcriptionPresets() {
+        List<Model> out = new ArrayList<>();
+        for (ModelSet s : ModelCatalog.of(ModelSet.Kind.TRANSCRIPTION)) {
+            String id = s.aliases().stream().filter(a -> a.startsWith("transcription:")).findFirst()
+                    .orElseThrow(() -> new IllegalStateException(s.id() + " has no transcription: alias"));
+            List<Part> parts = new ArrayList<>();
+            for (var p : s.parts()) parts.add(part(p.role(), p.primary().repo(), p.primary().file()));
+            out.add(new Model(id, Kind.transcription, s.title(), s.engine(), List.copyOf(parts),
+                    Json.obj("words", s.engine().equals("whisper.cpp"), "fast", s.id().equals(FAST_TRANSCRIPTION)), s.license()));
         }
         return out;
     }

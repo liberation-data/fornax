@@ -69,6 +69,8 @@ Package `org.liberationdata.fornax.llama`. See [Language models](/docs/guides/la
 | `Json` | just enough JSON to read `chatJson` replies: `parse`, `get(doc, path...)`, `quote` |
 | `LlamaModel.Options` | `maxTokens`, `temperature`, `topP`, `minP`, `seed`, `thinking`; `DEFAULT`, `withSeed`, `withMaxTokens`, `withTemperature`, `withThinking` |
 | `LlamaModel.Result` | `text` (the answer alone), `promptTokens`, `generatedTokens`, `reasoning` (the model's reasoning, apart from the answer; empty when none) |
+| `SpeechRecognition` | speech to text with Qwen3-ASR, as `fornax transcribe` and Fornax Studio run it: `transcribe(model, audio, listener)`, `transcribe(pieces, hear, listener)`, `pieces(audio, sampleRate)`, `tooShort(audio)`, `cutShort(result)`, and its settings `ASK`, `OPTIONS`, `CONTEXT`, `PIECE_SECONDS`, `MIN_SECONDS`. See [Speech to text](/docs/guides/speech-to-text/#qwen3-asr-through-llamacpp) |
+| `SpeechRecognition.Transcript`, `SpeechRecognition.Listener` | `text`, `pieces`; told about each piece as it is transcribed |
 
 ## fornax-tts
 
