@@ -323,8 +323,8 @@ fornax list                 # every alias, what is downloaded, and other GGUF mo
 ```
 
 The aliases are Fornax's model catalogue (`ModelCatalog`): `qwen3-0.6b`, `qwen3-4b`, `qwen3-vl-4b`, `paddleocr-vl`,
-`medgemma-4b`, `ocria-1`, `kokoro`, `zonos3-mini`, `voxcpm2`, `whisper-large-v3-turbo`, `whisper-base.en`, `flux2-klein`,
-`qwen-image`, `qwen-image-edit`, `z-image-turbo`, `ernie-image-turbo`,
+`medgemma-4b`, `ocria-1`, `kokoro`, `zonos3-mini`, `voxcpm2`, `whisper-large-v3-turbo`, `whisper-base.en`,
+`qwen3-asr-0.6b`, `qwen3-asr-1.7b`, `flux2-klein`, `qwen-image`, `qwen-image-edit`, `z-image-turbo`, `ernie-image-turbo`,
 `ace-step-turbo`, `ace-step`, `ace-step-xl-turbo`, `ace-step-xl`, `yue2`, `ltx-2.5-distilled` and `ltx-2.5-dev`.
 `fornax pull` also takes a repo (`fornax pull unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M`, or file names and globs).
 
@@ -371,6 +371,7 @@ fornax image flux2-klein "a brick kiln at dusk"   # -> image.png; --width --heig
 fornax song ace-step-turbo "acoustic folk, warm vocal" --lyrics words.txt --seconds 60   # -> song.wav
 fornax speak "Hello from Fornax"                  # kokoro -> speech.wav; --voice, --list-voices
 fornax transcribe speech.wav                      # whisper-base.en; --words for each word's times
+fornax transcribe speech.wav --model qwen3-asr-0.6b   # text only, about twice Whisper large-v3-turbo's speed
 fornax see qwen3-vl-4b image.png "What is by the door?"
 fornax server -m qwen3-4b                         # an OpenAI-compatible API at http://127.0.0.1:54154/v1
 fornax test flux2-klein                           # load, generate a little, report speed

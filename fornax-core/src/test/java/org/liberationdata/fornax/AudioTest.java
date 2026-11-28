@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Path;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -213,5 +214,67 @@ class AudioTest {
         assertEquals(98000, a.section(1, 49 / 24.0).left().length);   // 2.0416 s at 48 kHz, rounded up
         assertThrows(IllegalArgumentException.class, () -> a.section(-1, 1));
         assertThrows(IllegalArgumentException.class, () -> a.section(0, 0));
+    }
+
+    /** Speech-like: 0.5 s bursts of a tone, with the given gaps between them (seconds), at 1 kHz. */
+    static Audio bursts(double... gaps) {
+        int rate = 1000;
+        var x = new java.util.ArrayList<Float>();
+        for (int g = 0; g <= gaps.length; g++) {
+            for (float v : sine(200, rate, 0.5)) x.add(v);
+            if (g < gaps.length) for (int i = 0; i < (int) Math.round(gaps[g] * rate); i++) x.add(0f);
+        }
+        float[] a = new float[x.size()];
+        for (int i = 0; i < a.length; i++) a[i] = x.get(i);
+        return Audio.ofMono(a, rate);
+    }
+
+    @Test
+    void audioThatFitsIsOnePieceItself() {
+        Audio a = bursts(0.2, 0.2);
+        assertSame(a, a.splitAtPauses(a.seconds()).getFirst());
+        assertEquals(1, a.splitAtPauses(60).size());
+    }
+
+    @Test
+    void piecesAreCutInAPauseAndJoinToTheWhole() {
+        // bursts at 0-0.5 s, 0.7-1.2 s (a gap at 1.2-1.5 s), 1.5-2.0 s, 2.2-2.7 s
+        Audio a = bursts(0.2, 0.3, 0.2);
+        var pieces = a.splitAtPauses(1.6);   // cut searched for from 1.2 s to 1.6 s: the gap
+        assertEquals(2, pieces.size());
+        double cut = pieces.getFirst().seconds();
+        assertEquals(1.35, cut, 0.03, "cut in the middle of the pause at 1.2-1.5 s");
+        float[] joined = new float[a.left().length];
+        int at = 0;
+        for (Audio p : pieces) {
+            assertTrue(p.seconds() <= 1.6);
+            assertEquals(a.sampleRate(), p.sampleRate());
+            System.arraycopy(p.left(), 0, joined, at, p.left().length);
+            at += p.left().length;
+        }
+        assertArrayEquals(a.left(), joined);
+    }
+
+    @Test
+    void longAudioIsCutAsOftenAsItNeeds() {
+        Audio a = Audio.ofMono(sine(200, 1000, 10), 1000);   // no pause at all: cut at the most, as quiet as it gets
+        var pieces = a.splitAtPauses(3);
+        assertTrue(pieces.size() >= 4, pieces.size() + " pieces");
+        assertEquals(10.0, pieces.stream().mapToDouble(Audio::seconds).sum(), 1e-9);
+        assertTrue(pieces.stream().allMatch(p -> p.seconds() <= 3 && p.seconds() > 0));
+        // just over: the last piece is still a quarter of the most at least, not the few samples left over
+        var justOver = Audio.ofMono(sine(200, 1000, 3.01), 1000).splitAtPauses(3);
+        assertEquals(2, justOver.size());
+        assertTrue(justOver.getLast().seconds() >= 0.75, justOver.getLast().seconds() + " s");
+        // silence throughout: cut in the middle of the quarter searched
+        var silent = Audio.ofMono(new float[4000], 1000).splitAtPauses(3);
+        assertEquals(List.of(2.625, 1.375), silent.stream().map(Audio::seconds).toList());
+        // pieces shorter than the 10 ms blocks: a span with no block edge in it is cut as late as it may be
+        var tiny = Audio.ofMono(sine(200, 1000, 0.1), 1000).splitAtPauses(0.013);
+        assertEquals(100, tiny.stream().mapToInt(p -> p.left().length).sum());
+        assertTrue(tiny.stream().allMatch(p -> p.left().length <= 13 && p.left().length >= 3), tiny.stream().map(p -> p.left().length).toList().toString());
+        assertThrows(IllegalArgumentException.class, () -> a.splitAtPauses(0));
+        assertThrows(IllegalArgumentException.class, () -> a.splitAtPauses(Double.NaN));
+        assertThrows(IllegalArgumentException.class, () -> a.splitAtPauses(0.0001));
     }
 }

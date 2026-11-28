@@ -6,6 +6,9 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 
 /** Stereo float PCM in [-1, 1]. */
 public record Audio(float[] left, float[] right, int sampleRate) {
@@ -30,6 +33,57 @@ public record Audio(float[] left, float[] right, int sampleRate) {
             System.arraycopy(right, (int) from, r, 0, copy);
         }
         return new Audio(l, r, sampleRate);
+    }
+
+    /**
+     * This audio in pieces of at most {@code maxSeconds}, each one cut where the sound is quietest in the last quarter
+     * of its span (over 100 ms, on 10 ms blocks; in the middle of a silence that runs on), so that a cut falls in
+     * a pause rather than through a word. For a model that hears a whole clip at once within a fixed context, such as
+     * Qwen3-ASR through llama.cpp, which can't take an hour in one go; Whisper works through its 30 s windows itself.
+     * Audio no longer than {@code maxSeconds} is one piece, this audio itself; longer, no piece is shorter than a
+     * quarter of it. The pieces, joined, are this audio sample for sample.
+     */
+    public List<Audio> splitAtPauses(double maxSeconds) {
+        if (!(maxSeconds > 0) || !Double.isFinite(maxSeconds))
+            throw new IllegalArgumentException("splitAtPauses needs maxSeconds > 0, got " + maxSeconds);
+        int n = left.length, max = (int) Math.min(Integer.MAX_VALUE, Math.floor(maxSeconds * sampleRate));
+        if (max < 1) throw new IllegalArgumentException(maxSeconds + " s is less than a sample at " + sampleRate + " Hz");
+        if (n <= max) return List.of(this);
+        // the mono signal's energy summed over 10 ms blocks, running: any window's mean in O(1), a double per 10 ms
+        int step = Math.max(1, sampleRate / 100), blocks = (n + step - 1) / step, half = Math.max(1, sampleRate / 20 / step);
+        double[] energy = new double[blocks + 1];
+        for (int k = 0; k < blocks; k++) {
+            double e = 0;
+            for (int i = k * step, to = Math.min(n, i + step); i < to; i++) {
+                double v = (left[i] + right[i]) * 0.5;
+                e += v * v;
+            }
+            energy[k + 1] = energy[k] + e;
+        }
+        var pieces = new ArrayList<Audio>();
+        int start = 0;
+        while (n - start > max) {
+            int end = start + max, from = Math.max(start + 1, end - max / 4), to = Math.min(end, n - max / 4);
+            int first = to, last = to;   // a span shorter than a block: cut as late as it may be
+            double quietest = Double.POSITIVE_INFINITY;
+            // no later than a quarter before the end, so the last piece isn't a scrap of a word to hear on its own;
+            // on block edges, over 100 ms around each
+            for (int k = (from + step - 1) / step; k * step <= to; k++) {
+                int a = Math.max(0, k - half), b = Math.min(blocks, k + half), c = k * step;
+                double mean = (energy[b] - energy[a]) / (Math.min(n, b * step) - a * step);
+                if (mean < quietest) { quietest = mean; first = last = c; }
+                else if (mean == quietest && last == c - step) last = c;   // the same silence goes on
+            }
+            int cut = first + (last - first) / 2;   // in the middle of a silence, away from the words either side
+            pieces.add(slice(start, cut));
+            start = cut;
+        }
+        pieces.add(slice(start, n));
+        return List.copyOf(pieces);
+    }
+
+    private Audio slice(int from, int to) {
+        return new Audio(Arrays.copyOfRange(left, from, to), Arrays.copyOfRange(right, from, to), sampleRate);
     }
 
     /** The two sides mixed down to one channel. */

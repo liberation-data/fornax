@@ -75,6 +75,16 @@ class ModelCatalogTest {
         assertTrue(ModelCatalog.all().stream().filter(ModelSet::gated).allMatch(m -> m.kind() == Kind.VIDEO));
     }
 
+    @Test void transcriptionIsWhisperFirstThenQwen3AsrWithItsMmproj() {
+        assertEquals(List.of("whisper-large-v3-turbo", "whisper-base.en", "qwen3-asr-0.6b", "qwen3-asr-1.7b"),
+                ModelCatalog.of(Kind.TRANSCRIPTION).stream().map(ModelSet::id).toList());
+        for (String id : List.of("qwen3-asr-0.6b", "qwen3-asr-1.7b")) {
+            assertEquals("llama.cpp", ModelCatalog.require(id).engine());
+            assertEquals(List.of("gguf", "mmproj"), roles(id));
+        }
+        assertEquals(List.of("model"), roles("whisper-base.en"));
+    }
+
     @Test void everyKindHasASet() {
         for (Kind k : Kind.values()) assertFalse(ModelCatalog.of(k).isEmpty(), k.toString());
     }

@@ -218,6 +218,49 @@ class CommandsTest {
     }
 
     @Test
+    void qwen3AsrRefusesWhatOnlyWhisperGivesBeforeAnythingLoads() throws Exception {
+        Path wav = tmp.resolve("a.wav");
+        Audio.ofMono(new float[1600], 16000).writeWav(wav.toFile());
+        assertEquals(2, run("transcribe", wav.toString(), "--model", "qwen3-asr-0.6b", "--words"));
+        assertTrue(err.toString().contains("qwen3-asr-0.6b gives text only, with no word times: --words needs a Whisper model "
+                + "(whisper-large-v3-turbo, whisper-base.en)"), err.toString());
+        assertEquals(2, run("transcribe", wav.toString(), "--model", "qwen3-asr-1.7b", "--language", "de"));
+        assertTrue(err.toString().contains("detects the language itself: --language is for a Whisper model"), err.toString());
+        assertFalse(err.toString().contains("downloading"), err.toString());
+        // the refusals come first: no file needed to be told
+        assertEquals(2, run("transcribe", tmp.resolve("none.wav").toString(), "--model", "qwen3-asr-0.6b", "--words"));
+        Path gguf = Files.writeString(tmp.resolve("Qwen3-ASR-0.6B-Q8_0.gguf"), "x");
+        assertEquals(2, run("transcribe", wav.toString(), "--model", gguf.toString()));
+        assertTrue(err.toString().contains("isn't a whisper.cpp model; Qwen3-ASR loads by its alias (qwen3-asr-0.6b, qwen3-asr-1.7b)"),
+                err.toString());
+        assertEquals(0, run("transcribe", "--help"));
+        assertTrue(out.toString().contains("qwen3-asr-0.6b") && out.toString().contains("Whisper only"), out.toString());
+    }
+
+    /** As Whisper hears an empty file, an empty transcript; without fetching or loading Qwen3-ASR, which refuses it. */
+    @Test
+    void qwen3AsrHearsNothingInAnEmptyFile() throws Exception {
+        for (int samples : new int[] {0, 1, 1599}) {
+            Path wav = tmp.resolve(samples + ".wav");
+            Audio.ofMono(new float[samples], 16000).writeWav(wav.toFile());
+            assertEquals(0, run("transcribe", wav.toString(), "--model", "qwen3-asr-0.6b"), err.toString());
+            assertEquals("\n", out.toString());
+            assertTrue(err.toString().contains("of audio: too short to hear anything in"), err.toString());
+            assertFalse(err.toString().contains("downloading") || err.toString().contains("loading"), err.toString());
+        }
+    }
+
+    @Test
+    void onlyTheLlamaCppSetsAreTextOnly() {
+        assertTrue(Transcribe.textOnly("qwen3-asr-0.6b"));
+        assertTrue(Transcribe.textOnly("Qwen3-ASR-1.7B"));
+        assertFalse(Transcribe.textOnly("whisper-base.en"));
+        assertFalse(Transcribe.textOnly("ggerganov/whisper.cpp:ggml-small.bin"));
+        assertFalse(Transcribe.textOnly("qwen3-4b"));   // a chat model: refused as one, later
+        assertEquals("Try it: fornax transcribe --model qwen3-asr-0.6b speech.wav", Pull.tryIt(ModelCatalog.require("qwen3-asr-0.6b")));
+    }
+
+    @Test
     void outputGoesWhereItIsToldAndNeverOverDefaults() throws Exception {
         assertEquals(tmp.resolve("image.png"), OutFile.choose(null, tmp, "image.png", ".png"));
         Files.writeString(tmp.resolve("image.png"), "earlier");

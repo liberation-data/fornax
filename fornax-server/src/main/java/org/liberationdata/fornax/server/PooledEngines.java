@@ -262,7 +262,7 @@ final class PooledEngines implements Engines {
             out.putIfAbsent(id, new Listed(id, kind(id, Use.valueOf(key.substring(0, colon))), true));
         }
         for (ModelSet m : ModelCatalog.all()) {
-            if (m.kind() == Kind.SONG || m.kind() == Kind.VIDEO || out.containsKey(m.id())) continue;
+            if (m.kind() == Kind.SONG || m.kind() == Kind.VIDEO || !served(m) || out.containsKey(m.id())) continue;
             if (hub.status(m).available()) out.put(m.id(), new Listed(m.id(), kind(m.id(), use(m.id())), false));
         }
         if (!out.containsKey(EMBEDDING) && hub.find(EMBEDDING_WEIGHTS.repo, EMBEDDING_WEIGHTS.modelFile).isPresent())
@@ -336,6 +336,9 @@ final class PooledEngines implements Engines {
             ModelSet m = alias.get();
             if (!fits(m.kind(), use))
                 throw ApiError.badRequest(m.id() + " is " + aKind(m.kind()) + "; " + what(use) + " takes " + ids(kindOf(use)), "model");
+            if (!served(m))
+                throw ApiError.badRequest(m.id() + " transcribes through llama.cpp, as text without word times, which this server "
+                        + "doesn't offer; transcription takes " + ids(kindOf(use)) + " (fornax transcribe --model " + m.id() + " runs it)", "model");
             if (!servable(name) && !hub.status(m).available()) throw notServed(m.id(), "isn't downloaded");
             return new Found(key(use, m.id()), m.id(), use, fetch ? pull(m) : Map.of(), m);
         }
@@ -461,7 +464,13 @@ final class PooledEngines implements Engines {
 
     /** The catalogue's ids of a kind (chat's with vision's): "flux2-klein, qwen-image, qwen-image-edit". */
     private static String ids(Kind kind) {
-        return String.join(", ", ModelCatalog.all().stream()
+        return String.join(", ", ModelCatalog.all().stream().filter(PooledEngines::served)
                 .filter(m -> m.kind() == kind || kind == Kind.CHAT && m.kind() == Kind.VISION).map(ModelSet::id).toList());
     }
+
+    /**
+     * Whether the server runs a set: all but the speech-to-text ones through llama.cpp (Qwen3-ASR), whose text without
+     * word times can't answer verbose_json, srt or vtt; transcriptions are Whisper's.
+     */
+    static boolean served(ModelSet m) { return m.kind() != Kind.TRANSCRIPTION || m.engine().equals("whisper.cpp"); }
 }

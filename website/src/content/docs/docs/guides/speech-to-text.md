@@ -1,6 +1,6 @@
 ---
 title: Speech to text
-description: Transcribe audio from Java with Whisper through whisper.cpp, with a start, end and probability for every word, and write word timings, SRT or WebVTT subtitles; or with Qwen3-ASR through llama.cpp.
+description: Transcribe audio from Java or the fornax command with Whisper through whisper.cpp, with a start, end and probability for every word, and write word timings, SRT or WebVTT subtitles; or with Qwen3-ASR through llama.cpp, faster, as text alone.
 ---
 
 `fornax-whisper` turns speech into text through [whisper.cpp](https://github.com/ggml-org/whisper.cpp). Every word comes
@@ -254,7 +254,23 @@ with "Transcribe audio to text", as llama-server's transcription endpoint does (
 here). Unlike Whisper, which works through 30 s windows, it takes the whole clip into its context, at 13 tokens a
 second of audio, and the transcript it writes shares that context, so a long recording needs a context to match
 (8192 tokens, the default, holds about eight minutes of speech with its transcript) and a `maxTokens` to match (1024
-is about five minutes of speech), or cutting into pieces first.
+is about five minutes of speech), or cutting into pieces first. `Audio.splitAtPauses(maxSeconds)` cuts it: each piece
+at most that long, cut where the sound is quietest in the last quarter of its span, so that a cut falls between words.
+
+<!-- snippet: SpeechToText#qwen3asrlong -->
+```java
+var text = new StringBuilder();
+for (Audio piece : talk.splitAtPauses(240))     // at most 4 minutes each, cut where it's quietest
+    text.append(asr.chat(List.of(Message.user("Transcribe audio to text", piece)), greedy).text().strip()).append(' ');
+```
+
+That is what `fornax transcribe` does with Qwen3-ASR. On the explainer's seven narration clips joined
+twice over (4.4 minutes, two pieces), Qwen3-ASR 0.6B's word error rate was 8.3%, against 9.2% for the clips one at a
+time (below), in 8.8 s on the Radeon 8060S: cutting at a pause cost nothing here. `TranscribeIT` in `fornax-cli`
+runs it (`./gradlew :fornax-cli:test --tests '*TranscribeIT' -Pfornax.backend=vulkan`, with the model downloaded).
+
+`new LlamaModel("qwen3-asr-0.6b")` loads it by its catalogue alias, with its mmproj, as `fornax pull qwen3-asr-0.6b`
+fetches it.
 
 `chatJson` takes audio as an `{"type": "audio", "index": i}` part with `chatJson(request, images, audio, onContent)`,
 or as an OpenAI `input_audio` part holding a WAV, MP3 or FLAC file, which llama.cpp decodes and resamples itself (as
@@ -303,6 +319,27 @@ CP=fornax-core/build/libs/fornax-core-$V.jar:fornax-llama/build/libs/fornax-llam
 J="java --enable-native-access=ALL-UNNAMED -Dfornax.library.path=build/native/linux-x86_64-vulkan -cp $CP scripts/AsrEval.java"
 $J whisper large-v3-turbo        # beam 5; add 1 for greedy
 $J llama qwen3-asr-0.6b          # or qwen3-asr-1.7b
+```
+
+## Which to use
+
+| | Whisper | Qwen3-ASR |
+|---|---|---|
+| Gives | text, each word's start, end and probability, segments, SRT and WebVTT | text alone |
+| Speed (above) | large-v3-turbo: 1.2 s a clip, 16× real time | 0.6B: 0.59 s a clip, 32× real time |
+| Languages | 99 (large-v3-turbo), or English (base.en); give one or it's detected | 30, always detected |
+| Long audio | any length, in 30 s windows | cut at pauses into pieces of up to 4 minutes |
+
+Whisper is the default everywhere: it is as accurate, and it times every word, which captions, subtitles and editing
+need. Take Qwen3-ASR 0.6B when only the words matter and speed does, such as a quick transcript to read or search.
+
+From the command line, `fornax transcribe` takes either, Whisper by default
+([The fornax command](/docs/guides/cli/#making-things)):
+
+```sh
+fornax transcribe talk.wav                                     # whisper-base.en
+fornax transcribe talk.wav --model whisper-large-v3-turbo --words
+fornax transcribe talk.wav --model qwen3-asr-0.6b              # text only: --words and --language are refused
 ```
 
 ## Try it

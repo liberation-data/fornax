@@ -144,12 +144,13 @@ fornax speak "Good evening" --voice bm_george --out evening.wav
 fornax speak --list-voices
 fornax transcribe speech.wav                              # whisper-base.en: the text
 fornax transcribe interview.wav --model whisper-large-v3-turbo --words   # start, end and word, a line each
+fornax transcribe interview.wav --model qwen3-asr-0.6b    # text only, about twice large-v3-turbo's speed
 fornax see qwen3-vl-4b kiln.png                           # "Describe this image."
 fornax see qwen3-vl-4b receipt.jpg "What is the total?"
 ```
 
 Each is a thin wrapper over its engine (`DiffusionModel`, `AceStepModel` or `Yue2Model`, `TtsModel`,
-`WhisperModel` and a vision `LlamaModel`), and `--help` lists its options. Like `chat`, these download a model
+`WhisperModel` or Qwen3-ASR's `LlamaModel`, and a vision `LlamaModel`), and `--help` lists its options. Like `chat`, these download a model
 that isn't in the cache yet before loading it, with the same progress line as `fornax pull`. A model of the wrong
 kind is refused before anything is downloaded, with the ones that fit: `fornax image qwen3-4b` says qwen3-4b is a
 chat model and names the image models.
@@ -172,7 +173,11 @@ chat model and names the image models.
 - **transcribe** reads a WAV at any rate (convert other formats first: `ffmpeg -i in.mp3 in.wav`) and prints the
   text, or with `--words` each word's start and end in seconds and the word, tab-separated. `whisper-base.en` hears
   English only; `whisper-large-v3-turbo` hears 99 languages (`--language` names one, else it is detected).
-  `--model` also takes `org/name:file.bin` or a path to a whisper.cpp model.
+  `--model` also takes `org/name:file.bin` or a path to a whisper.cpp model. Or, for text alone, `qwen3-asr-0.6b`
+  (30 languages, detected; about twice large-v3-turbo's speed at a slightly higher word error rate) or
+  `qwen3-asr-1.7b`, through llama.cpp: they time no words, so `--words` and `--language` are refused with them, and
+  audio over 4 minutes is cut at pauses and heard a piece at a time
+  ([Which to use](/docs/guides/speech-to-text/#which-to-use)).
 - **see** takes a vision alias (`qwen3-vl-4b`, `paddleocr-vl`, `medgemma-4b`, `ocria-1`), or a GGUF by reference or path with
   its `--mmproj`, an image (PNG, JPEG, BMP or GIF) and a question, and streams the answer as `chat` does, with
   `chat`'s options. Without a question it asks "Describe this image.", or for `paddleocr-vl` "OCR:", which reads

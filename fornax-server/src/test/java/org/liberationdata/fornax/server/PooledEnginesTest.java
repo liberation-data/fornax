@@ -110,6 +110,27 @@ class PooledEnginesTest {
         assertSame(other, PooledEngines.engineError(other));
     }
 
+    @Test void qwen3AsrIsRefusedForTranscriptionsWithTheWhisperModelsAndNotListed() throws Exception {
+        try (var e = engines(true, "qwen3-4b")) {
+            var refused = assertThrows(ApiError.class, () -> e.find("qwen3-asr-0.6b", Use.TRANSCRIPTION, false));
+            assertEquals(400, refused.status);
+            assertTrue(refused.getMessage().contains("qwen3-asr-0.6b transcribes through llama.cpp, as text without word times"),
+                    refused.getMessage());
+            assertTrue(refused.getMessage().contains("transcription takes whisper-large-v3-turbo, whisper-base.en ("), refused.getMessage());
+            var wrongKind = assertThrows(ApiError.class, () -> e.find("kokoro", Use.TRANSCRIPTION, false));
+            assertFalse(wrongKind.getMessage().contains("qwen3-asr"), wrongKind.getMessage());   // not offered where it's refused
+        }
+        // downloaded, it still isn't listed: the server can't run it
+        Path snapshot = dir.resolve("hf/models--ggml-org--Qwen3-ASR-0.6B-GGUF/snapshots/abc");
+        Files.createDirectories(snapshot);
+        Files.writeString(snapshot.resolve("Qwen3-ASR-0.6B-Q8_0.gguf"), "x");
+        Files.writeString(snapshot.resolve("mmproj-Qwen3-ASR-0.6B-Q8_0.gguf"), "x");
+        assertTrue(hub().status(ModelCatalog.require("qwen3-asr-0.6b")).available());
+        try (var e = engines(false)) {
+            assertTrue(e.models().stream().noneMatch(m -> m.id().startsWith("qwen3-asr")), e.models().toString());
+        }
+    }
+
     /** A catalogue alias or the embedding model's name in another case is the same model, not a second one loaded. */
     @Test void aNameInAnotherCaseIsTheSameModel() {
         try (var e = engines(true, "QWEN3-EMBEDDING-0.6B", "Qwen3-4B")) {

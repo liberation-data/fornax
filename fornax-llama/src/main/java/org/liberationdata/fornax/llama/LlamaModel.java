@@ -649,8 +649,10 @@ public final class LlamaModel implements AutoCloseable {
         return new String[]{files.get("gguf").toString(), mm};
     }
 
-    private static final ModelReferences.Engine ENGINE = new ModelReferences.Engine("LlamaModel", "language and vision models",
-            Set.of(ModelSet.Kind.CHAT, ModelSet.Kind.VISION), Set.of("gguf"), "a GGUF language model");
+    // TRANSCRIPTION: the speech recognition sets (Qwen3-ASR) are a GGUF and its mmproj; Whisper's, with no GGUF, are refused.
+    private static final ModelReferences.Engine ENGINE = new ModelReferences.Engine("LlamaModel",
+            "language, vision and speech recognition models", Set.of(ModelSet.Kind.CHAT, ModelSet.Kind.VISION, ModelSet.Kind.TRANSCRIPTION),
+            Set.of("gguf"), "a GGUF language model");
 
     /**
      * The model in a worker process of its own, behind the same API: chat, chatJson, extract, complete, streaming,

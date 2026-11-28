@@ -102,6 +102,15 @@ class SpeechToText {
         // --8<-- [end:qwen3asr]
     }
 
+    String qwen3AsrLong(LlamaModel asr, Audio talk, LlamaModel.Options greedy) {
+        // --8<-- [start:qwen3asrlong]
+        var text = new StringBuilder();
+        for (Audio piece : talk.splitAtPauses(240))     // at most 4 minutes each, cut where it's quietest
+            text.append(asr.chat(List.of(Message.user("Transcribe audio to text", piece)), greedy).text().strip()).append(' ');
+        // --8<-- [end:qwen3asrlong]
+        return text.toString();
+    }
+
     String qwen3AsrJson(LlamaModel asr) throws Exception {
         // --8<-- [start:qwen3asrjson]
         String mp3 = Base64.getEncoder().encodeToString(Files.readAllBytes(Path.of("talk.mp3")));
