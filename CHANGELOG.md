@@ -53,3 +53,7 @@
 ### Removed
 
 - Intel Mac support (#123).
+- From the `fornax_llama` C ABI, for anyone binding it directly: `fornax_llama_chat`, `fornax_llama_chat_images` and
+  `fornax_llama_batch_add_chat`, which formatted with llama.cpp's built-in templates. Use `fornax_llama_chat_json`,
+  `fornax_llama_chat_json_media` and `fornax_llama_batch_add_json`, which take `"stream_reasoning": true` to stream
+  the reasoning, each piece marked by a leading 0x01 byte (#163).
