@@ -18,6 +18,19 @@ class OptionsTest {
     }
 
     @Test
+    void theRequestIsJsonForEveryOptionsAllowed() {
+        var song = new org.liberationdata.fornax.Audio(new float[] {0}, new float[] {0}, 44100);
+        var o = DemucsModel.Options.DEFAULT;
+        assertEquals("{\"shifts\": 0, \"overlap\": -1.0, \"seed\": 0}", DemucsModel.request(song, o));
+        assertEquals("{\"shifts\": 0, \"overlap\": -1.0, \"seed\": 0}",
+                DemucsModel.request(song, o.withOverlap(Float.NEGATIVE_INFINITY)));   // "-Infinity" isn't JSON
+        assertEquals("{\"shifts\": 2, \"overlap\": 0.5, \"seed\": 4294967295}",
+                DemucsModel.request(song, o.withShifts(2).withOverlap(0.5f).withSeed(-1)));   // the seed is unsigned
+        var silence = new org.liberationdata.fornax.Audio(new float[0], new float[0], 44100);
+        assertThrows(IllegalArgumentException.class, () -> DemucsModel.request(silence, o));
+    }
+
+    @Test
     void weightsByName() {
         assertEquals(DemucsModel.Weights.HTDEMUCS, DemucsModel.Weights.named("htdemucs"));
         assertEquals(DemucsModel.Weights.HTDEMUCS_6S, DemucsModel.Weights.named("htdemucs-6s"));

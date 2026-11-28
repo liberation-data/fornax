@@ -170,10 +170,14 @@ public final class DemucsModel implements AutoCloseable {
      */
     public void cancel() { engine.cancel(); }
 
-    /** fornax_demucs_run's request, once the audio is known to have samples. */
-    private static String request(Audio audio, Options o) {
+    /**
+     * fornax_demucs_run's request, once the audio is known to have samples. Any negative overlap is the model's own, as
+     * -1: -Infinity (which Options allows) isn't JSON.
+     */
+    static String request(Audio audio, Options o) {
         if (audio.left().length == 0) throw new IllegalArgumentException("no audio to separate");
-        return "{\"shifts\": " + o.shifts() + ", \"overlap\": " + o.overlap() + ", \"seed\": " + Integer.toUnsignedString(o.seed()) + "}";
+        float overlap = o.overlap() < 0 ? -1 : o.overlap();
+        return "{\"shifts\": " + o.shifts() + ", \"overlap\": " + overlap + ", \"seed\": " + Integer.toUnsignedString(o.seed()) + "}";
     }
 
     private static SingleModelEngine.Progress listener(Progress progress) { return progress == null ? null : progress::update; }

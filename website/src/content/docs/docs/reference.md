@@ -34,6 +34,7 @@ Package `org.liberationdata.fornax`. The engine modules depend on it.
 | `Audio` | stereo float PCM in [-1, 1]: `left`, `right`, `sampleRate`, `seconds()`, `writeWav(File)` (16-bit), `readWav(File)`, `ofMono`, `mono()`, `resample(rate)` |
 | `NativeLibrary` | finds and binds a native library, and sets the engines' tunables before the first one loads. You won't usually call it |
 | `ModelThread` | what each model uses to run its calls one at a time, on the caller's thread or its own, and to cancel and close them. You won't usually call it |
+| `SingleModelEngine` | binds any native library that follows `native/fornax_engine.h` (ACE-Step, YuE2, Demucs) by its prefix: `open(library, prefix, configJson, threadName)`, `info()`, `run`, `runAsync`, `cancel()`, `close()`; `Output` (`json`, `planes`, `sampleRate`, `audio(first)`). For engine bindings |
 | `Call` | one call into an engine: its stop flag and the first exception a callback threw. For engine bindings |
 | `StreamOverflowException` | what a streaming subscriber gets when it falls a whole buffer behind, and the generation stops |
 | `Vectors` | search over embeddings in memory: `topK(query, vectors, k)` (by cosine), `cosine`, `dot`, `normalize`, `rank(scores)`. See [Embeddings and reranking](/docs/guides/embeddings/) |
