@@ -28,7 +28,9 @@ final class Engines {
 
     /** A loaded chat model. */
     interface Chat extends AutoCloseable {
-        LlamaModel.Result chat(List<LlamaModel.Message> messages, LlamaModel.Options options, Consumer<String> onPiece);
+        /** onPiece streams the answer, onReasoning the model's reasoning apart from it (LlamaModel's chat). */
+        LlamaModel.Result chat(List<LlamaModel.Message> messages, LlamaModel.Options options, Consumer<String> onPiece,
+                               Consumer<String> onReasoning);
 
         String chatJson(String requestJson, Consumer<String> onContent);
 
@@ -76,8 +78,9 @@ final class Engines {
     static Chat llama(Catalog.Model m, int contextSize) {
         var llm = new LlamaModel(m.path("gguf").toString(), -1, contextSize);
         return new Chat() {
-            @Override public LlamaModel.Result chat(List<LlamaModel.Message> messages, LlamaModel.Options o, Consumer<String> onPiece) {
-                return llm.chat(messages, o, onPiece);
+            @Override public LlamaModel.Result chat(List<LlamaModel.Message> messages, LlamaModel.Options o, Consumer<String> onPiece,
+                                                    Consumer<String> onReasoning) {
+                return llm.chat(messages, o, onPiece, onReasoning);
             }
 
             @Override public String chatJson(String requestJson, Consumer<String> onContent) { return llm.chatJson(requestJson, onContent); }
@@ -184,7 +187,10 @@ final class Engines {
     /** Echoes the last user message back a word at a time. */
     static Chat stubChat() {
         return new Chat() {
-            @Override public LlamaModel.Result chat(List<LlamaModel.Message> messages, LlamaModel.Options o, Consumer<String> onPiece) {
+            @Override public LlamaModel.Result chat(List<LlamaModel.Message> messages, LlamaModel.Options o, Consumer<String> onPiece,
+                                                    Consumer<String> onReasoning) {
+                String reasoning = o.thinking() ? "(stub) Thinking it over." : "";   // a thinking model's, apart from the answer
+                if (!reasoning.isEmpty() && onReasoning != null) onReasoning.accept(reasoning);
                 String last = messages.isEmpty() ? "" : messages.getLast().content();
                 String text = "(stub) You said: " + last + (o.thinking() ? "" : " (thinking off)");
                 int n = 0;
@@ -193,7 +199,7 @@ final class Engines {
                     if (onPiece != null) onPiece.accept(w);
                     n++;
                 }
-                return new LlamaModel.Result(text, last.length() / 4, n);
+                return new LlamaModel.Result(text, last.length() / 4, n, reasoning);
             }
 
             @Override public String chatJson(String requestJson, Consumer<String> onContent) {

@@ -85,9 +85,6 @@ public final class LlamaModel implements AutoCloseable {
         static final MethodHandle LAST_ERROR = LIB.function("fornax_llama_last_error", FunctionDescriptor.of(ADDRESS));
         static final MethodHandle CREATE = LIB.function("fornax_llama_create",
                 FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT, JAVA_INT));
-        static final MethodHandle CHAT = LIB.function("fornax_llama_chat", FunctionDescriptor.of(JAVA_INT,
-                ADDRESS, ADDRESS, ADDRESS, JAVA_INT, JAVA_INT, JAVA_FLOAT, JAVA_FLOAT, JAVA_FLOAT, JAVA_INT,
-                ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
         static final MethodHandle COMPLETE = LIB.function("fornax_llama_complete", FunctionDescriptor.of(JAVA_INT,
                 ADDRESS, ADDRESS, JAVA_INT, JAVA_FLOAT, JAVA_FLOAT, JAVA_FLOAT, JAVA_INT,
                 ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
@@ -104,9 +101,6 @@ public final class LlamaModel implements AutoCloseable {
         static final MethodHandle CHAT_JSON_MEDIA = LIB.function("fornax_llama_chat_json_media", FunctionDescriptor.of(JAVA_INT,
                 ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
         static final MethodHandle MEDIA_MARKER = LIB.function("fornax_llama_media_marker", FunctionDescriptor.of(ADDRESS));
-        static final MethodHandle CHAT_IMAGES = LIB.function("fornax_llama_chat_images", FunctionDescriptor.of(JAVA_INT,
-                ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, ADDRESS, JAVA_INT,
-                JAVA_INT, JAVA_FLOAT, JAVA_FLOAT, JAVA_FLOAT, JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
         static final MethodHandle COMPLETE_IMAGES = LIB.function("fornax_llama_complete_images", FunctionDescriptor.of(JAVA_INT,
                 ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_INT, JAVA_INT, JAVA_FLOAT, JAVA_FLOAT, JAVA_FLOAT, JAVA_INT,
                 ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
@@ -124,8 +118,6 @@ public final class LlamaModel implements AutoCloseable {
                 FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
         static final MethodHandle BATCH_ADD_RAW = LIB.function("fornax_llama_batch_add_raw", FunctionDescriptor.of(JAVA_INT,
                 ADDRESS, ADDRESS, JAVA_INT, JAVA_FLOAT, JAVA_FLOAT, JAVA_FLOAT, JAVA_INT, ADDRESS));
-        static final MethodHandle BATCH_ADD_CHAT = LIB.function("fornax_llama_batch_add_chat", FunctionDescriptor.of(JAVA_INT,
-                ADDRESS, ADDRESS, ADDRESS, JAVA_INT, JAVA_INT, JAVA_FLOAT, JAVA_FLOAT, JAVA_FLOAT, JAVA_INT, ADDRESS));
         static final MethodHandle BATCH_CANCEL = LIB.function("fornax_llama_batch_cancel", FunctionDescriptor.ofVoid(ADDRESS, JAVA_INT));
         static final MethodHandle BATCH_STEP = LIB.function("fornax_llama_batch_step", FunctionDescriptor.of(JAVA_INT,
                 ADDRESS, ADDRESS, ADDRESS, ADDRESS));
@@ -384,7 +376,19 @@ public final class LlamaModel implements AutoCloseable {
         public Options withThinking(boolean on) { return new Options(maxTokens, temperature, topP, minP, seed, on); }
     }
 
-    public record Result(String text, int promptTokens, int generatedTokens) {}
+    /**
+     * A reply: its text (the answer alone), the tokens read and generated, and the model's reasoning, which llama.cpp's
+     * parser for the model's chat format takes out of the text (a thinking model's {@code <think>} block, gpt-oss's
+     * analysis); empty when it gave none.
+     */
+    public record Result(String text, int promptTokens, int generatedTokens, String reasoning) {
+        public Result {
+            reasoning = reasoning == null ? "" : reasoning;
+        }
+
+        /** A reply with no reasoning: the canonical constructor before reasoning, kept so callers still compile. */
+        public Result(String text, int promptTokens, int generatedTokens) { this(text, promptTokens, generatedTokens, ""); }
+    }
 
     /** What a model is loaded for. A model loaded for one can't do the others. */
     public enum Mode {
@@ -881,46 +885,38 @@ public final class LlamaModel implements AutoCloseable {
     public Result chat(List<Message> messages, Options o) { return chat(messages, o, null); }
 
     /**
-     * Formats with the model's chat template and generates. onPiece (optional) streams text as it is produced.
-     * Messages with images or audio need a model loaded with an mmproj that takes them; such a chat is formatted with
-     * the model's own (Jinja) chat template, as {@link #chatJson} does, and its prompt token count includes the image
-     * and audio tokens. Audio is mixed to mono and resampled to {@link #audioSampleRate()} first.
+     * Formats with the model's own (Jinja) chat template, as {@link #chatJson} does, and generates. onPiece (optional)
+     * streams the answer as it is produced; the model's reasoning, if it gives any, is kept out of it and comes back in
+     * {@link Result#reasoning()} (see {@link #chat(List, Options, Consumer, Consumer)} to stream it too). A GGUF with
+     * no chat template is formatted as ChatML. Messages with images or audio need a model loaded with an mmproj that
+     * takes them, and the prompt token count includes their tokens. Audio is mixed to mono and resampled to
+     * {@link #audioSampleRate()} first.
      */
     public Result chat(List<Message> messages, Options o, Consumer<String> onPiece) {
-        return thread.run(c -> chatOn(c, messages, o, onPiece));
+        return thread.run(c -> chatOn(c, messages, o, onPiece, null));
+    }
+
+    /**
+     * {@link #chat(List, Options, Consumer)}, streaming the model's reasoning to onReasoning as it is produced, apart
+     * from the answer, which goes to onPiece. Either may be null.
+     */
+    public Result chat(List<Message> messages, Options o, Consumer<String> onPiece, Consumer<String> onReasoning) {
+        return thread.run(c -> chatOn(c, messages, o, onPiece, onReasoning));
     }
 
     Result chatOn(Call call, List<Message> messages, Options o, Consumer<String> onPiece) {
+        return chatOn(call, messages, o, onPiece, null);
+    }
+
+    // Every chat is a chatJson request (the model's Jinja template and its parser), in process, batched or in a worker
+    // alike. llama.cpp's built-in templates (llama_chat_apply_template) know only the model families they list and
+    // leave reasoning in the text: they failed on Gemma 4 and Inkling, and leaked gpt-oss's analysis (fornax#163).
+    Result chatOn(Call call, List<Message> messages, Options o, Consumer<String> onPiece, Consumer<String> onReasoning) {
         requireMode(Mode.CHAT, "chat");
-        if (!o.thinking() || messages.stream().anyMatch(m -> !m.audio().isEmpty())) {
-            // only a Jinja template takes enable_thinking, and only chatJson's path takes audio: in process, batched or
-            // in a worker alike
-            List<Image> images = new ArrayList<>();
-            List<Audio> audio = new ArrayList<>();
-            String request = ChatRequests.chat(messages, o, images, audio);
-            return ChatRequests.result(chatJsonOn(call, request, images, audio, onPiece));
-        }
-        if (remote != null)
-            return LlamaService.decodeResult(remote(call, "chat", LlamaService.chatArgs(messages, o, onPiece != null), onPiece));
-        if (batcher != null) {
-            if (messages.stream().anyMatch(m -> !m.images().isEmpty())) throw noBatchedImages();
-            return rawResult(batcher.run(call, () -> addChat(messages, o), onPiece));
-        }
-        if (messages.stream().anyMatch(m -> !m.images().isEmpty())) return chatImages(call, messages, o, onPiece);
-        try (Arena a = Arena.ofConfined()) {
-            int n = messages.size();
-            MemorySegment roles = a.allocate(ADDRESS, n), contents = a.allocate(ADDRESS, n);
-            for (int i = 0; i < n; i++) {
-                roles.setAtIndex(ADDRESS, i, a.allocateFrom(messages.get(i).role()));
-                contents.setAtIndex(ADDRESS, i, a.allocateFrom(messages.get(i).content()));
-            }
-            Out out = new Out(a);
-            MemorySegment cb = callback(a, call, onPiece);
-            int rc = (int) N.CHAT.invokeExact(handle, roles, contents, n, o.maxTokens(), o.temperature(), o.topP(),
-                    o.minP(), o.seed(), cb, MemorySegment.NULL, out.text, out.nPrompt, out.nGen);
-            return out.result(rc, call);
-        } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
-        finally { SINK.remove(); }
+        List<Image> images = new ArrayList<>();
+        List<Audio> audio = new ArrayList<>();
+        String request = ChatRequests.chat(messages, o, images, audio, onReasoning != null);
+        return ChatRequests.result(chatJsonOn(call, request, images, audio, ChatRequests.demux(onPiece, onReasoning)));
     }
 
     /**
@@ -961,30 +957,6 @@ public final class LlamaModel implements AutoCloseable {
             MemorySegment cb = callback(a, call, onContent);
             int rc = (int) N.CHAT_JSON.invokeExact(handle, a.allocateFrom(requestJson), cb, MemorySegment.NULL, out);
             return json(out, rc, call);
-        } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
-        finally { SINK.remove(); }
-    }
-
-    private Result chatImages(Call call, List<Message> messages, Options o, Consumer<String> onPiece) {
-        requireVision();
-        try (Arena a = Arena.ofConfined()) {
-            int n = messages.size();
-            MemorySegment roles = a.allocate(ADDRESS, n), contents = a.allocate(ADDRESS, n), counts = a.allocate(JAVA_INT, n);
-            List<Image> images = new ArrayList<>();
-            for (int i = 0; i < n; i++) {
-                Message m = messages.get(i);
-                roles.setAtIndex(ADDRESS, i, a.allocateFrom(m.role()));
-                contents.setAtIndex(ADDRESS, i, a.allocateFrom(m.content() == null ? "" : m.content()));
-                counts.setAtIndex(JAVA_INT, i, m.images().size());
-                images.addAll(m.images());
-            }
-            NativeImages img = new NativeImages(a, images);
-            Out out = new Out(a);
-            MemorySegment cb = callback(a, call, onPiece);
-            int rc = (int) N.CHAT_IMAGES.invokeExact(handle, roles, contents, counts, n, img.rgb, img.widths, img.heights, img.n,
-                    o.maxTokens(), o.temperature(), o.topP(), o.minP(), o.seed(), cb, MemorySegment.NULL,
-                    out.text, out.nPrompt, out.nGen);
-            return out.result(rc, call);
         } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
         finally { SINK.remove(); }
     }
@@ -1319,20 +1291,6 @@ public final class LlamaModel implements AutoCloseable {
         try (Arena a = Arena.ofConfined()) {
             MemorySegment seq = a.allocate(JAVA_INT);
             return added((int) N.BATCH_ADD_RAW.invokeExact(handle, a.allocateFrom(prompt), o.maxTokens(), o.temperature(),
-                    o.topP(), o.minP(), o.seed(), seq), seq);
-        } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
-    }
-
-    private int addChat(List<Message> messages, Options o) {
-        try (Arena a = Arena.ofConfined()) {
-            int n = messages.size();
-            MemorySegment roles = a.allocate(ADDRESS, Math.max(1, n)), contents = a.allocate(ADDRESS, Math.max(1, n));
-            for (int i = 0; i < n; i++) {
-                roles.setAtIndex(ADDRESS, i, a.allocateFrom(messages.get(i).role()));
-                contents.setAtIndex(ADDRESS, i, a.allocateFrom(messages.get(i).content()));
-            }
-            MemorySegment seq = a.allocate(JAVA_INT);
-            return added((int) N.BATCH_ADD_CHAT.invokeExact(handle, roles, contents, n, o.maxTokens(), o.temperature(),
                     o.topP(), o.minP(), o.seed(), seq), seq);
         } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
     }

@@ -239,12 +239,24 @@ public final class StudioServer {
                 var pieces = new AtomicInteger();
                 var first = new AtomicLong();
                 long t0 = System.nanoTime();
-                var r = lease.model().chat(messages, options, piece -> {
+                // The page shows the reasoning from <think> tags in the text, as the model's raw output had them: the
+                // reasoning, streamed apart from the answer now, goes inside them.
+                var thinking = new java.util.concurrent.atomic.AtomicBoolean();
+                java.util.function.Consumer<String> send = piece -> {
                     if (first.get() == 0) first.set(System.nanoTime());
                     pieces.incrementAndGet();
                     sse.stream("token", Json.obj("text", piece));
+                };
+                var r = lease.model().chat(messages, options, piece -> {
+                    if (thinking.getAndSet(false)) send.accept("\n</think>\n\n");   // the answer closes the reasoning
+                    send.accept(piece);
+                }, reasoning -> {
+                    if (!thinking.getAndSet(true)) send.accept("<think>\n");
+                    send.accept(reasoning);
                 });
-                sse.send("done", timing(t0, first.get(), r.promptTokens(), r.generatedTokens(), Json.obj("text", r.text())));
+                if (thinking.get()) send.accept("\n</think>\n\n");
+                String text = r.reasoning().isEmpty() ? r.text() : "<think>\n" + r.reasoning() + "\n</think>\n\n" + r.text();
+                sse.send("done", timing(t0, first.get(), r.promptTokens(), r.generatedTokens(), Json.obj("text", text)));
             } catch (RuntimeException | LinkageError e) {
                 sse.send("error", Json.obj("message", message(e)));
             }

@@ -118,13 +118,10 @@ fornax test ace-step --seconds 5          # a short song
 path to a `.gguf` file. `chat` and `test` download a model that isn't in the cache yet before loading it, with the same
 progress line as `fornax pull`, and refuse one of another kind before downloading anything.
 
-A reasoning model, such as Qwen3, thinks aloud in `<think>…</think>` before it answers. `fornax chat` hides that, and
-shows only the answer; `--think` shows the reasoning too, and `--no-think` asks the model not to reason at all,
-where its chat template can turn that off (Qwen3.5, Qwen3's hybrids). Some models (Qwen3 Thinking, DeepSeek-R1 distills) are
-trained with the `<think>` in the prompt and only close the block. `fornax chat` holds the first couple of hundred
-characters of a reply until it can tell, or longer while the reply opens the way reasoning does ("Okay, the user…").
-If the reasoning runs past that, you see it, but the `</think>` is still hidden. Once a reply opens inside, an
-interactive chat takes the model's later replies as starting inside too, until `/reset`. Other options: `--system`, `--max-tokens`,
+A reasoning model, such as Qwen3 or gpt-oss, thinks before it answers. llama.cpp's parser for the model's chat format
+keeps that out of the answer, so `fornax chat` shows only the answer; `--think` shows the reasoning too, between
+`<think>` tags, as it comes, and `--no-think` asks the model not to reason at all, where its chat template can turn
+that off (Qwen3.5, Qwen3's hybrids). Other options: `--system`, `--max-tokens`,
 `--temperature`, `--seed`, `--ctx` and `--gpu-layers` (`fornax chat --help`).
 
 ## Making things

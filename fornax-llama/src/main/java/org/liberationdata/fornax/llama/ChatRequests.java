@@ -6,6 +6,7 @@ import org.liberationdata.fornax.llama.LlamaModel.Message;
 import org.liberationdata.fornax.llama.LlamaModel.Options;
 
 import java.util.List;
+import java.util.function.Consumer;
 
 /** Builds {@link LlamaModel#chatJson} requests from {@link Message}s (apart from LlamaModel, so it needs no native library). */
 final class ChatRequests {
@@ -24,14 +25,35 @@ final class ChatRequests {
      * sampling, the template's thinking off), or with audio, which only chatJson's path takes.
      */
     static String chat(List<Message> messages, Options o, List<Image> images, List<Audio> audio) {
-        return "{\"messages\": " + messages(messages, images, audio) + sampling(o) + "}";
+        return chat(messages, o, images, audio, false);
     }
 
-    /** A chatJson response as {@link LlamaModel#chat} gives it: the message's content and the token counts. */
+    /** {@link #chat(List, Options, List, List)}, asking the engine to stream the reasoning too when streamReasoning. */
+    static String chat(List<Message> messages, Options o, List<Image> images, List<Audio> audio, boolean streamReasoning) {
+        return "{\"messages\": " + messages(messages, images, audio) + sampling(o) + (streamReasoning ? ", \"stream_reasoning\": true" : "") + "}";
+    }
+
+    /** What the engine streams with "stream_reasoning": a piece of reasoning starts with this, the reply's content doesn't. */
+    static final char REASONING_MARK = '\u0001';
+
+    /**
+     * One stream into two: reasoning pieces (marked) to onReasoning, without the mark, and the rest to onContent.
+     * Null when both are, so the engine streams nothing.
+     */
+    static Consumer<String> demux(Consumer<String> onContent, Consumer<String> onReasoning) {
+        if (onReasoning == null) return onContent;
+        return piece -> {
+            if (!piece.isEmpty() && piece.charAt(0) == REASONING_MARK) onReasoning.accept(piece.substring(1));
+            else if (onContent != null) onContent.accept(piece);
+        };
+    }
+
+    /** A chatJson response as {@link LlamaModel#chat} gives it: the message's content, the token counts and its reasoning. */
     static LlamaModel.Result result(String responseJson) {
         Object r = Json.parse(responseJson);
-        Object text = Json.get(r, "message", "content");
-        return new LlamaModel.Result(text instanceof String s ? s : "", count(r, "prompt_tokens"), count(r, "completion_tokens"));
+        Object text = Json.get(r, "message", "content"), reasoning = Json.get(r, "message", "reasoning_content");
+        return new LlamaModel.Result(text instanceof String s ? s : "", count(r, "prompt_tokens"), count(r, "completion_tokens"),
+                reasoning instanceof String s ? s : "");
     }
 
     private static int count(Object response, String name) {

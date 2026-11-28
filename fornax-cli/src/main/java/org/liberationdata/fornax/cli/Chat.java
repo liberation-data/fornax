@@ -33,7 +33,7 @@ final class Chat {
             Q4_K_M), org/name:file.gguf or org/name. One that isn't in the Hugging Face cache yet is downloaded first,
             with fornax pull's progress line.
 
-            A reasoning model's <think>...</think> blocks (Qwen3's, for one) are hidden; --think shows them, and
+            A reasoning model's reasoning (Qwen3's <think> blocks, gpt-oss's analysis) is hidden; --think shows it, and
             --no-think asks the model not to reason at all, where its chat template can turn that off.
 
               --system TEXT        system prompt
@@ -42,7 +42,7 @@ final class Chat {
               --seed N             default random
               --ctx N              context size in tokens (default 8192; 0 = the model's own)
               --gpu-layers N       layers to offload (default -1 = all)
-              --think              show the model's reasoning (<think> blocks)
+              --think              show the model's reasoning, between <think> tags
               --no-think           answer without reasoning (Qwen3.5, Qwen3's hybrids; others ignore it)""";
 
     static Options options(Args a) {
@@ -73,11 +73,10 @@ final class Chat {
             if (system != null) history.add(Message.system(system));
             if (!interactive) {
                 history.add(Message.user(prompt));
-                reply(model, history, o, think, false, out, err);
+                reply(model, history, o, think, out, err);
                 return 0;
             }
             err.println("[fornax] chatting with " + spec + ". /reset clears the history, /exit quits.");
-            boolean opensInside = false;   // the model's replies start inside a think block (its <think> in the prompt)
             while (true) {
                 out.print("> ");
                 out.flush();
@@ -88,38 +87,42 @@ final class Chat {
                 if (line.equals("/exit") || line.equals("/quit")) return 0;
                 if (line.equals("/reset")) {
                     history.subList(system != null ? 1 : 0, history.size()).clear();
-                    opensInside = false;   // a guess from the replies: a stray </think> mustn't hide every later one
                     err.println("[fornax] history cleared");
                     continue;
                 }
                 history.add(Message.user(line));
-                var r = reply(model, history, o, think, opensInside, out, err);
-                opensInside |= r.openedInside();
-                history.add(Message.assistant(r.reply()));
+                history.add(Message.assistant(reply(model, history, o, think, out, err)));
             }
         }
     }
 
     /**
-     * Streams one reply to {@code out}, without its think blocks unless {@code think} (none to hide when the options
-     * turn thinking off), and its token rate to
-     * {@code err}. Returns the filter, which has the reply without think blocks, for the history.
+     * Streams one reply to {@code out}: the answer, and with {@code think} the model's reasoning before it, between
+     * {@code <think>} tags; its token rate to {@code err}. Returns the answer, for the history. The engine keeps the
+     * reasoning out of the answer (LlamaModel's chat), so there is nothing to filter.
      */
-    static ThinkFilter reply(LlamaModel model, List<Message> history, Options o, boolean think,
-                                     boolean startsInside, PrintStream out, PrintStream err) {
+    static String reply(LlamaModel model, List<Message> history, Options o, boolean think, PrintStream out, PrintStream err) {
         long g0 = System.nanoTime();
-        Consumer<String> print = piece -> { out.print(piece); out.flush(); };
-        // asked for without reasoning, the reply has no think block to hide: it streams as it comes
-        var shown = o.thinking() ? new ThinkFilter(print, think, startsInside) : ThinkFilter.plain(print);
-        var r = model.chat(history, o, shown);
-        shown.finish();
+        boolean[] inThink = {false};
+        Consumer<String> answer = piece -> {
+            if (inThink[0]) { out.print("\n</think>\n\n"); inThink[0] = false; }
+            out.print(piece);
+            out.flush();
+        };
+        Consumer<String> reasoning = !think ? null : piece -> {
+            if (!inThink[0]) { out.print("<think>\n"); inThink[0] = true; }
+            out.print(piece);
+            out.flush();
+        };
+        var r = model.chat(history, o, answer, reasoning);
+        if (inThink[0]) out.print("\n</think>");
         double s = (System.nanoTime() - g0) / 1e9;
         out.println();
         err.printf(Locale.ROOT, "[fornax] %d prompt + %d generated tokens in %s (%.1f tok/s)%n",
                 r.promptTokens(), r.generatedTokens(), Fmt.seconds(s), r.generatedTokens() / s);
-        if (!think && shown.reply().isEmpty() && !r.text().isBlank())
+        if (!think && r.text().isBlank() && !r.reasoning().isBlank())
             err.println("[fornax] the reply was all reasoning, which is hidden: raise --max-tokens, or pass --think to see it");
-        return shown;
+        return r.text().strip();
     }
 
     static String readAll(BufferedReader in) throws IOException {

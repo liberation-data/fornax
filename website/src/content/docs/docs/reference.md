@@ -67,7 +67,7 @@ Package `org.liberationdata.fornax.llama`. See [Language models](/docs/guides/la
 | `LlamaModel.Weights` | the models Fornax knows by name: `QWEN3_4B`, `QWEN3_VL_4B`, `PADDLEOCR_VL`, `MEDGEMMA_4B`, `OCRIA_1`, `QWEN3_EMBEDDING_0_6B`, `EMBEDDINGGEMMA_2`, `QWEN3_RERANKER_0_6B`, `QWEN3_RERANKER_4B`, `QWEN3_ASR_0_6B`, `QWEN3_ASR_1_7B`; `named(...)`, `vision()`, `audio()`, `model()`, `mmproj()`, `downloaded()`, `downloadCommand()` |
 | `Json` | just enough JSON to read `chatJson` replies: `parse`, `get(doc, path...)`, `quote` |
 | `LlamaModel.Options` | `maxTokens`, `temperature`, `topP`, `minP`, `seed`, `thinking`; `DEFAULT`, `withSeed`, `withMaxTokens`, `withTemperature`, `withThinking` |
-| `LlamaModel.Result` | `text`, `promptTokens`, `generatedTokens` |
+| `LlamaModel.Result` | `text` (the answer alone), `promptTokens`, `generatedTokens`, `reasoning` (the model's reasoning, apart from the answer; empty when none) |
 
 ## fornax-tts
 

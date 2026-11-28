@@ -28,8 +28,6 @@ class ThinkingIT {
     @Test
     void inProcessTheReplyComesWithoutReasoning() {
         try (var m = new LlamaModel(gguf(), -1, 2048)) {
-            // the switch's default leaves Qwen3 thinking: its <think> block is in the reply
-            assertTrue(m.chat(ASK, Options.DEFAULT.withTemperature(0).withMaxTokens(16)).text().contains("<think>"));
             assertPlainAnswer(m);
         }
     }
@@ -46,6 +44,30 @@ class ThinkingIT {
         try (var m = new LlamaModel(gguf(), -1, 2048, 2)) {   // two slots: the batcher
             assertPlainAnswer(m);
         }
+    }
+
+    @Test
+    void withThinkingOnTheReasoningComesApartFromTheAnswer() {
+        try (var m = new LlamaModel(gguf(), -1, 2048)) { assertReasoningApart(m); }
+    }
+
+    @Test
+    void batchedAndInAWorkerTheReasoningComesApartToo() {
+        try (var m = new LlamaModel(gguf(), -1, 2048, 2)) { assertReasoningApart(m); }
+        try (var m = LlamaModel.isolated(gguf(), -1, 2048, Mode.CHAT)) { assertReasoningApart(m); }
+    }
+
+    // Qwen3 reasons by default; the answer comes without it, the reasoning in Result.reasoning(), each streamed apart
+    private static void assertReasoningApart(LlamaModel m) {
+        var answer = new StringBuilder();
+        var reasoning = new StringBuilder();
+        var r = m.chat(ASK, Options.DEFAULT.withTemperature(0).withMaxTokens(512), answer::append, reasoning::append);
+        assertFalse(r.text().contains("<think>") || r.text().contains("</think>"), r.text());
+        assertTrue(r.text().toLowerCase().contains("fornax"), r.text());
+        assertFalse(r.reasoning().isBlank(), "no reasoning: " + r);
+        assertEquals(r.text(), answer.toString());
+        assertEquals(r.reasoning(), reasoning.toString());
+        assertEquals(r.text(), m.chat(ASK, Options.DEFAULT.withTemperature(0).withMaxTokens(512)).text());   // with no consumers too
     }
 
     @Test

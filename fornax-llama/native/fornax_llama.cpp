@@ -39,6 +39,8 @@ struct fornax_llama_slot {
     llama_token next = LLAMA_TOKEN_NULL;            // sampled, to decode in the next step
     int pos = 0, generated = 0, max_tokens = -1, i_batch = -1, n_adding = 0;
     std::string raw, sent_content, text;            // text: a raw prompt's output
+    std::string sent_reasoning;                     // with stream_reasoning: the reasoning handed on so far
+    bool stream_reasoning = false;
 };
 
 struct fornax_llama {
@@ -348,17 +350,27 @@ std::vector<llama_token> chat_tokens(const llama_vocab * vocab, const common_cha
     return prompt;
 }
 
+// Marks a streamed piece of reasoning (with "stream_reasoning": true) apart from the reply's content: a byte no text has.
+const char REASONING_MARK = '\x01';
+
 // Feeds a generated token to the session and hands new message content (or "", when there is none: reasoning, a
-// tool call) to emit, which returns non-zero to stop. True when the generation should stop: emit asked to, or the
-// text ends with one of the template's extra stops.
+// tool call) to emit, which returns non-zero to stop; with sent_reasoning, new reasoning too, after REASONING_MARK.
+// True when the generation should stop: emit asked to, or the text ends with one of the template's extra stops.
 template <class Emit>
 bool chat_feed(const llama_vocab * vocab, common_chat_session & session, llama_token tok, std::string & raw,
-               std::string & sent_content, Emit emit) {
+               std::string & sent_content, std::string * sent_reasoning, Emit emit) {
     std::string piece = common_token_to_piece(vocab, tok, true);
     raw += piece;
     common_chat_input chunk;
     chunk.append(piece, tok);
     const common_chat_msg & m = session.feed(chunk);
+    // with stream_reasoning, the reasoning goes too, each piece marked by a leading REASONING_MARK byte
+    if (sent_reasoning && m.reasoning_content.size() > sent_reasoning->size()
+            && m.reasoning_content.compare(0, sent_reasoning->size(), *sent_reasoning) == 0) {
+        std::string delta = REASONING_MARK + m.reasoning_content.substr(sent_reasoning->size());
+        *sent_reasoning = m.reasoning_content;
+        if (emit(delta.c_str()) != 0) return true;
+    }
     if (m.content.size() > sent_content.size() && m.content.compare(0, sent_content.size(), sent_content) == 0) {
         std::string delta = m.content.substr(sent_content.size());
         sent_content = m.content;
@@ -423,7 +435,8 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
 
         const int max_tokens = req.value("max_tokens", -1);
         llama_memory_clear(llama_get_memory(h->ctx), true);
-        std::string finish = "stop", raw, sent_content;
+        std::string finish = "stop", raw, sent_content, sent_reasoning;
+        std::string * reasoning = req.value("stream_reasoning", false) ? &sent_reasoning : nullptr;
         int pos = 0, generated = 0, cells = 0;  // cells: of the context used (more than pos after an M-RoPE image)
         std::vector<llama_token> cur = prompt;  // empty when the prompt went in with its media
         if (with_media) {
@@ -448,7 +461,7 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
             if (llama_vocab_is_eog(h->vocab, tok)) break;
             generated++;
             // an empty piece (no new content: reasoning, a tool call) still lets the caller stop
-            if (chat_feed(h->vocab, session, tok, raw, sent_content, [&](const char * p) { return cb ? cb(p, user) : 0; })) break;
+            if (chat_feed(h->vocab, session, tok, raw, sent_content, reasoning, [&](const char * p) { return cb ? cb(p, user) : 0; })) break;
             cur.assign(1, tok);
         }
         common_sampler_free(smpl);
@@ -980,6 +993,7 @@ int fornax_llama_batch_add_json(fornax_llama * h, const char * request_json, int
         s.session = std::make_unique<common_chat_session>(h->tmpls.get(), h->vocab, chat_inputs(req));
         s.prompt = chat_tokens(h->vocab, *s.session);
         s.max_tokens = req.value("max_tokens", -1);  // before the sampler, which nothing frees if this throws
+        s.stream_reasoning = req.value("stream_reasoning", false);
         common_params_sampling sp = chat_sampling(req, *s.session);
         s.chat_smpl = common_sampler_init(h->model, sp);
         if (!s.chat_smpl) return fail("failed to initialise the sampler (bad grammar?)", 6);
@@ -1098,7 +1112,7 @@ int fornax_llama_batch_step(fornax_llama * h, fornax_llama_piece_cb on_piece, fo
             auto emit = [&](const char * p) { return on_piece ? on_piece(i, p, user) : 0; };
             bool stop;
             if (s.session) {
-                stop = chat_feed(h->vocab, *s.session, tok, s.raw, s.sent_content, emit);
+                stop = chat_feed(h->vocab, *s.session, tok, s.raw, s.sent_content, s.stream_reasoning ? &s.sent_reasoning : nullptr, emit);
             } else {
                 std::string piece = common_token_to_piece(h->vocab, tok, true);
                 s.text += piece;

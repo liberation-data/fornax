@@ -136,8 +136,11 @@ class StudioServerTest {
         }
         // The model is free again within moments, not when the abandoned reply would have ended.
         long t0 = System.nanoTime();
-        var done = event(call("POST", "/api/chat", "{\"model\": \"" + QWEN + "\", \"messages\": [{\"role\": \"user\", \"content\": \"hi\"}]}").body(), "done");
-        assertEquals("(stub) You said: hi", done.get("text"));
+        String s = call("POST", "/api/chat", "{\"model\": \"" + QWEN + "\", \"messages\": [{\"role\": \"user\", \"content\": \"hi\"}]}").body();
+        var done = event(s, "done");
+        // the reasoning, kept apart from the answer by the engine, comes back between <think> tags, as the page reads it
+        assertEquals("<think>\n(stub) Thinking it over.\n</think>\n\n(stub) You said: hi", done.get("text"));
+        assertTrue(s.contains("<think>\\n") && s.contains("\\n</think>\\n\\n"), s);
         assertTrue(System.nanoTime() - t0 < 5_000_000_000L, "waited " + (System.nanoTime() - t0) / 1e9 + " s for the abandoned reply");
     }
 

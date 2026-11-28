@@ -12,6 +12,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -112,8 +113,27 @@ class ImageTest {
         var r = ChatRequests.result("""
                 {"message": {"role": "assistant", "content": "Hello.", "reasoning_content": "hmm"},
                  "finish_reason": "stop", "usage": {"prompt_tokens": 12, "completion_tokens": 3}}""");
-        assertEquals(new LlamaModel.Result("Hello.", 12, 3), r);
+        assertEquals(new LlamaModel.Result("Hello.", 12, 3, "hmm"), r);   // the reasoning apart from the answer
+        assertEquals("", new LlamaModel.Result("Hi", 1, 1).reasoning());
         assertEquals("", ChatRequests.result("{\"message\": {\"role\": \"assistant\", \"content\": null, \"tool_calls\": []}}").text());
+    }
+
+    @Test
+    void aStreamWithReasoningSplitsIntoTheAnswerAndTheReasoning() {
+        var answer = new StringBuilder();
+        var reasoning = new StringBuilder();
+        var both = ChatRequests.demux(answer::append, reasoning::append);
+        for (String p : List.of(ChatRequests.REASONING_MARK + "Let me ", ChatRequests.REASONING_MARK + "see.", "", "It's ", "42."))
+            both.accept(p);
+        assertEquals("It's 42.", answer.toString());
+        assertEquals("Let me see.", reasoning.toString());
+        Consumer<String> only = answer::append;
+        assertSame(only, ChatRequests.demux(only, null));   // no reasoning wanted: the engine isn't asked to stream it
+        assertNull(ChatRequests.demux(null, null));
+        assertEquals(true, Json.get(Json.parse(ChatRequests.chat(List.of(Message.user("Hi")), Options.DEFAULT, new ArrayList<>(),
+                new ArrayList<>(), true)), "stream_reasoning"));
+        assertNull(Json.get(Json.parse(ChatRequests.chat(List.of(Message.user("Hi")), Options.DEFAULT, new ArrayList<>(),
+                new ArrayList<>())), "stream_reasoning"));
     }
 
     @Test

@@ -41,7 +41,7 @@ final class See {
               --seed N             default random
               --ctx N              context size in tokens, the image's included (default 8192; 0 = the model's own)
               --gpu-layers N       layers to offload (default -1 = all)
-              --think              show the model's reasoning (<think> blocks)
+              --think              show the model's reasoning, between <think> tags
               --no-think           answer without reasoning (Qwen3.5, Qwen3's hybrids; others ignore it)""".formatted(QUESTION, TRANSCRIBE,
             Models.ids(Kind.VISION));
 
@@ -68,7 +68,7 @@ final class See {
             List<Message> history = new ArrayList<>();
             if (a.option("system", null) != null) history.add(Message.system(a.option("system", null)));
             history.add(Message.user(question.isEmpty() ? question(alias) : question, picture));
-            Chat.reply(model, history, o, a.has("think"), false, out, err);
+            Chat.reply(model, history, o, a.has("think"), out, err);
         }
         return 0;
     }

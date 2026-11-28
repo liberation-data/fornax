@@ -64,9 +64,8 @@ final class SmokeTest {
             out.printf("Load      %s%n", Fmt.seconds(load));
             long[] first = {0};
             long g0 = System.nanoTime();
-            var shown = new ThinkFilter(p -> {}, false);
-            var r = model.chat(List.of(Message.user(prompt)), o, p -> { if (first[0] == 0) first[0] = System.nanoTime(); shown.accept(p); });
-            shown.finish();
+            java.util.function.Consumer<String> firstToken = p -> { if (first[0] == 0) first[0] = System.nanoTime(); };
+            var r = model.chat(List.of(Message.user(prompt)), o, firstToken, firstToken);   // reasoning counts as a first token
             long g1 = System.nanoTime();
             double total = (g1 - g0) / 1e9;
             double ttft = first[0] == 0 ? total : (first[0] - g0) / 1e9;
@@ -74,8 +73,8 @@ final class SmokeTest {
             out.printf(Locale.ROOT, "Prompt    %d tokens, first token after %s%n", r.promptTokens(), Fmt.seconds(ttft));
             out.printf(Locale.ROOT, "Generate  %d tokens in %s (%.1f tok/s)%n", r.generatedTokens(), Fmt.seconds(total),
                     decode > 0 && r.generatedTokens() > 1 ? (r.generatedTokens() - 1) / decode : r.generatedTokens() / total);
-            String text = shown.reply().replaceAll("\\s+", " ");
-            if (text.isEmpty() && !r.text().isBlank()) text = "(only reasoning; raise --max-tokens to see a reply)";
+            String text = r.text().strip().replaceAll("\\s+", " ");
+            if (text.isEmpty() && !r.reasoning().isBlank()) text = "(only reasoning; raise --max-tokens to see a reply)";
             out.printf("Reply     %s%n", text.length() > 160 ? text.substring(0, 160) + "..." : text);
             if (r.generatedTokens() == 0) { out.println("FAILED: no tokens generated"); return 1; }
             out.println("OK");

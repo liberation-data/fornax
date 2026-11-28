@@ -62,8 +62,11 @@ System.out.println(r.text());
 System.out.println(r.promptTokens() + " prompt tokens, " + r.generatedTokens() + " generated");
 ```
 
-`chat` formats the messages with the model's chat template (through llama.cpp's built-in template support) and
-generates until the end of the assistant's turn, the token limit, or a full context. Each call starts from an empty
+`chat` formats the messages with the model's own (Jinja) chat template, as `chatJson` does, and generates until the
+end of the assistant's turn, the token limit, or a full context. A thinking model's reasoning (Qwen3's `<think>` block,
+gpt-oss's analysis) is kept out of the answer: `r.text()` is the answer alone, and `r.reasoning()` the reasoning, empty
+when there was none. To stream the reasoning too, pass a second consumer:
+`llm.chat(messages, options, onAnswer, onReasoning)`. Each call starts from an empty
 context: send the whole conversation every time, with earlier replies as `Message.assistant(...)`.
 
 ### Options
@@ -87,8 +90,8 @@ Options custom = new Options(256, 0.8f, 0.95f, 0.05f, 7);              // every 
 Options direct = Options.DEFAULT.withThinking(false);                   // no reasoning first
 ```
 
-With `thinking` false, `chat` formats the messages with the model's own Jinja template, as `chatJson` does with
-`"enable_thinking": false`, and the text it returns is the answer alone.
+With `thinking` false, `chat` asks the template to turn reasoning off, as `"enable_thinking": false` does in a
+`chatJson` request.
 
 ## Streaming
 
