@@ -1,0 +1,19 @@
+{
+  "caption": "modern country rock, contemporary Nashville, radio-ready, male baritone lead vocal with a southern twang, gritty and confident, overdriven electric guitars, twangy telecaster lead, punchy kick and snare, driving drum kit, electric bass, acoustic guitar strums underneath, big singalong chorus with harmonies, polished modern production, wry humorous storytelling, mid-tempo stomp",
+  "seed": 11,
+  "lyrics": "[Verse 1]\nRusty rolled in on a Tuesday night\nChrome on his knuckles and his eyes burned bright\nDarlene poured a whiskey that he never asked for\nSaid the last tin cowboy left a dent in my door\n\n[Chorus]\nOh, he's a machine with a honky-tonk heart\nRuns on diesel and a broken old part\nHe can't undo what he did in the dark\nHe's a machine with a honky-tonk heart\n",
+  "audio_codes": "5012,13695,1691,25100,47618,7600,52624,59952,30568,2136,14976,22199,1527,62439,41196,54319,63061,8303,48791,49183,53929,40909,13101,29996,60909,42701,40948,40958,3335,28178,38408,48702,530,55111,13341,63773,23160,43560,2437,539,40455,52151,35501,11855,3703,12984,22525,11045,2539,59388,1536,10102,46911,38436,24431,46068,2066,50625,18216,1352,36412,33843,53015,27223,29896,53202,34015,25295,59735,22898,62420,22012,63980,38358,5591,18694,10040,39303,26271,12742,2579,4903,14898,13362,8243,29573,26642,370,2193,1560,13628,59925,54924,55316,57427,60029,57356,25512,36431,45183,26135,2687,15111,28991,1991,12927,27263,63361,44759,20476,9775,63782,56,14866,46476,55454,23239,14551,38175,61479,25522,37821,60966,36733,22051,48689,33860,13762,38935,13999,27776,10799,54975,22439,56335,16639,43334,2056,62524,39405,12623,15852,15151,38418,41499,44183,10949,9190",
+  "bpm": 96,
+  "duration": 30.0,
+  "keyscale": "G major",
+  "timesignature": "4",
+  "vocal_language": "en",
+  "lm_seed": 11,
+  "inference_steps": 8,
+  "guidance_scale": 1.0,
+  "shift": 3.0,
+  "solver": "euler",
+  "lm_mode": "generate",
+  "output_format": "wav16",
+  "task_type": "text2music"
+}

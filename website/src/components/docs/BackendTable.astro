@@ -1,0 +1,34 @@
+---
+/**
+ * One workload of the Benchmarks page's backend comparison, from src/data/backends.json (made by fornax-bench's
+ * CrossBackend merge): a column per backend, its figures already formatted there. A backend that didn't run the
+ * workload gets one cell down its column saying why, rather than a column of blanks.
+ */
+import data from '../../data/backends.json';
+
+interface Props { id: string }
+const table = data.tables.find((t) => t.id === Astro.props.id);
+if (!table) throw new Error(`no backend table ${Astro.props.id}`);
+const notRun = table.notRun as Record<string, string>;
+---
+<p>{table.note}</p>
+<table>
+    <thead>
+        <tr><th></th>{table.columns.map((c) => <th>{c.name}</th>)}</tr>
+    </thead>
+    <tbody>
+        {table.rows.map((r, i) => (
+            <tr>
+                <td><strong>{r.label}</strong></td>
+                {table.columns.map((c) => notRun[c.id] !== undefined
+                    ? (i === 0 ? <td class="reason" rowspan={table.rows.length}>{notRun[c.id]}</td> : null)
+                    : <td class="figure">{(r.cells as Record<string, string>)[c.id]}</td>)}
+            </tr>
+        ))}
+    </tbody>
+</table>
+
+<style>
+    .figure { white-space: nowrap; }
+    .reason { vertical-align: top; font-style: italic; }
+</style>

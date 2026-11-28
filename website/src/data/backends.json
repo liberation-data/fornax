@@ -1,0 +1,654 @@
+{
+  "date" : "2026-11-29",
+  "reference" : "vulkan",
+  "backends" : {
+    "vulkan" : {
+      "backend" : "vulkan",
+      "machine" : {
+        "os" : "Linux 7.3.4-300.fc45.x86_64",
+        "arch" : "amd64",
+        "java" : "25.0.3+9-LTS",
+        "cpu" : "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+        "memoryBytes" : 130443354112,
+        "gpu" : "Advanced Micro Devices, Inc. [AMD/ATI] Strix Halo [Radeon Graphics / Radeon 8050S Graphics / Radeon 8060S Graphics] (rev c1)",
+        "vulkanDriver" : "mesa-vulkan-drivers 26.2.7",
+        "backend" : "vulkan",
+        "fornaxCommit" : "9b6be7b+changes",
+        "llama.cpp" : "22b99122e1",
+        "stable-diffusion.cpp" : "514e786d84",
+        "acestep.cpp" : "973517be02"
+      },
+      "memoryMethod" : "amdgpu VRAM + GTT in use on the GPU above the level before the workload's JVM started (sysfs, every 50 ms); GPU memory only, the JVM's own heap not included",
+      "command" : "./gradlew :fornax-bench:xbench -Pfornax.backend=vulkan --args='run out/xbench/vulkan'",
+      "date" : "2026-11-28T14:40:23.477450331Z",
+      "workloads" : {
+        "chat" : {
+          "settings" : {
+            "model" : "qwen3-4b (Qwen3-4B-Instruct-2507-Q4_K_M.gguf)",
+            "genTokens" : 128,
+            "sampling" : "greedy",
+            "contextSize" : 4096
+          },
+          "coldSeconds" : 3.129162937,
+          "warmSeconds" : 2.121516883,
+          "metrics" : {
+            "promptTokens" : 553,
+            "genTokens" : 128,
+            "promptTokensPerSecond" : 1779.3470372113936,
+            "genTokensPerSecond" : 70.14015749194944,
+            "timeToFirstTokenSeconds" : 0.31078816466666664
+          },
+          "repeat" : {
+            "identical" : true
+          },
+          "outputs" : [ "reply.json" ],
+          "status" : "ok",
+          "peakMemoryBytes" : 3828813824,
+          "agreement" : {
+            "reference" : true
+          }
+        },
+        "image" : {
+          "settings" : {
+            "model" : "flux2-klein",
+            "width" : 768,
+            "height" : 768,
+            "steps" : 12,
+            "cfg" : 4.0,
+            "seed" : 7,
+            "prompt" : "a brick kiln at dusk, warm light, a potter loading bowls"
+          },
+          "coldSeconds" : 162.786022966,
+          "warmSeconds" : 135.000946421,
+          "repeat" : {
+            "identical" : true
+          },
+          "outputs" : [ "image.png" ],
+          "status" : "ok",
+          "peakMemoryBytes" : 12029763584,
+          "agreement" : {
+            "reference" : true
+          }
+        },
+        "song" : {
+          "settings" : {
+            "model" : "ACE-Step 1.5 turbo + 4B LM, Q8_0",
+            "seconds" : 30,
+            "seed" : 11,
+            "steps" : 8
+          },
+          "coldSeconds" : 10.961296038,
+          "warmSeconds" : 7.487774283,
+          "metrics" : {
+            "fixedCodesSeconds" : 2.911056915
+          },
+          "repeat" : {
+            "identical" : false,
+            "waveformCorrelation" : 0.10984520175397423,
+            "spectralCorrelation" : 0.5770893560070138,
+            "lmCodes" : {
+              "identical" : false,
+              "tokens" : 148,
+              "firstDivergence" : 3,
+              "reference" : "25100,47618,7600,52624,59952,30568,2136,14976",
+              "this" : "25224,21591,10983,52232,62480,15008,2119,35983"
+            },
+            "fixedCodes" : {
+              "identical" : true,
+              "waveformCorrelation" : 1.0,
+              "spectralCorrelation" : 1.0
+            }
+          },
+          "outputs" : [ "song.wav", "song.json", "song-codes.wav" ],
+          "status" : "ok",
+          "peakMemoryBytes" : 12679360512,
+          "agreement" : {
+            "reference" : true
+          }
+        },
+        "video" : {
+          "settings" : {
+            "model" : "LTX-2.5 22B distilled, int8",
+            "recipe" : "two-stage",
+            "draft" : "384x256",
+            "output" : "768x512",
+            "frames" : 49,
+            "steps" : 8,
+            "seed" : 7,
+            "prompt" : "a potter at a wheel in a brick workshop, warm afternoon light, the clay rising slowly"
+          },
+          "coldSeconds" : 199.122370662,
+          "outputs" : [ "frames/", "audio.wav" ],
+          "warmSeconds" : 179.167041771,
+          "repeat" : {
+            "identical" : true,
+            "frames" : 49,
+            "identicalFrames" : 49
+          },
+          "status" : "ok",
+          "peakMemoryBytes" : 43102568448,
+          "agreement" : {
+            "reference" : true
+          }
+        }
+      }
+    },
+    "hip" : {
+      "backend" : "hip",
+      "machine" : {
+        "os" : "Linux 7.3.4-300.fc45.x86_64",
+        "arch" : "amd64",
+        "java" : "25.0.3+9-LTS",
+        "cpu" : "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+        "memoryBytes" : 130443354112,
+        "gpu" : "Advanced Micro Devices, Inc. [AMD/ATI] Strix Halo [Radeon Graphics / Radeon 8050S Graphics / Radeon 8060S Graphics] (rev c1)",
+        "backend" : "hip",
+        "fornaxCommit" : "9b6be7b+changes",
+        "llama.cpp" : "22b99122e1",
+        "stable-diffusion.cpp" : "514e786d84",
+        "rocm" : "rocm-hip 7.2.2",
+        "acestep.cpp" : "973517be02"
+      },
+      "memoryMethod" : "amdgpu VRAM + GTT in use on the GPU above the level before the workload's JVM started (sysfs, every 50 ms); GPU memory only, the JVM's own heap not included",
+      "command" : "./gradlew :fornax-bench:xbench -Pfornax.backend=hip --args='run out/xbench/hip'",
+      "date" : "2026-11-28T14:37:11.742198019Z",
+      "workloads" : {
+        "chat" : {
+          "settings" : {
+            "model" : "qwen3-4b (Qwen3-4B-Instruct-2507-Q4_K_M.gguf)",
+            "genTokens" : 128,
+            "sampling" : "greedy",
+            "contextSize" : 4096
+          },
+          "coldSeconds" : 3.160369157,
+          "warmSeconds" : 2.5101665996666664,
+          "metrics" : {
+            "promptTokens" : 553,
+            "genTokens" : 128,
+            "promptTokensPerSecond" : 1805.8540150814458,
+            "genTokensPerSecond" : 57.62514358516103,
+            "timeToFirstTokenSeconds" : 0.30622630366666664
+          },
+          "repeat" : {
+            "identical" : true
+          },
+          "outputs" : [ "reply.json" ],
+          "status" : "ok",
+          "peakMemoryBytes" : 3745669120,
+          "agreement" : {
+            "identical" : false,
+            "tokens" : 128,
+            "firstDivergence" : 63,
+            "reference" : " slender sentinel of temperature, began to bow",
+            "this" : " unassuming sentinel of temperature, began to"
+          }
+        },
+        "image" : {
+          "settings" : {
+            "model" : "flux2-klein",
+            "width" : 768,
+            "height" : 768,
+            "steps" : 12,
+            "cfg" : 4.0,
+            "seed" : 7,
+            "prompt" : "a brick kiln at dusk, warm light, a potter loading bowls"
+          },
+          "coldSeconds" : 39.732784543,
+          "warmSeconds" : 36.045224103,
+          "repeat" : {
+            "identical" : true
+          },
+          "outputs" : [ "image.png" ],
+          "status" : "ok",
+          "peakMemoryBytes" : 13347954688,
+          "agreement" : {
+            "identical" : false,
+            "psnr" : 23.43907225732412
+          }
+        },
+        "song" : {
+          "settings" : {
+            "model" : "ACE-Step 1.5 turbo + 4B LM, Q8_0",
+            "seconds" : 30,
+            "seed" : 11,
+            "steps" : 8
+          },
+          "coldSeconds" : 10.329668289,
+          "warmSeconds" : 8.010576265,
+          "metrics" : {
+            "fixedCodesSeconds" : 3.023939142
+          },
+          "repeat" : {
+            "identical" : true,
+            "waveformCorrelation" : 1.0,
+            "spectralCorrelation" : 1.0,
+            "lmCodes" : {
+              "identical" : true,
+              "tokens" : 146
+            },
+            "fixedCodes" : {
+              "identical" : true,
+              "waveformCorrelation" : 1.0,
+              "spectralCorrelation" : 1.0
+            }
+          },
+          "outputs" : [ "song.wav", "song.json", "song-codes.wav" ],
+          "status" : "ok",
+          "peakMemoryBytes" : 13705981952,
+          "agreement" : {
+            "identical" : false,
+            "waveformCorrelation" : 0.09313074632296672,
+            "spectralCorrelation" : 0.5761305961831931,
+            "fixedCodes" : {
+              "identical" : false,
+              "waveformCorrelation" : 0.9958344992510297,
+              "spectralCorrelation" : 0.9942797326923659
+            },
+            "lmCodes" : {
+              "identical" : false,
+              "tokens" : 148,
+              "firstDivergence" : 0,
+              "reference" : "5012,13695,1691,25100,47618,7600,52624,59952",
+              "this" : "5260,9167,1103,47767,12927,17991,51295,52408"
+            }
+          }
+        },
+        "video" : {
+          "settings" : {
+            "model" : "LTX-2.5 22B distilled, int8",
+            "recipe" : "two-stage",
+            "draft" : "384x256",
+            "output" : "768x512",
+            "frames" : 49,
+            "steps" : 8,
+            "seed" : 7,
+            "prompt" : "a potter at a wheel in a brick workshop, warm afternoon light, the clay rising slowly"
+          },
+          "coldSeconds" : 83.886320555,
+          "outputs" : [ "frames/", "audio.wav" ],
+          "warmSeconds" : 65.09408531,
+          "repeat" : {
+            "identical" : true,
+            "frames" : 49,
+            "identicalFrames" : 49
+          },
+          "status" : "ok",
+          "peakMemoryBytes" : 40988553216,
+          "agreement" : {
+            "identical" : false,
+            "frames" : 49,
+            "identicalFrames" : 0,
+            "meanPsnr" : 22.435272136361107,
+            "minPsnr" : 20.93387522399702,
+            "perFramePsnr" : [ 20.93, 21.18, 21.4, 21.7, 21.99, 22.25, 22.39, 22.56, 22.67, 22.77, 22.81, 22.87, 22.87, 22.89, 22.89, 22.89, 22.84, 22.79, 22.75, 22.72, 22.67, 22.66, 22.62, 22.59, 22.54, 22.51, 22.48, 22.47, 22.47, 22.44, 22.44, 22.46, 22.46, 22.5, 22.48, 22.47, 22.44, 22.45, 22.41, 22.4, 22.37, 22.38, 22.37, 22.37, 22.36, 22.36, 22.34, 22.35, 22.32 ],
+            "audio" : {
+              "identical" : false,
+              "waveformCorrelation" : 0.7599407275585701,
+              "spectralCorrelation" : 0.8892339622089095
+            }
+          }
+        }
+      }
+    },
+    "metal" : {
+      "backend" : "metal",
+      "machine" : {
+        "os" : "Mac OS X 27.2.1",
+        "arch" : "aarch64",
+        "java" : "25.0.3+9-LTS",
+        "cpu" : "Apple M2 Max",
+        "memoryBytes" : 34359738368,
+        "gpu" : "Apple M2 Max (Metal)",
+        "backend" : "metal",
+        "fornaxCommit" : "9b6be7b+changes",
+        "llama.cpp" : "22b99122e1",
+        "stable-diffusion.cpp" : "514e786d84",
+        "acestep.cpp" : "973517be02"
+      },
+      "memoryMethod" : "the workload's JVM under /usr/bin/time -l: the larger of its peak memory footprint (Metal's buffers) and its peak resident set (weights mapped from the file, which Metal reads in place); the whole process, CPU side included",
+      "command" : "./gradlew :fornax-bench:xbench -Pfornax.backend=metal --args='run out/xbench/metal'",
+      "date" : "2026-11-28T14:40:44.703360157Z",
+      "workloads" : {
+        "chat" : {
+          "settings" : {
+            "model" : "qwen3-4b (Qwen3-4B-Instruct-2507-Q4_K_M.gguf)",
+            "genTokens" : 128,
+            "sampling" : "greedy",
+            "contextSize" : 4096
+          },
+          "coldSeconds" : 3.76012825,
+          "warmSeconds" : 2.454198681,
+          "metrics" : {
+            "promptTokens" : 553,
+            "genTokens" : 128,
+            "promptTokensPerSecond" : 774.3130322548556,
+            "genTokensPerSecond" : 73.76727549101619,
+            "timeToFirstTokenSeconds" : 0.7141814446666667
+          },
+          "repeat" : {
+            "identical" : true
+          },
+          "outputs" : [ "reply.json" ],
+          "status" : "ok",
+          "peakMemoryBytes" : 3336601600,
+          "agreement" : {
+            "identical" : false,
+            "tokens" : 128,
+            "firstDivergence" : 70,
+            "reference" : " bow—first slightly, then more deeply",
+            "this" : " bend—first slightly, then more deeply"
+          }
+        },
+        "image" : {
+          "settings" : {
+            "model" : "flux2-klein",
+            "width" : 768,
+            "height" : 768,
+            "steps" : 12,
+            "cfg" : 4.0,
+            "seed" : 7,
+            "prompt" : "a brick kiln at dusk, warm light, a potter loading bowls"
+          },
+          "coldSeconds" : 192.797872334,
+          "warmSeconds" : 181.828192709,
+          "repeat" : {
+            "identical" : true
+          },
+          "outputs" : [ "image.png" ],
+          "status" : "ok",
+          "peakMemoryBytes" : 13406645120,
+          "agreement" : {
+            "identical" : false,
+            "psnr" : 27.66993088753682
+          }
+        },
+        "song" : {
+          "settings" : {
+            "model" : "ACE-Step 1.5 turbo + 4B LM, Q8_0",
+            "seconds" : 30,
+            "seed" : 11,
+            "steps" : 8
+          },
+          "coldSeconds" : 12.619256792,
+          "warmSeconds" : 7.561234833,
+          "metrics" : {
+            "fixedCodesSeconds" : 3.746251625
+          },
+          "repeat" : {
+            "identical" : true,
+            "waveformCorrelation" : 1.0,
+            "spectralCorrelation" : 1.0,
+            "lmCodes" : {
+              "identical" : true,
+              "tokens" : 150
+            },
+            "fixedCodes" : {
+              "identical" : true,
+              "waveformCorrelation" : 1.0,
+              "spectralCorrelation" : 1.0
+            }
+          },
+          "outputs" : [ "song.wav", "song.json", "song-codes.wav" ],
+          "status" : "ok",
+          "peakMemoryBytes" : 12374147072,
+          "agreement" : {
+            "identical" : false,
+            "waveformCorrelation" : 0.14594876949780367,
+            "spectralCorrelation" : 0.6632053747108714,
+            "fixedCodes" : {
+              "identical" : false,
+              "waveformCorrelation" : 0.9852529377580491,
+              "spectralCorrelation" : 0.993291389187625
+            },
+            "lmCodes" : {
+              "identical" : false,
+              "tokens" : 148,
+              "firstDivergence" : 0,
+              "reference" : "5012,13695,1691,25100,47618,7600,52624,59952",
+              "this" : "5005,15481,2327,47799,18055,15527,42023,53335"
+            }
+          }
+        },
+        "video" : {
+          "status" : "not-run",
+          "reason" : "not run: its weights are 39.7 GB (the clip peaked at 41 to 43 GB on the Strix Halo box), and this Mac has 32 GB, of which Metal may use 26.8 GB"
+        }
+      }
+    }
+  },
+  "tables" : [ {
+    "id" : "chat",
+    "title" : "Chat: Qwen3 4B Instruct 2507, Q4_K_M",
+    "note" : "A ~512-token prompt, then 128 tokens, greedy, all layers on the GPU, a 4096-token context. Cold is the load and the first reply; warm is a reply, the mean of three. Prefill is the prompt over the time to the first token, which is sampled from the prompt's own pass.",
+    "columns" : [ {
+      "id" : "vulkan",
+      "name" : "Vulkan"
+    }, {
+      "id" : "hip",
+      "name" : "HIP (ROCm)"
+    }, {
+      "id" : "metal",
+      "name" : "Metal"
+    }, {
+      "id" : "cuda",
+      "name" : "CUDA"
+    } ],
+    "notRun" : {
+      "cuda" : "not run yet: needs an NVIDIA machine and CUDA natives (#115)"
+    },
+    "rows" : [ {
+      "label" : "Prefill",
+      "cells" : {
+        "vulkan" : "1779 tok/s",
+        "hip" : "1806 tok/s",
+        "metal" : "774 tok/s"
+      }
+    }, {
+      "label" : "Decode",
+      "cells" : {
+        "vulkan" : "70.1 tok/s",
+        "hip" : "57.6 tok/s",
+        "metal" : "73.8 tok/s"
+      }
+    }, {
+      "label" : "Cold, with the load",
+      "cells" : {
+        "vulkan" : "3.1 s",
+        "hip" : "3.2 s",
+        "metal" : "3.8 s"
+      }
+    }, {
+      "label" : "Warm",
+      "cells" : {
+        "vulkan" : "2.1 s",
+        "hip" : "2.5 s",
+        "metal" : "2.5 s"
+      }
+    }, {
+      "label" : "Peak memory",
+      "cells" : {
+        "vulkan" : "3.8 GB",
+        "hip" : "3.7 GB",
+        "metal" : "3.3 GB"
+      }
+    }, {
+      "label" : "Reply against Vulkan",
+      "cells" : {
+        "vulkan" : "reference",
+        "hip" : "differs from token 63",
+        "metal" : "differs from token 70"
+      }
+    }, {
+      "label" : "Same backend, run again",
+      "cells" : {
+        "vulkan" : "identical",
+        "hip" : "identical",
+        "metal" : "identical"
+      }
+    } ]
+  }, {
+    "id" : "image",
+    "title" : "Image: FLUX.2 [klein] base 4B",
+    "note" : "768×768, 12 steps, CFG 4, seed 7, the image benchmark's prompt. Cold is the load and the first image; warm is the same request again.",
+    "columns" : [ {
+      "id" : "vulkan",
+      "name" : "Vulkan"
+    }, {
+      "id" : "hip",
+      "name" : "HIP (ROCm)"
+    }, {
+      "id" : "metal",
+      "name" : "Metal"
+    }, {
+      "id" : "cuda",
+      "name" : "CUDA"
+    } ],
+    "notRun" : {
+      "cuda" : "not run yet: needs an NVIDIA machine and CUDA natives (#115)"
+    },
+    "rows" : [ {
+      "label" : "Cold, with the load",
+      "cells" : {
+        "vulkan" : "162.8 s",
+        "hip" : "39.7 s",
+        "metal" : "192.8 s"
+      }
+    }, {
+      "label" : "Warm",
+      "cells" : {
+        "vulkan" : "135.0 s",
+        "hip" : "36.0 s",
+        "metal" : "181.8 s"
+      }
+    }, {
+      "label" : "Peak memory",
+      "cells" : {
+        "vulkan" : "12.0 GB",
+        "hip" : "13.3 GB",
+        "metal" : "13.4 GB"
+      }
+    }, {
+      "label" : "PSNR against Vulkan",
+      "cells" : {
+        "vulkan" : "reference",
+        "hip" : "23.4 dB",
+        "metal" : "27.7 dB"
+      }
+    }, {
+      "label" : "Same backend, run again",
+      "cells" : {
+        "vulkan" : "identical",
+        "hip" : "identical",
+        "metal" : "identical"
+      }
+    } ]
+  }, {
+    "id" : "song",
+    "title" : "Song: ACE-Step 1.5 turbo with the 4B LM, Q8_0",
+    "note" : "A 30 s song from the ComfyUI comparison's request (caption, lyrics, 96 bpm), seed 11, 8 steps. Cold is the load and the first song; warm is the same request again.",
+    "columns" : [ {
+      "id" : "vulkan",
+      "name" : "Vulkan"
+    }, {
+      "id" : "hip",
+      "name" : "HIP (ROCm)"
+    }, {
+      "id" : "metal",
+      "name" : "Metal"
+    }, {
+      "id" : "cuda",
+      "name" : "CUDA"
+    } ],
+    "notRun" : {
+      "cuda" : "not run yet: needs an NVIDIA machine and CUDA natives (#115)"
+    },
+    "rows" : [ {
+      "label" : "Cold, with the load",
+      "cells" : {
+        "vulkan" : "11.0 s",
+        "hip" : "10.3 s",
+        "metal" : "12.6 s"
+      }
+    }, {
+      "label" : "Warm",
+      "cells" : {
+        "vulkan" : "7.5 s",
+        "hip" : "8.0 s",
+        "metal" : "7.6 s"
+      }
+    }, {
+      "label" : "Peak memory",
+      "cells" : {
+        "vulkan" : "12.7 GB",
+        "hip" : "13.7 GB",
+        "metal" : "12.4 GB"
+      }
+    }, {
+      "label" : "Against Vulkan (r: waveform, spectrum)",
+      "cells" : {
+        "vulkan" : "reference",
+        "hip" : "LM codes differ from 0 of 148; same codes: r 1.00, 0.99",
+        "metal" : "LM codes differ from 0 of 148; same codes: r 0.99, 0.99"
+      }
+    }, {
+      "label" : "Same backend, run again",
+      "cells" : {
+        "vulkan" : "LM codes differ from 3 of 148; same codes: identical",
+        "hip" : "LM codes identical; same codes: identical",
+        "metal" : "LM codes identical; same codes: identical"
+      }
+    } ]
+  }, {
+    "id" : "video",
+    "title" : "Video: LTX-2.5 22B distilled, int8, two-stage",
+    "note" : "VideoClip's two-stage recipe without a first frame: a 384×256 draft, the ×2 latent upscaler, a refine at 768×512, 49 frames at 24 fps, seed 7, tiled decode. Cold is the load and the first clip; warm is the same request again.",
+    "columns" : [ {
+      "id" : "vulkan",
+      "name" : "Vulkan"
+    }, {
+      "id" : "hip",
+      "name" : "HIP (ROCm)"
+    }, {
+      "id" : "metal",
+      "name" : "Metal"
+    }, {
+      "id" : "cuda",
+      "name" : "CUDA"
+    } ],
+    "notRun" : {
+      "metal" : "not run: its weights are 39.7 GB (the clip peaked at 41 to 43 GB on the Strix Halo box), and this Mac has 32 GB, of which Metal may use 26.8 GB",
+      "cuda" : "not run yet: needs an NVIDIA machine and CUDA natives (#115)"
+    },
+    "rows" : [ {
+      "label" : "Cold, with the load",
+      "cells" : {
+        "vulkan" : "199.1 s",
+        "hip" : "83.9 s"
+      }
+    }, {
+      "label" : "Warm",
+      "cells" : {
+        "vulkan" : "179.2 s",
+        "hip" : "65.1 s"
+      }
+    }, {
+      "label" : "Peak memory",
+      "cells" : {
+        "vulkan" : "43.1 GB",
+        "hip" : "41.0 GB"
+      }
+    }, {
+      "label" : "Per-frame PSNR against Vulkan",
+      "cells" : {
+        "vulkan" : "reference",
+        "hip" : "mean 22.4 dB, lowest 20.9 dB; sound r 0.76, 0.89"
+      }
+    }, {
+      "label" : "Same backend, run again",
+      "cells" : {
+        "vulkan" : "identical",
+        "hip" : "identical"
+      }
+    } ]
+  } ]
+}

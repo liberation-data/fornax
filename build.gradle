@@ -394,6 +394,22 @@ project(':fornax-bench') {
         def cli = gradle.startParameter.projectProperties
         ['size', 'steps'].each { p -> if (cli.containsKey(p)) systemProperty p, cli[p] }
     }
+    // ./gradlew :fornax-bench:xbench -Pfornax.backend=hip --args='run out/xbench/hip chat image song video' -Pltx.dir=...
+    // ./gradlew :fornax-bench:xbench --args='merge website/src/data/backends.json out/xbench/vulkan out/xbench/hip'
+    tasks.register('xbench', JavaExec) {
+        group = 'fornax examples'
+        description = 'The backends against each other: the same workloads for speed, peak memory and output agreement'
+        classpath = sourceSets.main.runtimeClasspath
+        mainClass = 'org.liberationdata.fornax.bench.CrossBackend'
+        javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+        jvmArgs '--enable-native-access=ALL-UNNAMED'
+        workingDir = rootProject.projectDir
+        // each workload runs in a child JVM, which is given the fornax.*, xbench.* and ltx.dir properties set here
+        systemProperty 'fornax.library.path', nativeDir.absolutePath
+        systemProperty 'fornax.backend', findProperty('fornax.backend')  // so results.json names the natives it ran
+        def cli = gradle.startParameter.projectProperties
+        ['ltx.dir', 'xbench.video.warm', 'xbench.commit', 'fornax.vulkan.maxNodesPerSubmit'].each { p -> if (cli.containsKey(p)) systemProperty p, cli[p] }
+    }
 }
 
 // The tests on a Mac over SSH, against Metal: scripts/test-on-mac.sh, with the host from -Pfornax.macHost (or

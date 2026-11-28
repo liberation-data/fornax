@@ -1,15 +1,19 @@
 ---
 title: Benchmarks
-description: Fornax against each engine's own tool (llama-bench, sd-cli) on the same files and settings, and against ComfyUI for songs, with the command behind every figure.
+description: Fornax against each engine's own tool (llama-bench, sd-cli) on the same files and settings, against ComfyUI for songs, and its GPU backends (Vulkan, HIP, Metal) against each other, with the command behind every figure.
 ---
 
 import BenchTable from '../../../components/docs/BenchTable.astro';
 import data from '../../../data/benchmarks.json';
+import BackendTable from '../../../components/docs/BackendTable.astro';
+import xbackends from '../../../data/backends.json';
 
-Fornax runs each engine in-process, through Java's FFM API. These figures measure what that costs:
+Fornax runs each engine in-process, through Java's FFM API. These figures measure what that costs, and how its GPU
+backends compare:
 - **Against the engine's own tool:** the same engine, at the same pinned commit and backend, run through its own
   command-line tool on the same model files and settings.
 - **Against ComfyUI, for songs:** what many people run today.
+- **Across backends:** the same workloads on Vulkan, HIP and Metal, for speed and for how close the outputs are.
 
 Every figure has the command that produced it under its table. The harness is
 [`fornax-bench`](https://github.com/liberation-data/fornax/tree/main/fornax-bench), and one side runs at a time, so the
@@ -59,6 +63,120 @@ say which part of the difference comes from where.
 |---|---|---|
 | ACE-Step 1.5 | <audio controls preload="none" src="/benchmarks/acestep-fornax.mp3"></audio> | <audio controls preload="none" src="/benchmarks/acestep-comfyui.mp3"></audio> |
 | YuE2 | <audio controls preload="none" src="/benchmarks/yue2-fornax.mp3"></audio> | <audio controls preload="none" src="/benchmarks/yue2-comfyui.mp3"></audio> |
+
+## Across backends
+
+The same four workloads on each GPU backend, with the same model files, quantizations, seeds and prompts, for speed,
+peak memory, and how close each backend's output is to {xbackends.reference === 'vulkan' ? 'Vulkan' : xbackends.reference}'s,
+the reference. Speed alone can't say a backend is right: [#112](https://github.com/liberation-data/fornax/issues/112) was
+a Vulkan build that was fast and gave haze. Each workload runs in its own JVM, so cold is a cold process.
+
+<ul>
+{Object.entries(xbackends.backends).map(([id, b]) => (
+    <li><strong>{({ vulkan: 'Vulkan', hip: 'HIP (ROCm)', metal: 'Metal', cuda: 'CUDA' })[id] ?? id}</strong> ({b.date.slice(0, 10)}):
+    {' '}{b.machine.cpu}, {Math.round(b.machine.memoryBytes / 2 ** 30)} GB; {b.machine.os}
+    {b.machine.vulkanDriver ? `; ${b.machine.vulkanDriver}` : ''}{b.machine.rocm ? `; ${b.machine.rocm}` : ''}.
+    Peak memory: {b.memoryMethod}.</li>
+))}
+</ul>
+
+Vulkan and HIP share one machine and GPU (the Radeon 8060S, whose memory is the system's), so their columns compare
+the backends alone. Metal is a different machine, an M2 Max, so its column compares a machine and a backend together.
+Peak memory isn't the same measure on both: on Linux it is GPU memory alone, and on the Mac the whole process's.
+
+### Chat
+
+<BackendTable id="chat" />
+
+HIP processes the prompt as fast as Vulkan, but decodes 18% slower. The M2 Max decodes fastest of the three, and
+processes the prompt at 44% of Vulkan's rate. The replies are greedy: each backend gives the same reply every time, but
+HIP's parts from Vulkan's at token 63 ("unassuming" for "slender") and Metal's at token 70 ("bend" for "bow"). Past
+that, they are different texts.
+
+### Image
+
+<BackendTable id="image" />
+
+On the same GPU, HIP makes the image about 4 times as fast as Vulkan (36.0 s against 135.0 s warm). The slowness is
+stable-diffusion.cpp's Vulkan backend, not Fornax: its own `sd-cli` takes about as long on Vulkan (132.1 s cold, under
+[Images](#images) above). Metal takes 181.8 s on the M2 Max. Each backend repeats its own image pixel for pixel. The
+three images share a composition, but they differ in the details: Metal's is closer to Vulkan's (27.7 dB) than HIP's is
+(23.4 dB). Left to right: Vulkan, HIP, Metal.
+
+![The image on each backend: Vulkan, HIP, Metal](/benchmarks/backends-image.jpg)
+
+### Song
+
+<BackendTable id="song" />
+
+The three backends make the 30 s song in about the same time (7.5 to 8.0 s warm). ACE-Step's LM samples the song's
+plan (its 5 Hz audio codes), and every backend chose a different first code from Vulkan's, so each one wrote a
+different song. Two different songs from this request score about 0.1 on the waveform and 0.6 to 0.7 on the spectrum.
+To compare the rest of the pipeline, each backend also renders one fixed set of codes (from a Vulkan run). Rendered
+from the same codes, the songs match closely: waveform correlation 0.99 to 1.00, spectrum 0.99. The waveform figure
+compares sample by sample (1 is the same signal), and the spectrum figure compares the dB spectrograms, ignoring phase.
+
+Vulkan falls short on repeating itself. In one process, its second song from the same request parts from the first at
+code 3, while HIP and Metal repeat theirs exactly. Its first song does repeat from one process to the next.
+
+### Video
+
+<BackendTable id="video" />
+
+HIP renders the clip 2.4 times as fast as Vulkan cold, and 2.8 times as fast warm. Both peak at 41 to 43 GB, so the clip
+doesn't fit the 32 GB Mac. Vulkan ran with 8 graph nodes a submission (`fornax.vulkan.maxNodesPerSubmit`), which keeps
+each submission under amdgpu's 2 s compute timeout. At larger sizes, Vulkan loses the device; see
+[Video: long clips](/docs/guides/video/#long-clips). HIP has no such timeout.
+
+The per-frame PSNR is low (22.4 dB mean). For scale, #112's hazy Vulkan clip scored 21.8 dB against HIP, and the fixed
+one 25.3 dB, at 257 frames and a larger size, so this figure alone can't tell a different clip from a broken one.
+Looked at frame by frame, the two clips show the same scene with the camera placed a little differently, and neither
+shows haze: different, not broken, by eye. The middle frame, Vulkan then HIP:
+
+![The clip's middle frame on Vulkan and on HIP](/benchmarks/backends-video.jpg)
+
+### Where each backend falls short
+
+- **Vulkan:** on this GPU, it is 4 times slower than HIP on the image and 2.4 to 2.8 times slower on the clip, and it
+  needs short submissions for video. ACE-Step's LM doesn't repeat itself within a process.
+- **HIP:** it decodes chat 18% slower than Vulkan. It was fastest at prompts, the image and the clip, and the song
+  took about as long on all three.
+- **Metal (M2 Max, 32 GB):** it processes prompts at 44% of Vulkan's rate on the 8060S, and makes the image 5 times
+  slower than HIP. LTX-2.5 doesn't fit in its memory.
+- **CUDA:** not run yet. It needs an NVIDIA machine and CUDA natives
+  ([#115](https://github.com/liberation-data/fornax/issues/115)).
+
+No backend's output is identical to Vulkan's. Floating-point sums that run in a different order give slightly different
+numbers, and greedy text, sampling and 12 diffusion steps carry those differences on. The figures above give the scale,
+for spotting a backend that is wrong rather than merely different; for the clip, only beside its frames.
+
+### Running it, and adding CUDA
+
+Each run writes its folder: every workload's `result.json`, its log and its outputs (the reply's tokens, the image,
+the songs, and the clip's frames and sound), and `results.json` and `results.md` for the run. The merge measures each
+run's outputs against the first folder named, and keeps backends merged before. Build the natives for the backend
+first, `native/build.sh <backend> llama sd acestep`; for the clip, `-Pltx.dir` names a folder holding LTX-2.5's files
+(see [Video](/docs/guides/video/)), or they come from the Hugging Face cache.
+
+```sh
+./gradlew :fornax-bench:xbench -Pfornax.backend=vulkan --args='run out/xbench/vulkan'   # chat image song video
+./gradlew :fornax-bench:xbench -Pfornax.backend=hip --args='run out/xbench/hip'
+scripts/xbench-on-mac.sh my-mac.local chat image song    # Metal over SSH; brings out/xbench/metal back
+./gradlew :fornax-bench:xbench --args='not-run out/xbench/metal video "not run: ..."'
+./gradlew :fornax-bench:xbench --args='merge website/src/data/backends.json out/xbench/vulkan out/xbench/hip out/xbench/metal'
+```
+
+To add the CUDA column, build the CUDA natives on the NVIDIA machine, run the workloads there, and bring the run
+folder back beside the Vulkan run. Then merge it with the reference alone:
+
+```sh
+native/build.sh cuda llama sd acestep
+./gradlew :fornax-bench:xbench -Pfornax.backend=cuda --args='run out/xbench/cuda'
+./gradlew :fornax-bench:xbench --args='merge website/src/data/backends.json out/xbench/vulkan out/xbench/cuda'
+```
+
+The merge needs the Vulkan run's outputs. If they are gone, run Vulkan again. Within a run, every Vulkan output but
+the second song repeated exactly, and its first song was the same in the three runs checked.
 
 ## Running them yourself
 

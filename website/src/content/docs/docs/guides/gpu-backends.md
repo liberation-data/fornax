@@ -30,9 +30,9 @@ add `-Pfornax.backend=hip` (or `cuda`, `metal`, `cpu`) to a Gradle command, or c
 | Backend | GPUs | State |
 |---|---|---|
 | [Vulkan](#vulkan) | AMD, Intel, NVIDIA | the backend Fornax is developed and tested on |
-| [HIP (ROCm)](#hip-rocm) | AMD | passes the test suite nightly on the Radeon 8060S; runs LTX video faster than Vulkan |
+| [HIP (ROCm)](#hip-rocm) | AMD | passes the test suite nightly on the Radeon 8060S; makes images and LTX video faster than Vulkan ([Benchmarks](/docs/benchmarks/#across-backends)) |
 | [CUDA](#cuda) | NVIDIA | builds from the same script; not tested yet |
-| [Metal](#metal) | Macs | passes the test suite nightly on an M2 Max; songs and video not run yet |
+| [Metal](#metal) | Macs | passes the test suite nightly on an M2 Max; chat, images and songs [benchmarked](/docs/benchmarks/#across-backends); LTX video doesn't fit 32 GB |
 | [CPU](#cpu) | none | for checking a setup; slow |
 
 Start with Vulkan unless you have a reason not to. Reports and fixes for the untested backends are welcome.
