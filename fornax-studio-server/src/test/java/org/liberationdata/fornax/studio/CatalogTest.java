@@ -128,6 +128,16 @@ class CatalogTest {
         assertEquals("vision:qwen3-vl-4b", catalog.visionPresets().getFirst().id());   // still the default
     }
 
+    @Test void qwen35ChatsAndIsInInspectButItsMmprojIsNotAChatModel() throws Exception {
+        var w = LlamaModel.Weights.QWEN3_5_4B;
+        file(w.repo, "a", w.modelFile, 4);
+        file(w.repo, "a", w.mmprojFile, 1);
+        var catalog = new Catalog(root);
+        assertEquals(List.of("chat:" + w.repo + "/" + w.modelFile), catalog.chatModels().stream().map(Catalog.Model::id).toList());
+        assertTrue(catalog.find("vision:qwen3.5-4b").orElseThrow().available());
+        assertFalse(catalog.find("vision:gemma4-26b").orElseThrow().available());   // the same mmproj name, another repo's
+    }
+
     @Test void ltxWithoutItsAudioVaeIsAnotherModel() throws Exception {
         var ltx = new Catalog(root).find("video:ltx-2.5-distilled").orElseThrow();
         assertEquals(Catalog.Kind.video, ltx.kind());

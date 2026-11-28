@@ -509,7 +509,7 @@ public final class StudioServer {
     /**
      * {"model", "image" (a data: URL or base64 of a PNG or JPEG), "prompt", "schema" (a JSON Schema, optional),
      * "maxTokens", "temperature"}: the preset's defaults for those left out, and its "prompt" when none is given. A preset
-     * whose "thinking" default is false (OCRia-1) is asked with its template's thinking off. The reply streams as tokens; with a schema it
+     * whose "thinking" default is false (OCRia-1, Qwen3.5) is asked with its template's thinking off. The reply streams as tokens; with a schema it
      * is constrained to it, and done carries it parsed as "json". An OCR model (PaddleOCR-VL) reads the image with its task
      * prompt ("OCR:" unless the prompt is one); with a schema, another vision model then fills it from the text read, as
      * Fornax's Invoice example does, and the stream says so with a "structuring" status between the two.

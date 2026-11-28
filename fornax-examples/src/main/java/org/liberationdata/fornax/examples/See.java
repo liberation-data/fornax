@@ -12,7 +12,7 @@ import java.util.List;
 
 /**
  * Asks a vision language model about an image. Usage: See image.png ["question"]
- * [-Dmodel=qwen3-vl-4b|paddleocr-vl|medgemma-4b, or -Dmodel=/path/model.gguf -Dmmproj=/path/mmproj.gguf]
+ * [-Dmodel=qwen3-vl-4b|paddleocr-vl|medgemma-4b|qwen3.5-4b|..., or -Dmodel=/path/model.gguf -Dmmproj=/path/mmproj.gguf]
  * [-Dschema=schema.json: reply with JSON that follows that JSON schema].
  * Default model: hf download Qwen/Qwen3-VL-4B-Instruct-GGUF Qwen3VL-4B-Instruct-Q4_K_M.gguf mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf
  */
@@ -34,6 +34,8 @@ public class See {
             System.out.printf("[fornax] loaded %s in %.1fs%n", m, (System.nanoTime() - t0) / 1e9);
             var msg = List.of(Message.user(question, Image.read(image)));
             Options o = Options.DEFAULT.withTemperature(0).withMaxTokens(1024);
+            // Qwen3.5 can reason until maxTokens runs out, and OCRia-1 writes the page twice: thinking off for them
+            if (org.liberationdata.fornax.hub.ModelCatalog.thinksTooLong(m)) o = o.withThinking(false);
             long g0 = System.nanoTime();
             if (schema != null) {
                 System.out.println(llm.extract(msg, Files.readString(Path.of(schema)), o));

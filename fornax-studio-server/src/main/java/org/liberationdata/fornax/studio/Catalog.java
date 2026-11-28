@@ -83,7 +83,8 @@ final class Catalog {
             LlamaModel.Weights.INKLING_2_MINI);
 
     // GGUFs in the cache that aren't chat models: the song engines' own weights, ERNIE-Image's diffusion model, embedders,
-    // VAEs and vision projectors, and the vision models, which the Inspect window loads with their projectors.
+    // VAEs and vision projectors, and the vision models that don't also chat, which the Inspect window loads with their
+    // projectors (Qwen3.5, Gemma 4 and Inkling are in both).
     private static final Set<String> NOT_CHAT_REPOS = Set.of("Serveurperso/ACE-Step-1.5-GGUF", YUE2, "unsloth/ERNIE-Image-Turbo-GGUF",
             LlamaModel.Weights.QWEN3_VL_4B.repo, LlamaModel.Weights.PADDLEOCR_VL.repo, LlamaModel.Weights.MEDGEMMA_4B.repo,
             LlamaModel.Weights.OCRIA_1.repo);
