@@ -77,21 +77,18 @@
             "seed" : 11,
             "steps" : 8
           },
-          "coldSeconds" : 10.961296038,
-          "warmSeconds" : 7.487774283,
+          "coldSeconds" : 9.974306619,
+          "warmSeconds" : 7.01026162,
           "metrics" : {
-            "fixedCodesSeconds" : 2.911056915
+            "fixedCodesSeconds" : 2.844566217
           },
           "repeat" : {
-            "identical" : false,
-            "waveformCorrelation" : 0.10984520175397423,
-            "spectralCorrelation" : 0.5770893560070138,
+            "identical" : true,
+            "waveformCorrelation" : 1.0,
+            "spectralCorrelation" : 1.0,
             "lmCodes" : {
-              "identical" : false,
-              "tokens" : 148,
-              "firstDivergence" : 3,
-              "reference" : "25100,47618,7600,52624,59952,30568,2136,14976",
-              "this" : "25224,21591,10983,52232,62480,15008,2119,35983"
+              "identical" : true,
+              "tokens" : 148
             },
             "fixedCodes" : {
               "identical" : true,
@@ -101,7 +98,7 @@
           },
           "outputs" : [ "song.wav", "song.json", "song-codes.wav" ],
           "status" : "ok",
-          "peakMemoryBytes" : 12679360512,
+          "peakMemoryBytes" : 12679405568,
           "agreement" : {
             "reference" : true
           }
@@ -565,14 +562,14 @@
     "rows" : [ {
       "label" : "Cold, with the load",
       "cells" : {
-        "vulkan" : "11.0 s",
+        "vulkan" : "10.0 s",
         "hip" : "10.3 s",
         "metal" : "12.6 s"
       }
     }, {
       "label" : "Warm",
       "cells" : {
-        "vulkan" : "7.5 s",
+        "vulkan" : "7.0 s",
         "hip" : "8.0 s",
         "metal" : "7.6 s"
       }
@@ -593,7 +590,7 @@
     }, {
       "label" : "Same backend, run again",
       "cells" : {
-        "vulkan" : "LM codes differ from 3 of 148; same codes: identical",
+        "vulkan" : "LM codes identical; same codes: identical",
         "hip" : "LM codes identical; same codes: identical",
         "metal" : "LM codes identical; same codes: identical"
       }

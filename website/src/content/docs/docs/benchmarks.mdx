@@ -109,15 +109,17 @@ three images share a composition, but they differ in the details: Metal's is clo
 
 <BackendTable id="song" />
 
-The three backends make the 30 s song in about the same time (7.5 to 8.0 s warm). ACE-Step's LM samples the song's
+The three backends make the 30 s song in about the same time (7.0 to 8.0 s warm). ACE-Step's LM samples the song's
 plan (its 5 Hz audio codes), and every backend chose a different first code from Vulkan's, so each one wrote a
 different song. Two different songs from this request score about 0.1 on the waveform and 0.6 to 0.7 on the spectrum.
 To compare the rest of the pipeline, each backend also renders one fixed set of codes (from a Vulkan run). Rendered
 from the same codes, the songs match closely: waveform correlation 0.99 to 1.00, spectrum 0.99. The waveform figure
 compares sample by sample (1 is the same signal), and the spectrum figure compares the dB spectrograms, ignoring phase.
 
-Vulkan falls short on repeating itself. In one process, its second song from the same request parts from the first at
-code 3, while HIP and Metal repeat theirs exactly. Its first song does repeat from one process to the next.
+Every backend repeats its song, in one process and from one process to the next. Vulkan's second song once parted from
+its first at code 3 (HIP's could too, with another request): acestep.cpp left the last song in the LM's cache, and
+flash attention on the GPU rounds differently over it, masked though it is. Fornax now clears the cache between songs
+([#171](https://github.com/liberation-data/fornax/issues/171)).
 
 ### Video
 
@@ -138,7 +140,7 @@ shows haze: different, not broken, by eye. The middle frame, Vulkan then HIP:
 ### Where each backend falls short
 
 - **Vulkan:** on this GPU, it is 4 times slower than HIP on the image and 2.4 to 2.8 times slower on the clip, and it
-  needs short submissions for video. ACE-Step's LM doesn't repeat itself within a process.
+  needs short submissions for video.
 - **HIP:** it decodes chat 18% slower than Vulkan. It was fastest at prompts, the image and the clip, and the song
   took about as long on all three.
 - **Metal (M2 Max, 32 GB):** it processes prompts at 44% of Vulkan's rate on the 8060S, and makes the image 5 times
@@ -175,8 +177,8 @@ native/build.sh cuda llama sd acestep
 ./gradlew :fornax-bench:xbench --args='merge website/src/data/backends.json out/xbench/vulkan out/xbench/cuda'
 ```
 
-The merge needs the Vulkan run's outputs. If they are gone, run Vulkan again. Within a run, every Vulkan output but
-the second song repeated exactly, and its first song was the same in the three runs checked.
+The merge needs the Vulkan run's outputs. If they are gone, run Vulkan again. Within a run, every Vulkan output
+repeated exactly, and its first song was the same in the runs checked.
 
 ## Running them yourself
 

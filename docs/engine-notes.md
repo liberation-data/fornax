@@ -141,6 +141,20 @@ surprises you.
   callback (AR tokens, NAR steps, VAE tiles), and its shim does the same.
 - **Decode in 512-frame VAE tiles.** The default 1024-frame tiles hung the GPU on battery (the same compute
   timeout). The shim defaults to 512 and reads `FORNAX_ACESTEP_VAE_CHUNK`.
+- **The LM's KV cache has to be zeroed between songs** (fornax#171). At the pin, `qw3lm_reset_kv` only rewinds
+  `kv_pos` and leaves the last song's K/V in the cache, reasoning that the attention window's padded tail is masked
+  with neg inf. Masked, it still reaches the result: the matrix-core flash attention paths (Vulkan with KHR_coopmat,
+  ROCm) round differently over a masked V of -0 than of +0. A lone `flash_attn_ext` with its masked V tail flipped
+  from +0 to -0 moved 12,502 of 262,144 outputs by one f32 ulp on Vulkan and 668 by up to 3.5e-4 on ROCm; the CPU,
+  and Vulkan with `GGML_VK_DISABLE_COOPMAT=1`, gave the same bits. Only the sign mattered: a masked V of -1 or -279
+  gave the same logits as -0, +1 or +279 the same as +0, and K didn't matter. The LM samples its codes, so a request
+  run twice on one loaded model gave two songs: from code 4 on Vulkan, code 0 on ROCm, with acestep.cpp's own
+  `ace-server --keep-loaded` exactly as in Fornax; clearing the cache between the two gave the first song back.
+  Patch `0005` zeroes a used set on reset: 1.15 GB per set for the 4B LM, about 72 ms per song on Vulkan (144
+  memsets, each its own submission) and 13 ms on ROCm, for a request that gives its metadata (one that has the LM
+  write it uses the sets twice, so twice that). `AceStepRepeatIT` generates a request twice and compares the
+  codes. Whether a request shows it depends on where the window's padding falls; the benchmark's request repeated on
+  HIP and Metal before the fix. Upstream master (973517b) still skips the rezero; not yet reported there.
 
 ## whisper.cpp (fornax-whisper)
 

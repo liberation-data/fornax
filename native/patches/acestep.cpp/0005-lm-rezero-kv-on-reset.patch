@@ -1,0 +1,42 @@
+LM: zero a KV set when it is reset, so the second generation in a process repeats the first.
+
+qw3lm_reset_kv only set kv_pos to 0 and left the last generation's K/V in the cache, on the grounds that the mask
+carries neg inf over the padded attention tail. Masked, those values still reach the result: the matrix-core flash
+attention paths (Vulkan with KHR_coopmat, ROCm) round differently over a masked V of -0 than of +0 (a flash_attn_ext
+alone, masked tail of V -0 against +0: 12,502 of 262,144 outputs one f32 ulp apart on Vulkan, 668 up to 3.5e-4 on
+ROCm; the CPU, and Vulkan with GGML_VK_DISABLE_COOPMAT, give the same bits). The 5 Hz LM samples its codes, so a request
+run twice on one loaded model gave two songs: diverging at code 4 on Vulkan and code 0 on ROCm with acestep.cpp's own
+ace-server --keep-loaded, and in Fornax (fornax#171). Clearing the cache between the two calls gave the first song's
+codes back. The set is now zeroed on reset when it was used: 1.15 GB per set for the 4B LM at max_seq 8192, two sets per
+generation with CFG, about 72 ms per generation on Vulkan (Radeon 8060S) and 13 ms on ROCm. Upstream
+ServeurpersoCom/acestep.cpp master (973517b, 2026-11-17) still skips the rezero; not yet reported there. Drop this once
+the pinned engine has a fix.
+
+diff --git a/src/qwen3-lm.h b/src/qwen3-lm.h
+--- a/src/qwen3-lm.h
++++ b/src/qwen3-lm.h
+@@ -264,10 +264,21 @@
+ 
+ // Clear KV cache for a given set
+ static void qw3lm_reset_kv(Qwen3LM * m, int kv_set) {
++    // Rezero what the last use wrote, so every generation starts from the
++    // cache a fresh load has. The attention window is padded past kv_pos
++    // and the mask carries neg inf there, but the matrix-core flash
++    // attention paths (Vulkan coopmat, ROCm) still round differently over
++    // a masked tail of old K/V than over zeros (a masked V of -0 against
++    // +0 moves the output by an ulp), and the LM's sampling turns that
++    // into another song: the second run of a request diverged from the
++    // first. Past the old kv_pos the set is still zero from alloc.
++    if (m->kv_pos[kv_set] > 0) {
++        for (int l = 0; l < m->cfg.n_layers; l++) {
++            ggml_backend_tensor_memset(m->kv_k[kv_set][l], 0, 0, ggml_nbytes(m->kv_k[kv_set][l]));
++            ggml_backend_tensor_memset(m->kv_v[kv_set][l], 0, 0, ggml_nbytes(m->kv_v[kv_set][l]));
++        }
++    }
+     m->kv_pos[kv_set] = 0;
+-    // No rezero needed: stale values past kv_pos are finite (zeroed at
+-    // alloc, then overwritten by real K/V) and the mask carries neg inf
+-    // over the padded attention tail.
+ }
+ 
+ // Copy KV cache from one set to another (for batched prefill sharing)
