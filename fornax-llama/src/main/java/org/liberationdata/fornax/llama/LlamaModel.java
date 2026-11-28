@@ -359,9 +359,8 @@ public final class LlamaModel implements AutoCloseable {
      * temperature <= 0 means greedy. seed -1 means random. maxTokens <= 0 means until end-of-turn or context full.
      *
      * <p>{@code thinking} false asks a model whose chat template can turn its reasoning off (Qwen3.5, Qwen3's hybrids,
-     * OCRia-1) to answer without it, as {@code "enable_thinking": false} does in a {@link #chatJson} request. Such a chat
-     * is formatted with the model's own (Jinja) template, as {@code chatJson} formats it, and its text is the reply
-     * alone. A model with no such switch ignores it. true, the default, leaves the template as it is.
+     * OCRia-1) to answer without it, as {@code "enable_thinking": false} does in a {@link #chatJson} request. A model
+     * with no such switch ignores it. true, the default, leaves the template as it is.
      */
     public record Options(int maxTokens, float temperature, float topP, float minP, int seed, boolean thinking) {
         public static final Options DEFAULT = new Options(512, 0.7f, 0.9f, 0.05f, -1, true);

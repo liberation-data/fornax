@@ -60,7 +60,7 @@ final class ChatRequests {
         return Json.get(response, "usage", name) instanceof Number n ? n.intValue() : 0;
     }
 
-    // As fornax_llama_chat samples: no top-k, temperature <= 0 greedy. enable_thinking only when it's off, so a request
+    // The sampling chat() has always had: no top-k, temperature <= 0 greedy. enable_thinking only when it's off, so a request
     // with thinking on is the same as before there was a switch.
     private static String sampling(Options o) {
         return ", \"max_tokens\": " + o.maxTokens() + ", \"temperature\": " + Math.max(0f, o.temperature())
