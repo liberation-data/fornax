@@ -70,7 +70,8 @@ public final class Yue2Model implements AutoCloseable {
     /** Generates on the calling thread (pinning a virtual thread's carrier meanwhile: see {@link #generateAsync}). */
     public Result generate(String requestJson) { return result(engine.run(requestJson)); }
 
-    private static Result result(SingleModelEngine.Output out) {
+    /** The result from fornax_yue2_run's output: its json is {"request": the replay request as a string, "score": ...}. */
+    static Result result(SingleModelEngine.Output out) {
         Object json = Json.parse(out.json());
         Object request = Json.get(json, "request"), score = Json.get(json, "score");
         return new Result(out.audio(), request instanceof String r ? r : null, score instanceof String s ? s : null);
