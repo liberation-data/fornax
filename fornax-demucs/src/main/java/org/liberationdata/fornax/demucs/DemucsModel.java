@@ -1,32 +1,20 @@
 package org.liberationdata.fornax.demucs;
 
 import org.liberationdata.fornax.Audio;
-import org.liberationdata.fornax.Call;
 import org.liberationdata.fornax.HfCache;
-import org.liberationdata.fornax.ModelThread;
-import org.liberationdata.fornax.NativeLibrary;
+import org.liberationdata.fornax.Json;
+import org.liberationdata.fornax.SingleModelEngine;
 import org.liberationdata.fornax.hub.ModelReferences;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.FunctionDescriptor;
-import java.lang.foreign.MemorySegment;
-import java.lang.invoke.MethodHandle;
-import java.lang.invoke.MethodHandles;
-import java.lang.invoke.MethodType;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 
-import static java.lang.foreign.ValueLayout.ADDRESS;
-import static java.lang.foreign.ValueLayout.JAVA_FLOAT;
-import static java.lang.foreign.ValueLayout.JAVA_INT;
-import static java.lang.foreign.ValueLayout.JAVA_LONG;
-
 /**
  * Splits music into stems (vocals, drums, bass, other, ...) in-process with Meta's HTDemucs, through stems.cpp (via
- * libfornax_demucs).
+ * libfornax_demucs, a {@link SingleModelEngine}).
  *
  * <pre>{@code
  * try (var demucs = new DemucsModel(DemucsModel.Weights.HTDEMUCS)) {
@@ -48,49 +36,6 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
  * {@link #close()} are safe from any thread.
  */
 public final class DemucsModel implements AutoCloseable {
-    private static final NativeLibrary LIB = NativeLibrary.load("fornax_demucs");
-    private static final MethodHandle LAST_ERROR = LIB.function("fornax_demucs_last_error", FunctionDescriptor.of(ADDRESS));
-    private static final MethodHandle CREATE = LIB.function("fornax_demucs_create",
-            FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS, JAVA_INT));
-    private static final MethodHandle NAME = LIB.function("fornax_demucs_name", FunctionDescriptor.of(ADDRESS, ADDRESS));
-    private static final MethodHandle BACKEND = LIB.function("fornax_demucs_backend", FunctionDescriptor.of(ADDRESS, ADDRESS));
-    private static final MethodHandle N_SOURCES = LIB.function("fornax_demucs_n_sources", FunctionDescriptor.of(JAVA_INT, ADDRESS));
-    private static final MethodHandle SOURCE = LIB.function("fornax_demucs_source", FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT));
-    private static final MethodHandle SAMPLE_RATE = LIB.function("fornax_demucs_sample_rate", FunctionDescriptor.of(JAVA_INT, ADDRESS));
-    private static final MethodHandle CHANNELS = LIB.function("fornax_demucs_channels", FunctionDescriptor.of(JAVA_INT, ADDRESS));
-    private static final MethodHandle SEPARATE = LIB.function("fornax_demucs_separate", FunctionDescriptor.of(JAVA_INT,
-            ADDRESS, ADDRESS, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_FLOAT, JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
-    private static final MethodHandle SET_CANCEL = LIB.function("fornax_demucs_set_cancel", FunctionDescriptor.ofVoid(ADDRESS, JAVA_INT));
-    private static final MethodHandle FREE = LIB.function("fornax_demucs_free", FunctionDescriptor.ofVoid(ADDRESS));
-    private static final MethodHandle DESTROY = LIB.function("fornax_demucs_destroy", FunctionDescriptor.ofVoid(ADDRESS));
-    private static final int CANCELLED = 3;         // FORNAX_DEMUCS_CANCELLED
-    private static final int INVALID_ARGUMENT = 1;  // FORNAX_DEMUCS_INVALID_ARGUMENT
-
-    private static final FunctionDescriptor PROGRESS_CB = FunctionDescriptor.ofVoid(JAVA_INT, JAVA_INT, ADDRESS);
-    private static final MethodHandle ON_PROGRESS;
-    static {
-        try {
-            ON_PROGRESS = MethodHandles.lookup().findStatic(DemucsModel.class, "onProgress",
-                    MethodType.methodType(void.class, Sink.class, int.class, int.class, MemorySegment.class));
-        } catch (ReflectiveOperationException e) { throw new ExceptionInInitializerError(e); }
-    }
-    private record Sink(Call call, Progress progress) {}
-
-    /**
-     * The progress upcall, bound to its call's sink in that call's own stub (not a thread-local, which a call to
-     * another DemucsModel from the callback, on the same thread, would replace and clear). Nothing may escape it: an
-     * exception thrown into the engine's frames kills the JVM. So a listener's exception is recorded in the call,
-     * which cancels the separation, and {@link #separate} rethrows it.
-     */
-    private static void onProgress(Sink sink, int done, int total, MemorySegment user) {
-        if (sink.call().stopRequested()) return;
-        try {
-            sink.progress().update(done, total);
-        } catch (Throwable t) {
-            sink.call().fail(t);
-        }
-    }
-
     /**
      * Stem separation weights on Hugging Face that Fornax knows by name: stems.cpp's conversions of Meta's demucs
      * checkpoints (MIT, code and weights). Fetch one with the {@code hf download} command that {@link #path()} prints
@@ -146,8 +91,7 @@ public final class DemucsModel implements AutoCloseable {
         void update(int done, int total);
     }
 
-    private final MemorySegment handle;
-    private final ModelThread thread;
+    private final SingleModelEngine engine;
     private final String name, backend;
     private final List<String> sources;
     private final int sampleRate, channels;
@@ -164,21 +108,17 @@ public final class DemucsModel implements AutoCloseable {
      */
     public DemucsModel(String modelPath, boolean gpu, int cpuThreads) {
         modelPath = ModelReferences.path(modelPath, ENGINE);
-        try (Arena a = Arena.ofConfined()) {
-            MemorySegment device = gpu ? MemorySegment.NULL : a.allocateFrom("cpu");
-            handle = (MemorySegment) CREATE.invokeExact(a.allocateFrom(modelPath), device, cpuThreads);
-            if (handle.equals(MemorySegment.NULL)) throw new IllegalStateException("fornax_demucs_create: " + error());
-            name = NativeLibrary.string((MemorySegment) NAME.invokeExact(handle));
-            backend = NativeLibrary.string((MemorySegment) BACKEND.invokeExact(handle));
-            int n = (int) N_SOURCES.invokeExact(handle);
-            List<String> s = new ArrayList<>(n);
-            for (int i = 0; i < n; i++) s.add(NativeLibrary.string((MemorySegment) SOURCE.invokeExact(handle, i)));
-            sources = List.copyOf(s);
-            sampleRate = (int) SAMPLE_RATE.invokeExact(handle);
-            channels = (int) CHANNELS.invokeExact(handle);
-        } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
-        MemorySegment h = handle;
-        thread = new ModelThread(name, () -> destroy(h), () -> setCancel(h, 1), () -> setCancel(h, 0));
+        String config = "{\"model\": " + Json.quote(modelPath) + (gpu ? "" : ", \"device\": \"cpu\"") + ", \"cpu_threads\": "
+                + cpuThreads + "}";
+        engine = SingleModelEngine.open("fornax_demucs", "fornax_demucs", config, "demucs");
+        Object info = Json.parse(engine.info());
+        name = (String) Json.get(info, "name");
+        backend = (String) Json.get(info, "backend");
+        List<String> s = new ArrayList<>();
+        if (Json.get(info, "sources") instanceof List<?> l) for (Object o : l) s.add((String) o);
+        sources = List.copyOf(s);
+        sampleRate = ((Number) Json.get(info, "sample_rate")).intValue();
+        channels = ((Number) Json.get(info, "channels")).intValue();
     }
 
     /** A stems.cpp GGUF or a reference to one, on the GPU. */
@@ -209,7 +149,7 @@ public final class DemucsModel implements AutoCloseable {
      * @throws CancellationException if {@link #cancel()} stopped it
      */
     public Stems separate(Audio audio, Options options, Progress progress) {
-        return thread.run(c -> separateOn(c, audio, options, progress));
+        return stems(audio, engine.run(request(audio, options), audio, listener(progress)));
     }
 
     /** {@link #separate}, on this model's own platform thread. Cancelling the future stops the separation. */
@@ -217,7 +157,10 @@ public final class DemucsModel implements AutoCloseable {
 
     /** {@link #separate}, on this model's own platform thread. Cancelling the future stops the separation. */
     public CompletableFuture<Stems> separateAsync(Audio audio, Options options, Progress progress) {
-        return thread.submit(c -> separateOn(c, audio, options, progress));
+        String request;
+        try { request = request(audio, options); }
+        catch (IllegalArgumentException e) { return CompletableFuture.failedFuture(e); }   // as a run's failure would
+        return engine.runAsync(request, audio, listener(progress), out -> stems(audio, out));
     }
 
     /**
@@ -225,60 +168,29 @@ public final class DemucsModel implements AutoCloseable {
      * audio). That call throws a {@link CancellationException}. A call that hasn't started isn't affected: cancel its
      * future instead.
      */
-    public void cancel() { thread.cancel(); }
+    public void cancel() { engine.cancel(); }
 
-    private Stems separateOn(Call call, Audio audio, Options o, Progress progress) {
-        int n = audio.left().length;
-        if (n == 0) throw new IllegalArgumentException("no audio to separate");
-        try (Arena a = Arena.ofConfined()) {
-            MemorySegment pcm = a.allocate(JAVA_FLOAT, 2L * n);
-            MemorySegment.copy(audio.left(), 0, pcm, JAVA_FLOAT, 0, n);
-            MemorySegment.copy(audio.right(), 0, pcm, JAVA_FLOAT, (long) n * Float.BYTES, n);
-            MemorySegment cb = MemorySegment.NULL;
-            if (progress != null)
-                cb = NativeLibrary.linker().upcallStub(MethodHandles.insertArguments(ON_PROGRESS, 0, new Sink(call, progress)), PROGRESS_CB, a);
-            MemorySegment out = a.allocate(ADDRESS);
-            int rc = (int) SEPARATE.invokeExact(handle, pcm, (long) n, 2, audio.sampleRate(), o.shifts(), o.overlap(),
-                    o.seed(), cb, MemorySegment.NULL, out);
-            // A callback that fails at the last segment comes after the engine's last cancel check, so the engine
-            // returns its stems anyway: free them before rethrowing.
-            if (rc == 0 && call.failure() != null) FREE.invokeExact(out.get(ADDRESS, 0));
-            call.rethrow();
-            if (rc == CANCELLED) throw new CancellationException("separation cancelled");
-            if (rc == INVALID_ARGUMENT) throw new IllegalArgumentException(error());
-            if (rc != 0) throw new IllegalStateException("separation failed (rc=" + rc + "): " + error());
-            MemorySegment p = out.get(ADDRESS, 0).reinterpret((long) sources.size() * channels * n * Float.BYTES);
-            List<Audio> stems = new ArrayList<>(sources.size());
-            try {
-                for (int s = 0; s < sources.size(); s++) {
-                    long base = (long) s * channels * n;
-                    float[] l = p.asSlice(base * Float.BYTES, (long) n * Float.BYTES).toArray(JAVA_FLOAT);
-                    float[] r = channels > 1 ? p.asSlice((base + n) * Float.BYTES, (long) n * Float.BYTES).toArray(JAVA_FLOAT) : l.clone();
-                    stems.add(new Audio(l, r, audio.sampleRate()));
-                }
-            } finally {
-                FREE.invokeExact(p);
-            }
-            return Stems.of(sources, stems);
-        } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
+    /** fornax_demucs_run's request, once the audio is known to have samples. */
+    private static String request(Audio audio, Options o) {
+        if (audio.left().length == 0) throw new IllegalArgumentException("no audio to separate");
+        return "{\"shifts\": " + o.shifts() + ", \"overlap\": " + o.overlap() + ", \"seed\": " + Integer.toUnsignedString(o.seed()) + "}";
     }
 
-    private static void destroy(MemorySegment h) {
-        try { DESTROY.invokeExact(h); } catch (Throwable t) { throw new RuntimeException(t); }
-    }
+    private static SingleModelEngine.Progress listener(Progress progress) { return progress == null ? null : progress::update; }
 
-    private static void setCancel(MemorySegment h, int on) {
-        try { SET_CANCEL.invokeExact(h, on); } catch (Throwable t) { throw new RuntimeException(t); }
-    }
-
-    private static String error() {
-        try { return NativeLibrary.string((MemorySegment) LAST_ERROR.invokeExact()); }
-        catch (Throwable t) { return t.toString(); }
+    /** The stems from the run's planes: each source's channels in turn, at the input's rate. */
+    private Stems stems(Audio audio, SingleModelEngine.Output out) {
+        List<Audio> stems = new ArrayList<>(sources.size());
+        for (int s = 0; s < sources.size(); s++) {
+            Audio a = out.audio(s * channels);
+            stems.add(channels > 1 ? a : new Audio(a.left(), a.left().clone(), audio.sampleRate()));
+        }
+        return Stems.of(sources, stems);
     }
 
     /**
      * Frees the model. Idempotent, and safe while a call is in flight on another thread: it cancels that call, fails
      * queued async calls with a CancellationException, waits for the call to return, then frees.
      */
-    @Override public void close() { thread.close(); }
+    @Override public void close() { engine.close(); }
 }

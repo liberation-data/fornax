@@ -1,23 +1,16 @@
-// Minimal C ABI over yue2.cpp's header-only pipeline, for Java FFM.
+// yue2.cpp's header-only pipeline as a Fornax single-model engine (native/fornax_engine.h; keys in fornax_yue2.h).
 #include "fornax_yue2.h"
+#include "fornax_engine_support.h"
 
 #include "pipeline.h"
 #include "request.h"
 
 #include <atomic>
 #include <cstdlib>
-#include <cstring>
 #include <string>
 #include <vector>
 
-namespace {
-thread_local std::string g_err;
-char * dup(const std::string & s) {
-    char * p = (char *) malloc(s.size() + 1);
-    memcpy(p, s.c_str(), s.size() + 1);
-    return p;
-}
-}  // namespace
+using namespace fornax_engine;
 
 struct fornax_yue2 {
     ModelStore * store = nullptr;
@@ -32,18 +25,21 @@ bool cancelled(void * h) { return static_cast<fornax_yue2 *>(h)->cancel.load(std
 
 extern "C" {
 
-const char * fornax_yue2_last_error(void) { return g_err.c_str(); }
+const char * fornax_yue2_last_error(void) { return error().c_str(); }
 
-fornax_yue2 * fornax_yue2_create(const char * model_path, const char * vae_path, int keep_loaded, int max_seq) {
+void * fornax_yue2_open(const char * config_json) {
+    Json c(config_json);
+    if (!c.ok()) { fail("the config isn't a JSON object", 0); return nullptr; }
     auto * h       = new fornax_yue2();
-    h->model_path  = model_path;
-    h->vae_path    = vae_path;
-    h->store       = store_create(keep_loaded ? EVICT_NEVER : EVICT_STRICT);
+    h->model_path  = c.str("model");
+    h->vae_path    = c.str("vae");
+    if (h->model_path.empty() || h->vae_path.empty()) { fail("the config needs model and vae", 0); delete h; return nullptr; }
+    h->store       = store_create(c.flag("keep_loaded", true) ? EVICT_NEVER : EVICT_STRICT);
     h->pipeline.store = h->store;
     Yue2PipelineParams params;
-    params.max_seq = max_seq;
+    params.max_seq = (int) c.num("max_seq", 0);
     if (!pipeline_configure(&h->pipeline, h->model_path.c_str(), h->vae_path.c_str(), params)) {
-        g_err = "pipeline_configure failed (see stderr)";
+        fail("pipeline_configure failed (see stderr)", 0);
         store_free(h->store);
         delete h;
         return nullptr;
@@ -51,44 +47,38 @@ fornax_yue2 * fornax_yue2_create(const char * model_path, const char * vae_path,
     return h;
 }
 
-int fornax_yue2_generate(fornax_yue2 * h, const char * request_json, float ** out_planar, int * out_n_samples,
-                    char ** out_replay_json, char ** out_score) {
-    *out_planar    = nullptr;
-    *out_n_samples = 0;
-    if (out_replay_json) *out_replay_json = nullptr;
-    if (out_score) *out_score = nullptr;
+const char * fornax_yue2_info(void *) { return "{\"engine\": \"yue2.cpp\", \"sample_rate\": 48000, \"channels\": 2}"; }
 
+int fornax_yue2_run(void * handle, const char * request_json, const fornax_engine_input *, fornax_engine_output * out,
+                    fornax_engine_progress_cb, void *) {
+    auto * h = static_cast<fornax_yue2 *>(handle);
+    clear_output(out);
     Yue2Request r;
     request_init(&r);
-    if (!request_parse_json(&r, request_json)) { g_err = "malformed request JSON"; return 1; }
+    if (!request_parse_json(&r, request_json)) return fail("malformed request JSON", 1);
     request_resolve_seed(&r);
     r.lm_batch_size    = 1;
     r.synth_batch_size = 1;
 
     std::vector<Yue2Song> songs;
     if (!pipeline_generate(&h->pipeline, r, &songs, cancelled, h) || songs.empty()) {
-        if (h->cancel.load()) { g_err = "cancelled"; return FORNAX_YUE2_CANCELLED; }
-        g_err = "pipeline_generate failed (see stderr)";
-        return 2;
+        if (h->cancel.load()) return fail("cancelled", FORNAX_ENGINE_CANCELLED);
+        return fail("pipeline_generate failed (see stderr)", 2);
     }
     Yue2Song & s = songs[0];
-    size_t n = (size_t) s.T_audio * 2;
-    *out_planar = (float *) malloc(n * sizeof(float));
-    memcpy(*out_planar, s.audio.data(), n * sizeof(float));
-    *out_n_samples = s.T_audio;
-    if (out_replay_json) {
-        Yue2Request replay = request_replay(r, s.score.empty() ? r.abc : s.score, pipeline_format_tokens(s.tokens), 0, 0);
-        *out_replay_json = dup(request_to_json(&replay));
-    }
-    if (out_score) *out_score = dup(s.score);
+    Yue2Request replay = request_replay(r, s.score.empty() ? r.abc : s.score, pipeline_format_tokens(s.tokens), 0, 0);
+    // the replay request as a string, so it reaches the caller as yue2.cpp wrote it
+    std::string json = "{\"request\": " + quote(request_to_json(&replay)) + ", \"score\": " + quote(s.score) + "}";
+    set_output(out, s.audio.data(), s.T_audio, 2, 48000, json);
     return 0;
 }
 
-void fornax_yue2_set_cancel(fornax_yue2 * h, int cancel) { if (h) h->cancel.store(cancel != 0); }
+void fornax_yue2_cancel(void * h, int on) { if (h) static_cast<fornax_yue2 *>(h)->cancel.store(on != 0); }
 
 void fornax_yue2_free(void * p) { free(p); }
 
-void fornax_yue2_destroy(fornax_yue2 * h) {
+void fornax_yue2_close(void * handle) {
+    auto * h = static_cast<fornax_yue2 *>(handle);
     if (!h) return;
     pipeline_free(&h->pipeline);
     store_free(h->store);

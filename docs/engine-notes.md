@@ -14,6 +14,35 @@ surprises you.
 3. **Split a pipeline into its stages.** For LTX, a draft-only render (`-Dhires=false`) showed that the draft was
    clean and the refine wasn't.
 
+## Single-model engines: one contract
+
+ACE-Step (`fornax-acestep`), YuE2 (`fornax-yue2`) and HTDemucs (`fornax-demucs`) are one model behind one handle,
+with a JSON request in and JSON and audio out. They share one C contract, `native/fornax_engine.h`, and one Java
+class, `SingleModelEngine` in fornax-core, which binds any library that follows the contract by its prefix:
+
+```c
+const char * P_last_error(void);
+void *       P_open(const char * config_json);              // the model's paths and options
+const char * P_info(void * h);                              // JSON: sample_rate, channels, and the rest
+int          P_run(void * h, const char * request_json, const fornax_engine_input * in,
+                   fornax_engine_output * out, fornax_engine_progress_cb progress, void * user);
+void         P_cancel(void * h, int on);
+void         P_free(void * p);
+void         P_close(void * h);
+```
+
+`SingleModelEngine` does the parts every engine needs: one call at a time on the model's own thread (`ModelThread`),
+cancelling from any thread, copying the planar audio in and out and freeing the engine's buffers, mapping
+`FORNAX_ENGINE_CANCELLED` and `FORNAX_ENGINE_INVALID` to Java's exceptions, and a progress listener that can't throw
+into the engine's frames. An engine's Java class is then its typed API over `run` (`AceStepModel.generate`,
+`DemucsModel.separate`), and its shim is `open` and `run` over the engine's own API, with
+`native/fornax_engine_support.h` for the error text, the config's JSON (with the yyjson each engine vendors) and the
+output.
+
+To add an engine: write `fornax-<name>/native/fornax_<name>.{h,cpp}` (its header documents the config, info, request
+and output keys), a `build_<name>` function in `native/build.sh` that fetches the engine and calls `engine`, and a Java
+class on `SingleModelEngine`. Its bindings test is `SingleModelEngine.bind("fornax_<name>", "fornax_<name>")`.
+
 ## stable-diffusion.cpp
 
 - **The hires upscaler needs `hires.upscaler = "model"`.** Without it, the latent is interpolated (bilinear by
@@ -137,7 +166,7 @@ surprises you.
 
 - **It can stop mid-run.** At the pinned commit, `ace_lm_generate`, `ace_synth_job_run_dit` and
   `ace_synth_job_run_vae` take a `bool (*cancel)(void *)` polled between LM tokens, DiT steps and VAE tiles. The shim
-  passes one that reads a flag `fornax_acestep_set_cancel` sets. yue2.cpp's `pipeline_generate` takes the same kind of
+  passes one that reads a flag `fornax_acestep_cancel` sets. yue2.cpp's `pipeline_generate` takes the same kind of
   callback (AR tokens, NAR steps, VAE tiles), and its shim does the same.
 - **Decode in 512-frame VAE tiles.** The default 1024-frame tiles hung the GPU on battery (the same compute
   timeout). The shim defaults to 512 and reads `FORNAX_ACESTEP_VAE_CHUNK`.

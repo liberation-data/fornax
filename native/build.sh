@@ -105,6 +105,12 @@ cmake_build() {  # cmake_build <src> <build> <targets> <args...>
     cmake --build "$bld" -j "$JOBS" --target $targets > "$bld.build.log" 2>&1 || { tail -30 "$bld.build.log"; exit 1; }
 }
 
+engine() {  # engine <name> <shim.cpp> <sources, includes, archives...>: a single-model engine's library
+    # (native/fornax_engine.h's contract), linked as one self-contained shared library with private symbols
+    local name=$1 shim=$2; shift 2
+    $CXX -std=c++17 -O2 -fPIC $SHARED -o "$OUT/${PRE}$name.$EXT" "$shim" -I"$ROOT/native" "$@" $PRIVATE $OMP $LIBS $THREADS
+}
+
 build_llama() {  # text and vision: links libmtmd (images in, through an mmproj) the way build_tts does
     fetch llama.cpp
     local s=$SRC/llama.cpp b=$SRC/llama.cpp/build-$BACKEND
@@ -145,10 +151,9 @@ build_acestep() {
     local s=$SRC/acestep.cpp b=$SRC/acestep.cpp/build-$BACKEND
     mkdir -p "$b"
     cmake_build "$s" "$b" "acestep-core yyjson" $GGML
-    $CXX -std=c++17 -O2 -fPIC $SHARED -o "$OUT/${PRE}fornax_acestep.$EXT" "$ROOT/fornax-acestep/native/fornax_acestep.cpp" \
+    engine fornax_acestep "$ROOT/fornax-acestep/native/fornax_acestep.cpp" \
         -I"$s/src" -I"$s" -I"$s/ggml/include" -I"$s/vendor/yyjson" \
-        $(whole "$(archive "$b" acestep-core)") "$(archive "$b" yyjson)" $(ggml_archives "$b") \
-        $PRIVATE $OMP $LIBS $THREADS
+        $(whole "$(archive "$b" acestep-core)") "$(archive "$b" yyjson)" $(ggml_archives "$b")
 }
 
 build_yue2() {
@@ -156,10 +161,10 @@ build_yue2() {
     local s=$SRC/yue2.cpp b=$SRC/yue2.cpp/build-$BACKEND
     mkdir -p "$b"
     cmake_build "$s" "$b" ggml $GGML
-    $CXX -std=c++17 -O2 -fPIC $SHARED -o "$OUT/${PRE}fornax_yue2.$EXT" "$ROOT/fornax-yue2/native/fornax_yue2.cpp" \
+    engine fornax_yue2 "$ROOT/fornax-yue2/native/fornax_yue2.cpp" \
         "$s/src/request.cpp" "$s/src/model-store.cpp" "$s/vendor/yyjson/yyjson.c" \
         -I"$s/src" -I"$s" -I"$b" -I"$s/ggml/include" -I"$s/vendor/yyjson" -I"$s/vendor" \
-        $(ggml_archives "$b") $PRIVATE $OMP $LIBS $THREADS
+        $(ggml_archives "$b")
 }
 
 build_whisper() {
@@ -177,10 +182,11 @@ build_demucs() {  # stems.cpp's HTDemucs, through its libstems C ABI (src/libste
     local s=$SRC/stems.cpp b=$SRC/stems.cpp/build-$BACKEND
     mkdir -p "$b"
     cmake_build "$s" "$b" stems $GGML -DSTEMS_BUILD_TOOLS=OFF -DBUILD_TESTING=OFF
-    $CXX -std=c++17 -O2 -fPIC $SHARED -o "$OUT/${PRE}fornax_demucs.$EXT" "$ROOT/fornax-demucs/native/fornax_demucs.cpp" \
-        "$s/src/libstems.cpp" $DEFS -DSTEMS_VERSION_STRING="\"$(sed -n 's/^project(stems_cpp VERSION \([^ ]*\).*/\1/p' "$s/CMakeLists.txt")\"" \
-        -I"$s/src" -I"$s/ggml/include" \
-        "$(archive "$b" stems_core)" $(ggml_archives "$b") $PRIVATE $OMP $LIBS $DL $THREADS
+    engine fornax_demucs "$ROOT/fornax-demucs/native/fornax_demucs.cpp" \
+        "$s/src/libstems.cpp" "$s/vendor/yyjson/yyjson.c" $DEFS \
+        -DSTEMS_VERSION_STRING="\"$(sed -n 's/^project(stems_cpp VERSION \([^ ]*\).*/\1/p' "$s/CMakeLists.txt")\"" \
+        -I"$s/src" -I"$s/ggml/include" -I"$s/vendor/yyjson" \
+        "$(archive "$b" stems_core)" $(ggml_archives "$b") $DL
 }
 
 for e in $ENGINES; do

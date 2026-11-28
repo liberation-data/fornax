@@ -1,22 +1,27 @@
+// YuE2 (yue2.cpp) as a Fornax single-model engine: native/fornax_engine.h's contract with prefix fornax_yue2.
+//
+// Config (fornax_yue2_open): {"model": path, "vae": path, "keep_loaded": true (keep both backbone halves and the VAE
+// resident between runs), "max_seq": 0 (the LM's sequence limit; 0 = the full 24576)}.
+// Request (fornax_yue2_run): yue2.cpp's request JSON. Output: 48 kHz stereo, and as json
+// {"request": the request that replays the song (score, semantic tokens, seeds), as a JSON text in a string,
+// "score": the ABC score YuE2 wrote}.
+// No input audio.
 #pragma once
+#include "fornax_engine.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
-typedef struct fornax_yue2 fornax_yue2;
+
 const char * fornax_yue2_last_error(void);
-/* keep_loaded != 0 keeps both backbone halves + VAE resident (EVICT_NEVER). max_seq 0 = full 24576 context. */
-fornax_yue2 * fornax_yue2_create(const char * model_path, const char * vae_path, int keep_loaded, int max_seq);
-/* request_json: yue2.cpp request schema. Returns 0 and a malloc'd planar stereo f32 buffer at 48 kHz,
-   plus (optional) the replay request JSON (score, semantic tokens, seeds) and ABC score. Free with fornax_yue2_free.
-   Returns FORNAX_YUE2_CANCELLED if stopped. */
-int fornax_yue2_generate(fornax_yue2 * h, const char * request_json, float ** out_planar, int * out_n_samples,
-                    char ** out_replay_json, char ** out_score);
-#define FORNAX_YUE2_CANCELLED 3
-/* cancel != 0 asks the generate call in progress to stop (thread-safe): yue2.cpp polls it between LM tokens, NAR
-   steps and VAE tiles. It stays set until cleared with cancel = 0, which the caller does before each call. */
-void fornax_yue2_set_cancel(fornax_yue2 * h, int cancel);
+void * fornax_yue2_open(const char * config_json);
+const char * fornax_yue2_info(void * h);
+int fornax_yue2_run(void * h, const char * request_json, const fornax_engine_input * in, fornax_engine_output * out,
+                    fornax_engine_progress_cb progress, void * user);
+void fornax_yue2_cancel(void * h, int on);
 void fornax_yue2_free(void * p);
-void fornax_yue2_destroy(fornax_yue2 * h);
+void fornax_yue2_close(void * h);
+
 #ifdef __cplusplus
 }
 #endif

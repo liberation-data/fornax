@@ -1,11 +1,12 @@
 package org.liberationdata.fornax.acestep;
 
 import org.junit.jupiter.api.Test;
+import org.liberationdata.fornax.SingleModelEngine;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
-/** The shim exports every function AceStepModel binds, fornax_acestep_set_cancel included (no model needed). */
+/** The shim exports every function of native/fornax_engine.h's contract, by its prefix (no model needed). */
 class AceStepBindingsTest {
     @Test
     void bindsEveryFunction() {
@@ -14,7 +15,7 @@ class AceStepBindingsTest {
         // Binding needs no GPU, and CI runners have none: don't let Fornax's GPU check refuse the library.
         String allowCpu = System.setProperty("fornax.allowCpu", "true");
         try {
-            assertDoesNotThrow(() -> Class.forName(AceStepModel.class.getName()));
+            assertDoesNotThrow(() -> SingleModelEngine.bind("fornax_acestep", "fornax_acestep"));
         } finally {
             if (allowCpu == null) System.clearProperty("fornax.allowCpu");
             else System.setProperty("fornax.allowCpu", allowCpu);

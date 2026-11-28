@@ -1,5 +1,7 @@
 // Follows stems.cpp's tools/stems-libtest.c (its reference host for the C ABI), which matches stems-split --float32.
+// As a Fornax single-model engine: native/fornax_engine.h's contract, keys in fornax_demucs.h.
 #include "fornax_demucs.h"
+#include "fornax_engine_support.h"
 #include "libstems_v1.h"
 #include "ggml.h"
 
@@ -8,9 +10,9 @@
 #include <cstdlib>
 #include <string>
 
-namespace {
-thread_local std::string g_err;
+using namespace fornax_engine;
 
+namespace {
 bool verbose() { return getenv("FORNAX_VERBOSE") != nullptr; }
 
 const stems_api_v1 * api() {
@@ -23,17 +25,23 @@ struct fornax_demucs {
     stems_context * ctx = nullptr;
     stems_model_info_v1 info{};
     std::atomic<bool> cancel{false};
-    fornax_demucs_progress_cb progress = nullptr;
+    fornax_engine_progress_cb progress = nullptr;
     void * user = nullptr;
+    std::string info_json;  // fornax_demucs_info's, built once the model is loaded
 };
 
 extern "C" {
 
-const char * fornax_demucs_last_error(void) { return g_err.c_str(); }
+const char * fornax_demucs_last_error(void) { return error().c_str(); }
 
-fornax_demucs * fornax_demucs_create(const char * model_path, const char * device, int32_t cpu_threads) {
+void * fornax_demucs_open(const char * config_json) {
+    Json c(config_json);
+    if (!c.ok()) { fail("the config isn't a JSON object", 0); return nullptr; }
+    std::string model_path = c.str("model"), device = c.str("device");
+    int32_t cpu_threads = (int32_t) c.num("cpu_threads", 0);
+    if (model_path.empty()) { fail("the config needs model", 0); return nullptr; }
     const stems_api_v1 * a = api();
-    if (!a) { g_err = "libstems ABI v1 is not available"; return nullptr; }
+    if (!a) { fail("libstems ABI v1 is not available", 0); return nullptr; }
     static bool inited = false;
     if (!inited) {
         // Quiet by default: only ggml's errors, unless FORNAX_VERBOSE is set. (stems.cpp itself prints a line or two
@@ -48,57 +56,55 @@ fornax_demucs * fornax_demucs_create(const char * model_path, const char * devic
     stems_context_config_v1 cfg{};
     cfg.size = sizeof cfg;
     a->context_config_init(&cfg);
-    cfg.model_path = model_path;
-    cfg.device = device;
+    cfg.model_path = model_path.c_str();
+    cfg.device = device.empty() ? nullptr : device.c_str();
     cfg.cpu_threads = cpu_threads > 0 ? cpu_threads : 0;
     stems_error_v1 err{};
     err.size = sizeof err;
     a->error_init(&err);
     auto * h = new fornax_demucs();
     if (a->context_create(&cfg, &h->ctx, &err) != STEMS_STATUS_OK_V1) {
-        g_err = std::string("unable to load ") + (model_path ? model_path : "(null)") + ": " + err.message;
+        fail("unable to load " + model_path + ": " + err.message, 0);
         delete h;
         return nullptr;
     }
     h->info.size = sizeof h->info;
     a->model_info_init(&h->info);
     if (a->model_info(h->ctx, &h->info, &err) != STEMS_STATUS_OK_V1) {
-        g_err = err.message;
-        fornax_demucs_destroy(h);
+        fail(err.message, 0);
+        fornax_demucs_close(h);
         return nullptr;
     }
+    std::string sources;
+    for (uint32_t i = 0; i < h->info.n_sources; i++) sources += (i ? ", " : "") + quote(h->info.source_names[i]);
+    h->info_json = "{\"name\": " + quote(h->info.name) + ", \"backend\": " + quote(h->info.backend)
+            + ", \"sources\": [" + sources + "], \"sample_rate\": " + std::to_string(h->info.sample_rate)
+            + ", \"channels\": " + std::to_string(h->info.audio_channels) + "}";
     return h;
 }
 
-const char * fornax_demucs_name(fornax_demucs * h) { return h->info.name; }
-const char * fornax_demucs_backend(fornax_demucs * h) { return h->info.backend; }
-int32_t fornax_demucs_n_sources(fornax_demucs * h) { return (int32_t) h->info.n_sources; }
-const char * fornax_demucs_source(fornax_demucs * h, int32_t i) {
-    return i >= 0 && (uint32_t) i < h->info.n_sources ? h->info.source_names[i] : nullptr;
-}
-int32_t fornax_demucs_sample_rate(fornax_demucs * h) { return (int32_t) h->info.sample_rate; }
-int32_t fornax_demucs_channels(fornax_demucs * h) { return (int32_t) h->info.audio_channels; }
+const char * fornax_demucs_info(void * h) { return static_cast<fornax_demucs *>(h)->info_json.c_str(); }
 
-int32_t fornax_demucs_separate(fornax_demucs * h, const float * pcm, int64_t n_samples, int32_t n_channels,
-                             int32_t sample_rate, int32_t shifts, float overlap, uint32_t seed,
-                             fornax_demucs_progress_cb progress, void * user, float ** out) {
+int fornax_demucs_run(void * handle, const char * request_json, const fornax_engine_input * in, fornax_engine_output * out,
+                      fornax_engine_progress_cb progress, void * user) {
+    auto * h = static_cast<fornax_demucs *>(handle);
     const stems_api_v1 * a = api();
-    *out = nullptr;
-    if (n_samples <= 0 || n_channels <= 0 || sample_rate <= 0) {
-        g_err = "audio needs samples, channels and a sample rate";
-        return FORNAX_DEMUCS_INVALID_ARGUMENT;
-    }
+    clear_output(out);
+    Json r(request_json && *request_json ? request_json : "{}");
+    if (!r.ok()) return fail("malformed request JSON", FORNAX_ENGINE_INVALID);
+    if (!in || !in->samples || in->frames <= 0 || in->channels <= 0 || in->sample_rate <= 0)
+        return fail("audio needs samples, channels and a sample rate", FORNAX_ENGINE_INVALID);
     stems_request_v1 req{};
     req.size = sizeof req;
     a->request_init(&req);
-    req.input.samples = pcm;
-    req.input.n_samples = (uint64_t) n_samples;
-    req.input.n_channels = (uint32_t) n_channels;
-    req.input.sample_rate = (uint32_t) sample_rate;
+    req.input.samples = in->samples;
+    req.input.n_samples = (uint64_t) in->frames;
+    req.input.n_channels = (uint32_t) in->channels;
+    req.input.sample_rate = (uint32_t) in->sample_rate;
     req.input.layout = STEMS_AUDIO_PLANAR_V1;
-    req.shifts = shifts;
-    req.overlap = overlap;
-    req.seed = seed;
+    req.shifts = (int32_t) r.num("shifts", 0);
+    req.overlap = (float) r.real("overlap", -1);
+    req.seed = (uint32_t) r.num("seed", 0);
     h->progress = progress;
     h->user = user;
     req.callback_user = h;
@@ -119,20 +125,28 @@ int32_t fornax_demucs_separate(fornax_demucs * h, const float * pcm, int64_t n_s
     h->progress = nullptr;
     h->user = nullptr;
     if (rc != STEMS_STATUS_OK_V1) {
-        g_err = rc == STEMS_STATUS_CANCELLED_V1 ? "cancelled" : err.message;
         a->result_free(&res);
-        return rc;
+        if (rc == STEMS_STATUS_CANCELLED_V1) return fail("cancelled", FORNAX_ENGINE_CANCELLED);
+        return fail(err.message, rc == STEMS_STATUS_INVALID_ARGUMENT_V1 ? FORNAX_ENGINE_INVALID : rc);
     }
-    // libstems allocates its result with malloc and frees it with free; the caller takes it over.
-    *out = res.samples;
-    return FORNAX_DEMUCS_OK;
+    // libstems allocates its result with malloc and frees it with free; the caller takes it over, sources x channels
+    // planes of the input's frames.
+    out->samples = res.samples;
+    out->frames = in->frames;
+    out->channels = (int32_t) (h->info.n_sources * h->info.audio_channels);
+    out->sample_rate = in->sample_rate;
+    std::string sources;
+    for (uint32_t i = 0; i < h->info.n_sources; i++) sources += (i ? ", " : "") + quote(h->info.source_names[i]);
+    out->json = dup("{\"sources\": [" + sources + "]}");
+    return 0;
 }
 
-void fornax_demucs_set_cancel(fornax_demucs * h, int32_t on) { h->cancel = on != 0; }
+void fornax_demucs_cancel(void * h, int on) { if (h) static_cast<fornax_demucs *>(h)->cancel = on != 0; }
 
-void fornax_demucs_free(float * p) { std::free(p); }
+void fornax_demucs_free(void * p) { std::free(p); }
 
-void fornax_demucs_destroy(fornax_demucs * h) {
+void fornax_demucs_close(void * handle) {
+    auto * h = static_cast<fornax_demucs *>(handle);
     if (!h) return;
     if (h->ctx) api()->context_destroy(h->ctx);
     delete h;

@@ -43,6 +43,8 @@ the pull request which ones you ran and on what hardware.
 - **Numbers for performance claims.** Say what got faster, by how much, on what hardware, and give the command that
   produced the numbers (for example `./gradlew bench --args='out/bench acestep'` from `fornax-bench`, or the
   integration test's own timing output), so a reviewer can rerun it.
+- **A new single-model engine follows the contract.** One model behind one handle, JSON in and JSON and audio out:
+  `native/fornax_engine.h`, bound by `SingleModelEngine` (see "Single-model engines" in `docs/engine-notes.md`).
 - **Proof for new engines and model families.** Integration tests that load the real model and check its output
   against a reference: the engine's own CLI on the same input, or a known-good fixture.
 

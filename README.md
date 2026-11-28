@@ -219,6 +219,10 @@ private. The engines pin different ggml versions, so this is what lets several o
   by token.
 - `stems.cpp` has a C ABI of size-tagged structs in a function table, so `fornax-demucs` binds a small C layer
   (`fornax-demucs/native`) over it: planar audio in, planar stems out.
+- Those three are single-model engines, and their C layers follow one contract (`native/fornax_engine.h`: open, run,
+  cancel, close; JSON in, JSON and planar audio out), which one Java class, `SingleModelEngine`, binds for all of them.
+  A new one is its C layer over the engine, a `build.sh` function and a typed Java class
+  ([engine notes](docs/engine-notes.md#single-model-engines-one-contract)).
 
 Engine quirks and how to debug them: [docs/engine-notes.md](docs/engine-notes.md).
 
