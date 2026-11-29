@@ -103,7 +103,7 @@ passes the test suite on a Radeon 8060S every night.
         -Dfornax.library.path=/path/to/fornax/build/native/linux-x86_64-hip -jar your-app.jar
    ```
 
-   `FORNAX_LIBRARY_PATH` works too. Either one takes priority over a natives jar on the classpath.
+   Give a full path. `FORNAX_LIBRARY_PATH` works too. Either one takes priority over a natives jar on the classpath.
 
 5. **Check it found the GPU.** If ROCm finds no GPU, Fornax stops with an error that says what to check
    (`rocminfo`, the `render` group), rather than running on the CPU.
@@ -159,7 +159,7 @@ UCRT64 shell (experimental: CI builds the CPU and Vulkan backends, loads both fr
 small model on each, in process and in an isolated worker JVM; with no GPU on the runners, the Vulkan build runs on
 Mesa's software Vulkan driver, lavapipe, named with `GGML_VK_VISIBLE_DEVICES=0`: lavapipe is a CPU, so without that
 Fornax refuses it, as it would any Vulkan build with no GPU). Load them with
-`-Dfornax.library.path=build/native/windows-x86_64-<backend>`. Published natives follow in
+`-Dfornax.library.path` and the full path of `build\native\windows-x86_64-<backend>`. Published natives follow in
 [#121](https://github.com/liberation-data/fornax/issues/121).
 
 Set `git config --global core.autocrlf false` before cloning, in Git for Windows and in MSYS2's git (which clones

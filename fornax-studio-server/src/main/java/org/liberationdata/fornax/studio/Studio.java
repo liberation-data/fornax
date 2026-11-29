@@ -93,6 +93,8 @@ final class Studio implements AutoCloseable {
                 case video -> stubbed(m.kind()) ? Engines.stubFilmmaker(m.path("audio_vae") != null) : Engines.ltx(m);
                 case vision -> stubbed(m.kind()) ? Engines.stubSeer()
                         : Engines.vision(m, (int) Json.num(m.defaults(), "contextSize", 8192));
+                case transcription -> stubbed(m.kind()) ? Engines.stubScribe(Json.bool(m.defaults(), "words", true))
+                        : m.engine().equals("whisper.cpp") ? Engines.whisper(m) : Engines.qwen3Asr(m);
             };
             loadSeconds.put(m.id(), (System.nanoTime() - t0) / 1e9);
             return model;

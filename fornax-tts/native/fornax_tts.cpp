@@ -1,5 +1,7 @@
 // Follows llama.cpp's tools/tts/tts.cpp (the reference loop) and the server's process_tts_slots() (streaming).
+#include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <fstream>
 #include <iterator>
 #include "fornax_tts.h"
@@ -19,8 +21,43 @@
 
 namespace {
 thread_local std::string g_err;
+// What mtmd may do with a media file: decode it itself. Left to itself, it hands whatever it can't decode to ffprobe and
+// ffmpeg, and a playlist or a manifest has those open the files and URLs it names. Fornax builds mtmd without them
+// (MTMD_VIDEO=OFF, which alone covers WebP); in a build that has them, a decoder that refuses everything is asked instead.
+mtmd_helper_init_opt no_video() {
+    static const mtmd_helper_video_decoder refuses = [] {
+        mtmd_helper_video_decoder d = {};
+        d.open = [](void *, const char *, const unsigned char *, size_t, mtmd_helper_video_stream_info *) -> void * { return nullptr; };
+        d.read_frame = [](void *, unsigned char *, uint32_t, uint32_t) { return false; };
+        d.close = [](void *) {};
+        return d;
+    }();
+    mtmd_helper_init_opt opt = mtmd_helper_init_opt_default();
+    opt.video_params.decoder = &refuses;
+    return opt;
+}
+
 int fail(const std::string & e, int rc) { g_err = e; return rc; }
+
+// Runs what a call does apart from computing (reading the clip, the prompt, allocating): an exception there fails the
+// call, where crossing the C boundary would end the process. failed is what the function returns for one.
+template <class R, class F>
+R guarded(const char * what, R failed, F && body) noexcept {
+    try {
+        return body();
+    } catch (const std::exception & e) {
+        try { g_err = std::string(what) + ": " + e.what(); } catch (...) { g_err.clear(); }
+    }
+    return failed;
+}
+
+// Runs what starts or waits for a compute: an exception there ends the process, as it always did. After one, the GPU may
+// still be working on this call's buffers, so nothing may be freed, and no other graph started.
+template <class F>
+auto in_compute(F && f) noexcept { return f(); }
 }  // namespace
+
+namespace { const char * const NONFINITE = "the model made audio that isn't numbers"; }
 
 struct fornax_tts {
     common_params params;
@@ -51,7 +88,6 @@ fornax_tts * fornax_tts_create(const char * model_path, const char * mmproj_path
         } else {
             mtmd_helper_log_set(common_log_default_callback, nullptr);
         }
-        ggml_backend_load_all();
         llama_backend_init();
         inited = true;
     }
@@ -120,6 +156,7 @@ int fornax_tts_speak(fornax_tts * h, const char * text, const char * voice_c, co
     *out_pcm = nullptr;
     *out_n_frames = 0;
     if (out_n_generated) *out_n_generated = 0;
+    return guarded("speech", 13, [&]() -> int {
     if (!text || !*text) return fail("no text to speak", 1);
     std::string voice = voice_c ? voice_c : "", lang = lang_c ? lang_c : "";
 
@@ -134,7 +171,7 @@ int fornax_tts_speak(fornax_tts * h, const char * text, const char * voice_c, co
             speaker_text.assign(std::istreambuf_iterator<char>(said), {});
             while (!speaker_text.empty() && std::isspace((unsigned char) speaker_text.back())) speaker_text.pop_back();
         }
-        auto wrapper = mtmd_helper_bitmap_init_from_file(h->mctx, voice.c_str() + 1, false, mtmd_helper_init_opt_default());
+        auto wrapper = mtmd_helper_bitmap_init_from_file(h->mctx, voice.c_str() + 1, false, no_video());
         speaker.reset(wrapper.bitmap);
         mtmd_helper::video_ptr video(wrapper.video_ctx);   // freed here: a clip is sound
         if (!speaker || video) return fail("failed to load the reference clip " + voice.substr(1), 2);
@@ -142,6 +179,22 @@ int fornax_tts_speak(fornax_tts * h, const char * text, const char * voice_c, co
         // Encoding the clip asserts that it holds more than one sample (at the model's rate), which aborts the process
         if (mtmd_bitmap_get_n_bytes(wrapper.bitmap) < 2 * sizeof(float))
             return fail("the reference clip " + voice.substr(1) + " is too short", 2);
+        // Samples that aren't numbers, or whose powers aren't, crash a speaker encoder or the sampling after it. 2^32 is past
+        // any integer sample taken for a float, and, by arithmetic rather than by test, safe (as in fornax_llama.cpp).
+        const float * first = (const float *) mtmd_bitmap_get_data(speaker.get());
+        if (!std::all_of(first, first + mtmd_bitmap_get_n_bytes(speaker.get()) / sizeof(float),
+                         [](float f) { return std::isfinite(f) && std::fabs(f) <= 4294967296.f; }))
+            return fail("the reference clip " + voice.substr(1) + " has samples that aren't numbers, or are far too large: they should be from -1 to 1", 2);
+        // A very short clip gets silence up to a tenth of a second: a speaker encoder has a minimum of its own, which
+        // it may assert instead of failing.
+        const int rate = mtmd_get_audio_sample_rate(h->mctx);
+        const size_t n = mtmd_bitmap_get_n_bytes(speaker.get()) / sizeof(float), least = rate > 0 ? (size_t) rate / 10 : 0;
+        if (n < least) {
+            const float * clip = (const float *) mtmd_bitmap_get_data(speaker.get());
+            std::vector<float> padded(least, 0.0f);
+            std::copy(clip, clip + n, padded.begin());
+            speaker.reset(mtmd_bitmap_init_from_audio(padded.size(), padded.data()));
+        }
         voice.clear();
     } else if (h->info.n_voices > 0) {
         if (voice.empty()) voice = mtmd_gen_audio_voice_name(h->mctx, 0);
@@ -164,9 +217,12 @@ int fornax_tts_speak(fornax_tts * h, const char * text, const char * voice_c, co
     }
     if (prompt.empty()) prompt = text;
 
-    llama_memory_clear(llama_get_memory(h->lctx), true);
-    mtmd_helper_gen_audio_reset(h->gen);
-    llama_set_embeddings(h->lctx, true);
+    in_compute([&] {
+        llama_memory_clear(llama_get_memory(h->lctx), true);
+        mtmd_helper_gen_audio_reset(h->gen);
+        llama_set_embeddings(h->lctx, true);
+        return 0;
+    });
 
     const bool stream = cb != nullptr;
     mtmd_helper_gen_audio_inp inp = mtmd_helper_gen_audio_inp_default();
@@ -183,7 +239,7 @@ int fornax_tts_speak(fornax_tts * h, const char * text, const char * voice_c, co
     if (temperature >= 0) inp.temp = temperature;
     if (speed > 0) inp.speed = speed;
     inp.out_type    = MTMD_HELPER_GEN_AUDIO_OUTTYPE_PCM;
-    if (int r = mtmd_helper_gen_audio_set_input(h->gen, &inp); r != 0)
+    if (int r = in_compute([&] { return mtmd_helper_gen_audio_set_input(h->gen, &inp); }); r != 0)
         return fail(r == 2 ? "the model does not take these settings (speed?)" : "set_input failed", 4);
 
     common_params_sampling sp = h->params.sampling;
@@ -193,30 +249,31 @@ int fornax_tts_speak(fornax_tts * h, const char * text, const char * voice_c, co
     if (!smpl) return fail("failed to initialise the sampler", 5);
 
     for (;;) {
-        int32_t r = mtmd_helper_gen_audio_step_prompt(h->gen, llama_n_batch(h->lctx));
+        int32_t r = in_compute([&] { return mtmd_helper_gen_audio_step_prompt(h->gen, llama_n_batch(h->lctx)); });
         if (r < 0) return fail("prompt processing failed", 6);
         if (r == 0) break;
     }
 
     std::vector<float> pcm;
     const int32_t ch = h->info.n_channels > 0 ? h->info.n_channels : 1;
-    bool cancelled = false;
+    bool cancelled = false, nonfinite = false;
     // Appends the audio decoded since the last call; in stream mode also hands it to cb.
     auto take = [&]() -> int {
         int32_t rate = 0;
         const char * data = nullptr;
         size_t len = 0;
-        if (mtmd_helper_gen_audio_get_output(h->gen, &rate, &data, &len, nullptr) != 0) return 1;
+        if (in_compute([&] { return mtmd_helper_gen_audio_get_output(h->gen, &rate, &data, &len, nullptr); }) != 0) return 1;
         if (len == 0) return 0;
         const float * f = (const float *) data;
         const size_t n = len / sizeof(float);
+        if (!std::all_of(f, f + n, [](float x) { return std::isfinite(x); })) { nonfinite = true; return 1; }  // before cb hears it
         if (stream && !cancelled && cb(f, (int64_t) (n / ch), ch, user) != 0) cancelled = true;
         pcm.insert(pcm.end(), f, f + n);
         return 0;
     };
 
     auto sample = [&]() {
-        llama_token t = common_sampler_sample(smpl.get(), h->lctx, -1);
+        llama_token t = in_compute([&] { return common_sampler_sample(smpl.get(), h->lctx, -1); });
         common_sampler_accept(smpl.get(), t, true);
         return t;
     };
@@ -224,7 +281,7 @@ int fornax_tts_speak(fornax_tts * h, const char * text, const char * voice_c, co
     const int32_t limit = max_frames > 0 ? max_frames : n_model > 0 ? n_model : INT32_MAX;
     llama_token sampled = sample();
     // h_state is only valid until the next decode, the next step_gen() reads it after we sample
-    const float * e = llama_get_embeddings_ith(h->lctx, -1);
+    const float * e = in_compute([&] { return llama_get_embeddings_ith(h->lctx, -1); });
     if (!e) return fail("the backbone gave no hidden state for the prompt", 11);
     std::vector<float> h_prompt(e, e + llama_model_n_embd(h->model));
     const float * h_state = h_prompt.data();
@@ -232,16 +289,16 @@ int fornax_tts_speak(fornax_tts * h, const char * text, const char * voice_c, co
     bool stop = false;
     while (!stop && !cancelled && n_frames < limit) {
         const float * h_next = nullptr;
-        if (mtmd_helper_gen_audio_step_gen(h->gen, sampled, h_state, &h_next, &stop) != 0)
+        if (in_compute([&] { return mtmd_helper_gen_audio_step_gen(h->gen, sampled, h_state, &h_next, &stop); }) != 0)
             return fail("step_gen failed at frame " + std::to_string(n_frames), 7);
         if (!h_next) break;  // stopped without a new frame
         n_frames++;
         h_state = h_next;
         if (!stop) sampled = sample();
-        if (stream && take() != 0) return fail("streaming output failed", 8);
+        if (stream && take() != 0) return nonfinite ? fail(NONFINITE, 14) : fail("streaming output failed", 8);
     }
-    if (stream && mtmd_helper_gen_audio_flush(h->gen) != 0) return fail("flush failed", 9);
-    if (take() != 0) return fail("get_output failed", 10);
+    if (stream && in_compute([&] { return mtmd_helper_gen_audio_flush(h->gen); }) != 0) return fail("flush failed", 9);
+    if (take() != 0) return nonfinite ? fail(NONFINITE, 14) : fail("get_output failed", 10);
 
     if (out_n_generated) *out_n_generated = n_frames;
     *out_n_frames = (int64_t) (pcm.size() / ch);
@@ -249,6 +306,7 @@ int fornax_tts_speak(fornax_tts * h, const char * text, const char * voice_c, co
     if (!*out_pcm) { *out_n_frames = 0; return fail("out of memory for the audio", 12); }
     if (!pcm.empty()) memcpy(*out_pcm, pcm.data(), pcm.size() * sizeof(float));
     return 0;
+    });
 }
 
 void fornax_tts_free(void * p) { free(p); }

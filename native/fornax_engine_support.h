@@ -8,6 +8,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -16,8 +18,23 @@ namespace fornax_engine {
 inline std::string & error() { thread_local std::string e; return e; }
 inline int fail(const std::string & what, int rc) { error() = what; return rc; }
 
+// Runs what a call does apart from computing (making its output, mostly): an exception there fails the call, where crossing
+// the C boundary would end the process. failed is returned for one.
+template <class R, class F>
+R guarded(R failed, F && body) noexcept {
+    try {
+        return body();
+    } catch (const std::exception & e) {
+        try { error() = e.what(); } catch (...) { error().clear(); }
+    } catch (...) {
+        try { error() = "an unknown exception"; } catch (...) { error().clear(); }
+    }
+    return failed;
+}
+
 inline char * dup(const std::string & s) {
     char * p = (char *) malloc(s.size() + 1);
+    if (!p) throw std::bad_alloc();
     memcpy(p, s.c_str(), s.size() + 1);
     return p;
 }
@@ -83,10 +100,18 @@ inline void set_output(fornax_engine_output * out, const float * planar, int64_t
     out->sample_rate = sample_rate;
     size_t n = (size_t) frames * (size_t) channels;
     out->samples = n ? (float *) malloc(n * sizeof(float)) : nullptr;
+    if (n && !out->samples) throw std::bad_alloc();
     if (n) memcpy(out->samples, planar, n * sizeof(float));
     out->json = json.empty() ? nullptr : dup(json);
 }
 
 inline void clear_output(fornax_engine_output * out) { *out = fornax_engine_output{}; }
+
+/** After a failure: what set_output had already allocated, freed, since the caller frees only a successful run's. */
+inline void drop_output(fornax_engine_output * out) {
+    free(out->json);
+    free(out->samples);
+    clear_output(out);
+}
 
 }  // namespace fornax_engine

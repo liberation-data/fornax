@@ -161,7 +161,7 @@ Your app needs the Fornax modules on its classpath, the native libraries where F
 make native calls.
 
 ```sh
-java -Dfornax.library.path=build/native/linux-x86_64-vulkan \
+java -Dfornax.library.path="$PWD/build/native/linux-x86_64-vulkan" \
      --enable-native-access=ALL-UNNAMED -jar your-app.jar
 ```
 
@@ -170,8 +170,10 @@ Fornax looks for each library (`libfornax_llama.so`, or `.dylib` on macOS) in th
 1. `-Dfornax.<name>.lib=<file>`: an exact file, for example `-Dfornax.fornax_llama.lib=/opt/fornax/libfornax_llama.so`;
 2. each directory in `-Dfornax.library.path` (separated by your platform's path separator);
 3. each directory in the `FORNAX_LIBRARY_PATH` environment variable;
-4. a Fornax natives jar on the classpath (see [Maven and Gradle](/docs/maven-and-gradle/));
-5. the platform loader's path (`LD_LIBRARY_PATH`, `DYLD_LIBRARY_PATH` and the system directories).
+4. a Fornax natives jar on the classpath (see [Maven and Gradle](/docs/maven-and-gradle/)).
+
+The first three must be full paths: a relative one is refused, as what it loads would depend on where your app is
+started. The platform loader's own path (`LD_LIBRARY_PATH` and the like) isn't searched.
 
 If it finds none, the first use of that engine's model class fails with an `UnsatisfiedLinkError` that says where it
 looked.

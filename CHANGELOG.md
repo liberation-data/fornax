@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.3.2 (2026-11-30)
+
+- An image in a chat must be PNG, JPEG, GIF or BMP, and audio WAV, MP3 or FLAC: the engine reads those itself. WebP, HEIC
+  and AVIF, which a machine with ffmpeg read before, are refused, and the error says to convert them first.
+- Fornax Studio's server refuses a request body over 64 MB (413), as the OpenAI server does, and a song `request` that
+  sets anything but the music: not the engine's models, adapters or batch sizes.
+- The directory natives are unpacked to is made the user's alone (0700), and a copy there that others could have written
+  is unpacked again. One that belongs to someone else (other than root), or that others may write to and this user can't
+  change, is refused: set `FORNAX_CACHE_DIR` to one of your own if you share one.
+- A worker's crash report has a name of its own in the temporary directory. Its path is in the exception, as before.
+- A native library comes from a full path (`fornax.library.path`, `FORNAX_LIBRARY_PATH` or `fornax.<name>.lib`) or a
+  natives jar. A relative path is refused, and `LD_LIBRARY_PATH` and the platform's other directories aren't searched: set
+  `FORNAX_LIBRARY_PATH` to the folder instead.
+- Audio with a sample that is no sound (NaN, infinite, or past 2^32) is refused, by `Audio.readWav` and by
+  every engine that takes `Audio`.
+- The OpenAI server counts a GIF by its screen, which is what is decoded, and takes room for a request body as it comes
+  rather than as it is declared.
+- A text with a NUL character is refused: engines took it for the end, so answered for less than was asked. The OpenAI
+  server refuses a `max_tokens` or `top_k` past 2147483647, which the engine took for another number.
+- Fornax loads no GPU backend but the one built into its libraries: none is looked for in the current directory or
+  anywhere else, and `GGML_BACKEND_PATH` is ignored.
+- Raw completions (`LlamaModel.complete`, with images, with slots, isolated) are handed on in whole characters. A piece
+  that ended part-way through one, as most emoji do, arrived as replacement characters (#219). With slots, a reply cut off
+  inside a character failed.
+- A number of 2^31 or more in a `chatJson` request (`max_tokens`, `top_k`) is held at the largest an engine takes.
+- An ACE-Step duration under 0.04 seconds or over 600, and a YuE2 one over 1,000,000, is refused as an argument.
+- Whisper: each transcription uses the VAD model it names. A `temperatureIncrement` between 0 and 0.001 is refused, as it
+  might never reach 1.
+- `DiffusionModel`: `lora_apply_mode` `immediately` is refused for fp8 weights on a backend that can't write to them (as
+  Vulkan can't). `auto` applies the LoRA at run time there, as before.
+- `LlamaModel.complete` with an image or audio needs text after the last one, for a model that puts none there itself.
+- Engines fail a call in more places where they ended the process: a song or Whisper model file that isn't what it should
+  be, a prompt that fills a song model's context, an embedding context that isn't a multiple of 256, and an audio clip
+  under 20 ms. A failure inside a GPU compute is as it was.
+- An engine's abort prints its backtrace itself. It started the gdb or lldb on the PATH, attached to the process.
+
 ## 0.3.1 (2026-11-29)
 
 - Audio that is a single sample at the model's rate (3 samples at 44.1 kHz, say) is refused by `LlamaModel.chat` and

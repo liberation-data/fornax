@@ -257,6 +257,11 @@ public final class Worker implements AutoCloseable {
         try { crashesInARow = 0; } finally { lock.unlock(); }
     }
 
+    /** In the temporary directory, which others may write to: so under a name they can't have put a link at first. */
+    static Path errorFile() {
+        return Path.of(System.getProperty("java.io.tmpdir"), "fornax-worker-" + java.util.UUID.randomUUID() + "-hs_err_pid%p.log");
+    }
+
     private final class Incarnation {
         final int gen;
         final Process process;
@@ -315,7 +320,7 @@ public final class Worker implements AutoCloseable {
             cmd.add("--enable-native-access=ALL-UNNAMED");
             // A crash report, not a core file: a core of a process holding a model's weights is gigabytes.
             cmd.add("-XX:-CreateCoredumpOnCrash");
-            cmd.add("-XX:ErrorFile=" + Path.of(System.getProperty("java.io.tmpdir"), "fornax-worker-hs_err_pid%p.log"));
+            cmd.add("-XX:ErrorFile=" + errorFile());
             for (String key : System.getProperties().stringPropertyNames().stream().sorted().toList())
                 if (key.startsWith("fornax.") && !key.equals("fornax.isolation")) cmd.add("-D" + key + "=" + System.getProperty(key));
             cmd.add("-Dfornax.isolation=inprocess");

@@ -109,17 +109,21 @@ public final class ModelCatalog {
 
         // speech to text (whisper.cpp): WhisperModel.Weights
         l.add(ModelSet.of("whisper-large-v3-turbo", Kind.TRANSCRIPTION, "Whisper large-v3-turbo (5-bit)", "whisper.cpp",
-                Part.of("model", "ggerganov/whisper.cpp", "ggml-large-v3-turbo-q5_0.bin")));
+                Part.of("model", "ggerganov/whisper.cpp", "ggml-large-v3-turbo-q5_0.bin"))
+                .withAliases("transcription:whisper-large-v3-turbo"));
         l.add(ModelSet.of("whisper-base.en", Kind.TRANSCRIPTION, "Whisper base.en", "whisper.cpp",
-                Part.of("model", "ggerganov/whisper.cpp", "ggml-base.en.bin")));
+                Part.of("model", "ggerganov/whisper.cpp", "ggml-base.en.bin"))
+                .withAliases("transcription:whisper-base.en"));
         // speech to text (llama.cpp with mtmd): LlamaModel.Weights.QWEN3_ASR_*. Text only, with no word times; about
         // twice Whisper large-v3-turbo's speed at 0.6B, in the speech-to-text guide's comparison
         l.add(ModelSet.of("qwen3-asr-0.6b", Kind.TRANSCRIPTION, "Qwen3-ASR 0.6B", "llama.cpp",
                 Part.of("gguf", "ggml-org/Qwen3-ASR-0.6B-GGUF", "Qwen3-ASR-0.6B-Q8_0.gguf"),
-                Part.of("mmproj", "ggml-org/Qwen3-ASR-0.6B-GGUF", "mmproj-Qwen3-ASR-0.6B-Q8_0.gguf")));
+                Part.of("mmproj", "ggml-org/Qwen3-ASR-0.6B-GGUF", "mmproj-Qwen3-ASR-0.6B-Q8_0.gguf"))
+                .withAliases("transcription:qwen3-asr-0.6b"));
         l.add(ModelSet.of("qwen3-asr-1.7b", Kind.TRANSCRIPTION, "Qwen3-ASR 1.7B", "llama.cpp",
                 Part.of("gguf", "ggml-org/Qwen3-ASR-1.7B-GGUF", "Qwen3-ASR-1.7B-Q8_0.gguf"),
-                Part.of("mmproj", "ggml-org/Qwen3-ASR-1.7B-GGUF", "mmproj-Qwen3-ASR-1.7B-Q8_0.gguf")));
+                Part.of("mmproj", "ggml-org/Qwen3-ASR-1.7B-GGUF", "mmproj-Qwen3-ASR-1.7B-Q8_0.gguf"))
+                .withAliases("transcription:qwen3-asr-1.7b"));
 
         // image (stable-diffusion.cpp)
         l.add(ModelSet.of("flux2-klein", Kind.IMAGE, "FLUX.2 [klein] base 4B", "stable-diffusion.cpp",

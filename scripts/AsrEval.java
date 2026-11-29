@@ -20,7 +20,7 @@ import java.util.function.Function;
  *
  * <pre>
  * ./gradlew :fornax-core:jar :fornax-llama:jar :fornax-whisper:jar
- * java --enable-native-access=ALL-UNNAMED -Dfornax.library.path=build/native/linux-x86_64-vulkan \
+ * java --enable-native-access=ALL-UNNAMED -Dfornax.library.path=$PWD/build/native/linux-x86_64-vulkan \
  *     -cp fornax-core/build/libs/fornax-core-VERSION.jar:fornax-llama/build/libs/fornax-llama-VERSION.jar:fornax-whisper/build/libs/fornax-whisper-VERSION.jar \
  *     scripts/AsrEval.java whisper large-v3-turbo [BEAM]
  * java ... scripts/AsrEval.java llama qwen3-asr-0.6b|qwen3-asr-1.7b

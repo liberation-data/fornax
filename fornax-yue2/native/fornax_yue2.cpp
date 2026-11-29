@@ -6,6 +6,7 @@
 #include "request.h"
 
 #include <atomic>
+#include <cmath>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -53,9 +54,16 @@ int fornax_yue2_run(void * handle, const char * request_json, const fornax_engin
                     fornax_engine_progress_cb, void *) {
     auto * h = static_cast<fornax_yue2 *>(handle);
     clear_output(out);
+    // noexcept: what isn't caught here ends the process, as it did before any of it was
+    const int rc = [&]() noexcept -> int {
+    try {
     Yue2Request r;
     request_init(&r);
     if (!request_parse_json(&r, request_json)) return fail("malformed request JSON", 1);
+    // yue2.cpp turns the duration into an int (25 frames a second) without a check, and allocates for every step
+    if (!std::isfinite(r.duration) || r.duration > 1e6f) return fail("duration must be at most 1000000 seconds", FORNAX_ENGINE_INVALID);
+    if (!std::isfinite(r.cfg_scale) || !std::isfinite(r.source_start) || !std::isfinite(r.source_end))
+        return fail("cfg_scale, source_start and source_end must be numbers", FORNAX_ENGINE_INVALID);
     request_resolve_seed(&r);
     r.lm_batch_size    = 1;
     r.synth_batch_size = 1;
@@ -69,8 +77,15 @@ int fornax_yue2_run(void * handle, const char * request_json, const fornax_engin
     Yue2Request replay = request_replay(r, s.score.empty() ? r.abc : s.score, pipeline_format_tokens(s.tokens), 0, 0);
     // the replay request as a string, so it reaches the caller as yue2.cpp wrote it
     std::string json = "{\"request\": " + quote(request_to_json(&replay)) + ", \"score\": " + quote(s.score) + "}";
-    set_output(out, s.audio.data(), s.T_audio, 2, 48000, json);
-    return 0;
+    return guarded(12, [&] { set_output(out, s.audio.data(), s.T_audio, 2, 48000, json); return 0; });
+    } catch (const lm_context_full & e) {
+        return fail(e.what(), 6);  // a prompt or a song too long for the LM's context, found before it computes
+    } catch (const engine_failed & e) {
+        return fail(e.what(), 9);  // a model file that isn't what it should be, found as it loads
+    }
+    }();
+    if (rc != 0) drop_output(out);
+    return rc;
 }
 
 void fornax_yue2_cancel(void * h, int on) { if (h) static_cast<fornax_yue2 *>(h)->cancel.store(on != 0); }

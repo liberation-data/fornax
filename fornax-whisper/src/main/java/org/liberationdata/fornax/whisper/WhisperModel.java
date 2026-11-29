@@ -18,7 +18,6 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 
@@ -287,7 +286,7 @@ public final class WhisperModel implements AutoCloseable {
     public WhisperModel(String modelPath, Alignment alignment, boolean gpu) {
         modelPath = ModelReferences.path(modelPath, ENGINE);
         try (Arena a = Arena.ofConfined()) {
-            handle = (MemorySegment) CREATE.invokeExact(a.allocateFrom(modelPath), gpu ? 1 : 0, 0, 1, alignment.preset);
+            handle = (MemorySegment) CREATE.invokeExact(NativeLibrary.cString(a, modelPath), gpu ? 1 : 0, 0, 1, alignment.preset);
             if (handle.equals(MemorySegment.NULL)) throw new IllegalStateException("fornax_whisper_create: " + error());
             multilingual = (int) IS_MULTILINGUAL.invokeExact(handle) != 0;
             type = NativeLibrary.string((MemorySegment) MODEL_TYPE.invokeExact(handle));
@@ -329,10 +328,11 @@ public final class WhisperModel implements AutoCloseable {
      * silence to one: whisper.cpp skips input under 100 ms without clearing its spectrogram, so it would otherwise
      * transcribe the previous call's audio again.
      *
-     * @throws IllegalArgumentException for a language whisper doesn't know
+     * @throws IllegalArgumentException for a language whisper doesn't know, or samples that are no sound
+     *         ({@link Audio#requireSound})
      */
     public Transcript transcribe(float[] pcm16k, Options o, Listener listener) {
-        if (pcm16k.length < SAMPLE_RATE) pcm16k = Arrays.copyOf(pcm16k, SAMPLE_RATE);
+        pcm16k = Words.samples(pcm16k);
         this.listener = listener;
         this.pcm = pcm16k;
         this.callbackError = null;

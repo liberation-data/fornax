@@ -159,7 +159,7 @@ public final class LlamaService implements WorkerService {
     private static Wire.Out audio(Wire.Out out, List<Audio> audio) {
         out.integer(audio.size());
         for (Audio a : audio) {
-            float[] mono = a.mono();
+            float[] mono = Audio.requireSound(a.mono());
             ByteBuffer b = ByteBuffer.allocate(Math.multiplyExact(mono.length, Float.BYTES));
             b.asFloatBuffer().put(mono);
             out.integer(a.sampleRate()).bytes(b.array());

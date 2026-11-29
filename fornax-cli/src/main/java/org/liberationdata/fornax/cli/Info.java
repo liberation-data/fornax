@@ -40,12 +40,15 @@ final class Info {
         List<String> dirs = NativeLibrary.searchDirs();
         List<String> jars = nativesJars();
         out.println("Natives   searched " + (dirs.isEmpty() ? "(no fornax.library.path or FORNAX_LIBRARY_PATH)" : String.join(", ", dirs))
-                + ", then " + (jars.isEmpty() ? "a fornax-natives jar (none on the classpath)" : String.join(", ", jars))
-                + ", then the platform loader");
+                + ", then " + (jars.isEmpty() ? "a fornax-natives jar (none on the classpath)" : String.join(", ", jars)));
         String backend = null;
         int found = 0;
         for (String[] lib : LIBRARIES) {
-            Optional<Path> p = NativeLibrary.locate(lib[0]);
+            Optional<Path> p;
+            try { p = NativeLibrary.locate(lib[0]); } catch (UnsatisfiedLinkError e) {   // a relative path: what to do about it
+                out.println("  " + e.getMessage());
+                break;
+            }
             if (p.isPresent() && Files.isRegularFile(p.get())) {
                 found++;
                 if (backend == null) backend = backend(p.get());

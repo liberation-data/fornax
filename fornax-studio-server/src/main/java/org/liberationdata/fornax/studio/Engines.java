@@ -3,8 +3,11 @@ package org.liberationdata.fornax.studio;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.acestep.AceStepModel;
 import org.liberationdata.fornax.llama.LlamaModel;
+import org.liberationdata.fornax.llama.SpeechRecognition;
 import org.liberationdata.fornax.sd.DiffusionModel;
 import org.liberationdata.fornax.sd.Sd;
+import org.liberationdata.fornax.whisper.Transcript;
+import org.liberationdata.fornax.whisper.WhisperModel;
 import org.liberationdata.fornax.yue2.Yue2Model;
 
 import java.awt.Color;
@@ -12,10 +15,14 @@ import java.awt.Font;
 import java.awt.GradientPaint;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
+import java.util.function.IntConsumer;
 import java.util.function.Supplier;
 
 /**
@@ -73,6 +80,23 @@ final class Engines {
         @Override void close();
     }
 
+    /**
+     * A loaded speech-to-text model: Whisper, which times each word, or Qwen3-ASR, which gives text alone (words null).
+     * language is the one spoken, or null to detect it (Whisper's; Qwen3-ASR always detects it). onProgress gets the
+     * percent done, and stops the transcription by throwing.
+     */
+    interface Scribe extends AutoCloseable {
+        Heard transcribe(Audio audio, String language, IntConsumer onProgress);
+
+        @Override void close();
+    }
+
+    /**
+     * What a Scribe heard: the text, the language (null when the model doesn't say), each word, or null for none, and
+     * whether the text may be cut short (a piece of Qwen3-ASR's; never Whisper's).
+     */
+    record Heard(String text, String language, List<Transcript.Word> words, boolean cutShort) {}
+
     // ---- the real engines ----
 
     static Chat llama(Catalog.Model m, int contextSize) {
@@ -99,6 +123,52 @@ final class Engines {
 
             @Override public void close() { llm.close(); }
         };
+    }
+
+    /** Whisper, with the DTW alignment heads of whisper.cpp's own files (word times within a frame or two), as fornax transcribe loads it. */
+    static Scribe whisper(Catalog.Model m) {
+        Path file = m.path("model");
+        var alignment = WhisperModel.Alignment.NONE;
+        for (var w : WhisperModel.Weights.values()) if (w.file.equals(file.getFileName().toString())) alignment = w.alignment;
+        var model = new WhisperModel(file.toString(), alignment, true);
+        return new Scribe() {
+            @Override public Heard transcribe(Audio audio, String language, IntConsumer onProgress) {
+                var t = model.transcribe(audio, WhisperModel.Options.DEFAULT.withLanguage(language), new WhisperModel.Listener() {
+                    @Override public void progress(int percent) { onProgress.accept(percent); }
+                });
+                return new Heard(t.text().strip(), t.language(), t.words(), false);
+            }
+
+            @Override public void close() { model.close(); }
+        };
+    }
+
+    /** Qwen3-ASR with its audio mmproj, as {@link SpeechRecognition} runs it (and fornax transcribe): text alone, a piece at a time. */
+    static Scribe qwen3Asr(Catalog.Model m) {
+        var llm = new LlamaModel(m.path("gguf").toString(), m.path("mmproj").toString(), -1, SpeechRecognition.CONTEXT);
+        return new Scribe() {
+            @Override public Heard transcribe(Audio audio, String language, IntConsumer onProgress) {
+                var pieces = SpeechRecognition.pieces(audio, llm.audioSampleRate());
+                return hearPieces(pieces, (piece, token) -> llm.chat(
+                        List.of(LlamaModel.Message.user(SpeechRecognition.ASK, piece)), SpeechRecognition.OPTIONS, t -> token.run()), onProgress);
+            }
+
+            @Override public void close() { llm.close(); }
+        };
+    }
+
+    /**
+     * What Qwen3-ASR heard in the pieces, each asked with {@code ask}, which runs its second argument at each token: the
+     * percent is said again then, so a caller that throws (its page has gone) stops a piece part-way.
+     */
+    private static Heard hearPieces(List<Audio> pieces, BiFunction<Audio, Runnable, LlamaModel.Result> ask, IntConsumer onProgress) {
+        int[] percent = {0};
+        boolean[] cut = {false};
+        var t = SpeechRecognition.transcribe(pieces, piece -> ask.apply(piece, () -> onProgress.accept(percent[0])), (piece, n, r) -> {
+            cut[0] |= SpeechRecognition.cutShort(r);
+            onProgress.accept(percent[0] = piece * 100 / n);
+        });
+        return new Heard(t.text(), null, null, cut[0]);
     }
 
     private static final ThreadLocal<StepSink> STEPS = new ThreadLocal<>();
@@ -263,6 +333,38 @@ final class Engines {
         if ("boolean".equals(type)) return true;
         return "(stub)";
     }
+
+    /**
+     * Says how long the audio was, a sentence a piece: with words (Whisper's), the whole of it, in ten steps of 10 ms an
+     * audio second, each word timed to its second and the language given or "en"; without (Qwen3-ASR's), in the pieces
+     * {@link SpeechRecognition} cuts it into, 50 ms each, a piece that starts at full scale taking every token (cut short).
+     */
+    static Scribe stubScribe(boolean words) {
+        return new Scribe() {
+            @Override public Heard transcribe(Audio audio, String language, IntConsumer onProgress) {
+                if (!words) {
+                    return hearPieces(SpeechRecognition.pieces(audio, 16000), (piece, token) -> {   // Qwen3-ASR's encoder's rate
+                        pause(50);
+                        String said = stubHeard(piece);
+                        return new LlamaModel.Result(said, 0, piece.left()[0] > 0.99f ? SpeechRecognition.OPTIONS.maxTokens() : said.split(" ").length);
+                    }, onProgress);
+                }
+                for (int percent = 10; percent <= 100; percent += 10) {   // whisper.cpp says it a stretch of the audio at a time
+                    pause((long) (audio.seconds() * 10));
+                    onProgress.accept(percent);
+                }
+                String text = stubHeard(audio);
+                List<Transcript.Word> timed = new ArrayList<>();
+                String[] w = text.split(" ");
+                for (int i = 0; i < w.length; i++) timed.add(new Transcript.Word(i, i + 1, " " + w[i], 1f));
+                return new Heard(text, language == null ? "en" : language, timed, false);
+            }
+
+            @Override public void close() {}
+        };
+    }
+
+    private static String stubHeard(Audio audio) { return String.format(Locale.ROOT, "(stub) %.1f seconds of audio.", audio.seconds()); }
 
     /** Takes a moment per step, then paints a gradient with the prompt on it, marked as a stub. */
     static Painter stubPainter() {

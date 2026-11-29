@@ -17,7 +17,7 @@ engine surprises you.
   with the engine's own error message when a native call fails.
 - **"Fornax could not find libfornax_….so".** The libraries aren't where Fornax looks. Add the natives jar for your
   platform ([Maven and Gradle](/docs/maven-and-gradle/)), or build them with `native/build.sh` and point
-  `-Dfornax.library.path` at the folder; [Getting started](/docs/getting-started/#in-your-own-application)
+  `-Dfornax.library.path` at the folder, by its full path; [Getting started](/docs/getting-started/#in-your-own-application)
   has the search order.
 - **"Not in the Hugging Face cache".** `HfCache.require` didn't find the file; the message ends with the
   `hf download` command that fetches it.

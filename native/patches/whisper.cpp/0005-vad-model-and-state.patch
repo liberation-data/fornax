@@ -1,0 +1,78 @@
+whisper.cpp: load the VAD model a call names, and leave the state to its owner.
+
+whisper_vad loaded a VAD model on the state's first use and kept it, so a later call naming another file was transcribed
+with the first one's model, and one naming a file that isn't there succeeded. The path is kept, and a different one is
+loaded. And whisper_full_with_state freed the caller's state when the self-attention cache couldn't be allocated, while
+whisper_context still pointed at it: the next call, or whisper_free, used freed memory. And a model file cut short
+after its header loaded as an empty model "for testing", which threw on its first use: no tensors is an error.
+
+diff --git a/src/whisper.cpp b/src/whisper.cpp
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -909,6 +909,7 @@
+     int32_t exp_n_audio_ctx = 0; // 0 - use default
+ 
+     whisper_vad_context * vad_context = nullptr;
++    std::string           vad_model_path;  // the model vad_context was loaded from
+ 
+     struct vad_segment_info {
+         int64_t orig_start;
+@@ -1002,6 +1003,7 @@
+ 
+ static void whisper_kv_cache_free(struct whisper_kv_cache & cache) {
+     ggml_backend_buffer_free(cache.buffer);
++    cache.buffer = nullptr;
+ }
+ 
+ static bool whisper_kv_cache_find_slot(
+@@ -1964,7 +1966,8 @@
+         WHISPER_LOG_INFO("%s: model size    = %7.2f MB\n", __func__, total_size/1e6);
+ 
+         if (model.n_loaded == 0) {
+-            WHISPER_LOG_WARN("%s: WARN no tensors loaded from model file - assuming empty model for testing\n", __func__);
++            WHISPER_LOG_ERROR("%s: ERROR no tensors loaded from model file\n", __func__);
++            return false;
+         } else if (model.n_loaded != (int) model.tensors.size()) {
+             WHISPER_LOG_ERROR("%s: ERROR not all tensors loaded from model file - expected %zu, got %d\n", __func__, model.tensors.size(), model.n_loaded);
+             return false;
+@@ -5247,7 +5250,9 @@
+         WHISPER_LOG_INFO("%s: model size    = %7.2f MB\n", __func__, total_size/1e6);
+ 
+         if (model.n_loaded == 0) {
+-            WHISPER_LOG_WARN("%s: WARN no tensors loaded from model file - assuming empty model for testing\n", __func__);
++            WHISPER_LOG_ERROR("%s: ERROR no tensors loaded from model file\n", __func__);
++            whisper_vad_free(vctx);
++            return nullptr;
+         } else if (model.n_loaded != (int) model.tensors.size()) {
+             WHISPER_LOG_ERROR("%s: ERROR not all tensors loaded from model file - expected %zu, got %d\n", __func__, model.tensors.size(), model.n_loaded);
+             return nullptr;
+@@ -6833,6 +6838,11 @@
+     // Clear any existing VAD state
+     whisper_state_clear_vad(state);
+ 
++    if (state->vad_context != nullptr && state->vad_model_path != params.vad_model_path) {
++        whisper_vad_free(state->vad_context);
++        state->vad_context = nullptr;
++    }
++
+     if (state->vad_context == nullptr) {
+         struct whisper_vad_context_params vad_ctx_params = whisper_vad_default_context_params();
+         struct whisper_vad_context * vctx = whisper_vad_init_from_file_with_params(params.vad_model_path, vad_ctx_params);
+@@ -6841,6 +6851,7 @@
+             return false;
+         }
+         state->vad_context = vctx;
++        state->vad_model_path = params.vad_model_path;
+     }
+     auto vctx = state->vad_context;
+ 
+@@ -7340,7 +7351,8 @@
+                                 ctx->model.hparams.n_text_layer,
+                                 GGML_PAD(ctx->model.hparams.n_text_ctx, 256)*factor)) {
+                         WHISPER_LOG_ERROR("%s: whisper_kv_cache_init() failed for self-attention cache\n", __func__);
+-                        whisper_free_state(state);
++                        // the state is its owner's to free: whisper_free frees ctx->state. The cache is made again next time.
++                        state->kv_self_n_dec = 0;
+                         return -7;
+                     }
+ 
