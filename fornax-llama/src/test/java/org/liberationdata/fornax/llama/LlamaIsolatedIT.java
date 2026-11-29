@@ -87,6 +87,7 @@ class LlamaIsolatedIT {
     @Test
     void aChatWhoseTemplateRendersNothingIsRefused(@TempDir Path dir) throws Exception {
         Path silent = Files.copy(gguf().orElseThrow(), dir.resolve("silent.gguf"));
+        assertTrue(silent.toFile().setWritable(true), "a cached model may be read-only, and a copy keeps that");
         try (var f = FileChannel.open(silent, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
             // A GGUF string is its length (8 bytes) and its text; before it are the key and its type (4 bytes). One of the
             // same length leaves every offset in the file as it was.
