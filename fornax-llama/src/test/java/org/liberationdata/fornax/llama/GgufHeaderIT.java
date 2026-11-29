@@ -26,6 +26,13 @@ class GgufHeaderIT {
         ByteBuffer b = ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN);
         b.put("GGUF".getBytes(StandardCharsets.UTF_8)).putInt(3).putLong(0).putLong(1).putLong(key.length).put(key).putInt(4).putInt(7);
         Path f = Files.write(dir.resolve("a.gguf"), b.array());
-        assertEquals(0, LlamaModel.kvCacheBytes(f.toString(), 4096));
+        // Reading a header needs no GPU, and CI runners have none: don't let Fornax's GPU check refuse the library.
+        String allowCpu = System.setProperty("fornax.allowCpu", "true");
+        try {
+            assertEquals(0, LlamaModel.kvCacheBytes(f.toString(), 4096));
+        } finally {
+            if (allowCpu == null) System.clearProperty("fornax.allowCpu");
+            else System.setProperty("fornax.allowCpu", allowCpu);
+        }
     }
 }
