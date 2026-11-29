@@ -19,7 +19,7 @@ import logo from '../assets/logo.png';
 import studioDesktop from '../assets/studio-desktop.png';
 import { existsSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { STUDIO, repoStars, studioRelease, studioRepoPublic, studioUrl } from '../lib/github';
+import { STUDIO, repoStars, studioInstalls, studioRelease, studioRepoPublic, studioUrl } from '../lib/github';
 import Share from '../components/Share.astro';
 
 const REPO = 'https://github.com/liberation-data/fornax';
@@ -32,13 +32,7 @@ const [fornaxStars, studioStars] = await Promise.all([repoStars('liberation-data
 const stars = (n?: number) => (!n ? '' : `★ ${n.toLocaleString('en')}`);
 // Download Fornax Studio (the hero, the closing call) goes to the buttons, or to the section that says they are coming.
 const studioHref = studio ? '#get-studio' : '#studio';
-/* Copy-and-paste installs for Linux: dnf installs straight from a URL; apt needs the file first. */
-const linuxInstalls = (studio?.linux ?? []).flatMap((d) => {
-    const file = d.url.split('/').pop() ?? '';
-    if (file.endsWith('.rpm')) return [{ kind: 'rpm', distro: 'Fedora / RHEL', command: `sudo dnf install ${d.url}`, url: d.url, file, size: d.size }];
-    if (file.endsWith('.deb')) return [{ kind: 'deb', distro: 'Debian / Ubuntu', command: `curl -LO ${d.url} && sudo apt install ./${file}`, url: d.url, file, size: d.size }];
-    return [];
-});
+const linuxInstalls = studioInstalls(studio);
 const DESCRIPTION = 'Open models as plain Java calls: chat, vision, documents, images, songs, video and speech, running on your GPU, inside your JVM.';
 
 // The link preview: the video's title card (logo, fornax4j, tagline), 1200×630, at an absolute URL on the site's domain.

@@ -27,16 +27,6 @@ export default defineConfig({
                 // Starlight's head, plus the site's share card as each page's og:image.
                 Head: './src/components/docs/Head.astro'
             },
-            expressiveCode: {
-                themes: ['vitesse-dark', 'vitesse-light'],
-                // The page's warm browns behind the code, rather than the themes' own grey and white.
-                styleOverrides: {
-                    borderRadius: '8px',
-                    borderColor: ({ theme }) => (theme.type === 'dark' ? '#45321f' : '#ecdfd3'),
-                    codeBackground: ({ theme }) => (theme.type === 'dark' ? '#1d110b' : '#fffdfa'),
-                    codeFontFamily: "'JetBrains Mono', ui-monospace, monospace"
-                }
-            },
             customCss: [
                 '@fontsource/ubuntu/latin-400.css',
                 '@fontsource/ubuntu/latin-500.css',
