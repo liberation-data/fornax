@@ -15,6 +15,8 @@
 
 **Call open-weight models (language, vision, speech, images, songs, video) as plain Java methods, running on your GPU, inside your JVM.**
 
+> **Fornax is alpha.** Please don't use it in production without talking to us first: [Liberation Data](https://liberation-data.com).
+
 Try it with one line, with nothing installed but [JBang](https://www.jbang.dev) (JBang fetches a Java
 22 or newer if you have none):
 

@@ -3,6 +3,10 @@ title: OpenAI-compatible server
 description: Serve Fornax's models over an OpenAI-compatible HTTP API with fornax server or FornaxServer, so any OpenAI client, agent framework or tool can use them with no Java code.
 ---
 
+:::caution[Alpha]
+Fornax is alpha. Please don't use it in production without talking to us first: [Liberation Data](https://liberation-data.com).
+:::
+
 `fornax server` puts Fornax's engines behind an HTTP API in OpenAI's shape. Anything that talks to OpenAI (the
 official Python and JavaScript clients, LangChain, an agent framework, a chat UI, `curl`) can then use local models
 by pointing its base URL at the server:
