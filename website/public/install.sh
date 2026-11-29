@@ -3,7 +3,7 @@
 # Mac. Read it before you run it:
 #
 #   curl -fsSLO https://fornax4j.org/install.sh
-#   less install.sh      (press q when you've read it)
+#   less install.sh      # press q when you've read it
 #   sh install.sh
 #
 # What it does, and nothing else:
