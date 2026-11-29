@@ -94,6 +94,27 @@ export function studioRelease(): Promise<StudioRelease | undefined> {
     return studio;
 }
 
+/** An installer for Linux and the terminal command that installs it. */
+export interface LinuxInstall {
+    kind: 'rpm' | 'deb';
+    distro: string;
+    command: string;
+    url: string;
+    file: string;
+    size: string;
+}
+
+/** Copy-and-paste installs for Linux: dnf installs straight from a URL; apt needs the file first. */
+export function studioInstalls(release: StudioRelease | undefined): LinuxInstall[] {
+    return (release?.linux ?? []).flatMap((d): LinuxInstall[] => {
+        const file = d.url.split('/').pop() ?? '';
+        const it = { url: d.url, file, size: d.size };
+        if (file.endsWith('.rpm')) return [{ ...it, kind: 'rpm', distro: 'Fedora / RHEL', command: `sudo dnf install ${d.url}` }];
+        if (file.endsWith('.deb')) return [{ ...it, kind: 'deb', distro: 'Debian / Ubuntu', command: `curl -LO ${d.url} && sudo apt install ./${file}` }];
+        return [];
+    });
+}
+
 let open: Promise<boolean> | undefined;
 
 /** Whether anyone can see Fornax Studio's repository, so the page links to it only once it is public. Asked once per build. */
