@@ -74,15 +74,17 @@ class ModelFoldersTest {
     @Test void aRepoDoesntLeadOutOfTheFolder() throws Exception {
         file("mmproj-F16.gguf");
         var folders = new ModelFolders(List.of(Files.createDirectories(dir.resolve("a"))));
-        for (String repo : List.of("org/..", "../a", "./..", "org/."))   // a/../mmproj-F16.gguf is there
+        for (String repo : List.of("org/..", "../a", "./..", "./a", "org/."))   // a/../mmproj-F16.gguf is there
             assertThrows(IllegalArgumentException.class, () -> folders.find(Part.of("mmproj", repo, "mmproj-F16.gguf")), repo);
     }
 
     @Test void whichProjectorNamesSayNothing() {
         for (String n : List.of("mmproj.gguf", "mmproj-F16.gguf", "mmproj-BF16.gguf", "a/mmproj-f32.gguf", "mmproj-Q8_0.gguf",
-                "mmproj-Q4_K_M.gguf", "mmproj-model-f16.gguf", "mmproj-fp16.gguf", "MMPROJ-F16.GGUF")) assertTrue(ModelFolders.nameless(n), n);
+                "mmproj-Q4_K_M.gguf", "mmproj-model-f16.gguf", "mmproj-fp16.gguf", "MMPROJ-F16.GGUF",
+                "mmproj_f16.gguf", "mmproj.fp32.gguf", "mmproj-Q3_K_XL.gguf")) assertTrue(ModelFolders.nameless(n), n);
         for (String n : List.of("mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf", "mmproj-OCRia-1-f16.gguf", "PaddleOCR-VL-1.6-GGUF-mmproj.gguf",
-                "mmproj-F16.safetensors", "model-Q8_0.gguf", "mmproj-Q8_0/model.gguf")) assertFalse(ModelFolders.nameless(n), n);
+                "mmproj-F16.safetensors", "model-Q8_0.gguf", "mmproj-Q8_0/model.gguf",
+                "mmproj-Q8_0_medgemma.gguf")) assertFalse(ModelFolders.nameless(n), n);
     }
 
     @Test void readsFornaxsSettingAndStudiosOld() {

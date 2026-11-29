@@ -454,6 +454,9 @@ class FornaxHubTest {
         }
         String named = assertThrows(Exception.class, () -> hub.require(set("v", Part.of("vae", REPO, "v.safetensors")))).getMessage();
         assertFalse(named.contains(REPO + "/"), named);
+        FornaxHub noFolders = hub(fake.token).offline(true).build();
+        String m = assertThrows(Exception.class, () -> noFolders.require(set)).getMessage();
+        assertFalse(m.contains("model folder"), m);
     }
 
     @Test void theCacheComesBeforeAModelFolder() throws Exception {

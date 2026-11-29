@@ -193,7 +193,7 @@ class CatalogTest {
         assertEquals(its, catalog.find("vision:medgemma-4b").orElseThrow().path("mmproj"));
     }
 
-    /** The Models window (Pulls) and the Inspect window (Catalog) agree: a ComfyUI root is searched in its models/. */
+    /** The Models window (Pulls) and the Inspect window (Catalog) agree on a repo's folder: a ComfyUI root's models/ has it too. */
     @Test void aProjectorTheHubFindsInAModelFolderIsTheCatalogs() throws Exception {
         var w = LlamaModel.Weights.MEDGEMMA_4B;
         Path folder = root.resolve("ComfyUI");
@@ -204,6 +204,18 @@ class CatalogTest {
                 .modelFolders(new org.liberationdata.fornax.hub.ModelFolders(List.of(folder))).build();
         assertEquals(its, hub.find(w.repo, w.mmprojFile).orElseThrow());
         assertEquals(its, catalog.find("vision:medgemma-4b").orElseThrow().path("mmproj"));
+    }
+
+    /** Each place a folder is searched, from the last to the first, so that each is found before those after it. */
+    @Test void aRepoFolderIsSearchedBeforeAFilesPathInTheRepo() throws Exception {
+        var w = LlamaModel.Weights.QWEN3_VL_4B;   // its projector's name says whose it is, so its path alone finds it
+        Path folder = root.resolve("folder");
+        String name = w.repo.substring(w.repo.lastIndexOf('/') + 1);
+        for (String place : List.of("", "models/" + name, "models/" + w.repo, name, w.repo)) {
+            Path p = Files.createDirectories(folder.resolve(place)).resolve(w.mmprojFile);
+            Files.write(p, new byte[1]);
+            assertEquals(p, new Catalog(root, List.of(folder)).find("vision:qwen3-vl-4b").orElseThrow().path("mmproj"));
+        }
     }
 
     @Test void ltxWithoutItsAudioVaeIsAnotherModel() throws Exception {

@@ -58,7 +58,7 @@ public final class ModelFolders {
 
     /** A projector's name with nothing of its model in it: mmproj.gguf, mmproj-F16.gguf, mmproj-model-Q8_0.gguf. */
     private static final Pattern NAMELESS_PROJECTOR =
-            Pattern.compile("mmproj([-_.](model|bf16|fp?16|fp?32|q\\d+(_[0-9a-z]+)*))*\\.gguf", Pattern.CASE_INSENSITIVE);
+            Pattern.compile("mmproj([-_.](model|bf16|fp?16|fp?32|q\\d+(_(\\d+|x{0,2}[a-z]))*))*\\.gguf", Pattern.CASE_INSENSITIVE);
 
     private final List<Path> dirs;
 

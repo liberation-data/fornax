@@ -183,7 +183,8 @@
 - A Vulkan build with no Vulkan GPU is refused on Windows too, unless `fornax.allowCpu` is set (#144).
 - ACE-Step's LM cache is cleared between songs, so a request repeats in one process (#176).
 - A model folder's `mmproj-F16.gguf`, or another projector whose name doesn't say its model, is used only from a folder
-  named for its repo, so one model never loads another's (#186).
+  named for its repo, so one model never loads another's (#186). If yours is loose in a model folder, move it into one:
+  MedGemma's into `unsloth/medgemma-1.5-4b-it-GGUF/` there.
 
 ### Removed
 
