@@ -4,6 +4,16 @@
 
 - Audio that is a single sample at the model's rate (3 samples at 44.1 kHz, say) is refused by `LlamaModel.chat` and
   `chatJson`. It aborted the process (#205).
+- A prompt longer than llama.cpp's batch (2048 tokens) aborted the process, in a model without slots. It is read in
+  batches now, and can be cancelled between them.
+- A prompt that comes to no tokens is refused: in a model without slots, a chat whose template rendered nothing went
+  on from the previous call's.
+- The OpenAI server takes only a model's own voices as a speech `voice`, and OpenAI's names for the default. A model
+  with no voices takes none but those. A reference clip for `TtsModel` must be audio of at least two samples.
+- Image and video prompts containing `<image:` or `<embedding:` are refused, for every caller. Give images as
+  `refImages`. Textual inversion with `<embedding:>` stops working, with no replacement yet. To have the text itself in
+  a prompt, put a backslash before it: `\<image:`. stable-diffusion.cpp may open only the model's own files, and the
+  LoRAs and upscaler of a request.
 
 ## 0.3.0 (2026-11-29)
 
