@@ -65,7 +65,7 @@ which `downloadCommand()` also gives you.
 |---|---|---|
 | `QWEN3_VL_4B` | questions about images, documents and charts; grounding (boxes on a 0 to 1000 grid) | Apache-2.0 |
 | `PADDLEOCR_VL` | PaddleOCR-VL 1.6 (0.9B): reading documents. It takes task prompts, not questions (below) | Apache-2.0 |
-| `QWEN3_5_4B`, `QWEN3_5_9B` | Qwen3.5 4B and 9B: images and chat, and good at reasoning; [ask them with thinking off](#what-the-models-are-good-at) | Apache-2.0 |
+| `QWEN3_5_4B`, `QWEN3_5_9B` | Qwen3.5 4B and 9B: images and chat; [ask them with thinking off](#what-the-models-are-good-at) | Apache-2.0 |
 | `GEMMA4_26B` | Gemma 4 26B-A4B: images and chat, for 32 GB machines (about 22 GB) | Apache-2.0 |
 | `INKLING_2_MINI` | Inkling-2-Mini 26B: images and chat, a 1M-token context (about 32 GB) | Apache-2.0 |
 | `MEDGEMMA_4B` | MedGemma 1.5 4B: medical images and text. Using it to diagnose or treat patients may need a health regulator's authorization | Health AI Developer Foundations terms |
@@ -191,8 +191,8 @@ From trying them on synthetic documents and parts:
   part accurately, but never found an empty slot, with or without a schema. Its boxes are on a 0 to 1000 grid over
   the image.
 - **MedGemma** (Gemma 3's vision) gives each image 256 tokens. It read the invoice to JSON correctly in about 6 s.
-- **Qwen3.5 reasons well, but needs thinking off.** Qwen3.5 4B read the invoice to JSON correctly in about 8 s (9B in
-  12 s), and got 17 × 23 right where Qwen3-VL 4B said 401. With thinking on it can reason until `maxTokens` runs out,
+- **Qwen3.5 needs thinking off.** Qwen3.5 4B read the invoice to JSON correctly in about 8 s (9B in 12 s), as
+  Qwen3-VL 4B did in about 7 s. With thinking on it can reason until `maxTokens` runs out,
   so ask it with `withThinking(false)`; `fornax see` and Studio's Inspect window do that for it.
 - **Gemma 4 26B and Inkling-2-Mini** read the invoice to JSON correctly too, in about 9 s and 40 s; Inkling reasons
   before every answer.
