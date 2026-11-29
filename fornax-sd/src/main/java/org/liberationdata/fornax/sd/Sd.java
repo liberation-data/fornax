@@ -44,6 +44,7 @@ public final class Sd {
     static final MethodHandle upscaler_get_scale = fn("sd_upscaler_get_scale", FunctionDescriptor.of(JAVA_INT, ADDRESS));
     // context + generation
     static final MethodHandle ctx_create = fn("sd_ctx_create", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
+    static final MethodHandle ctx_set_file_access_callback = fn("sd_ctx_set_file_access_callback", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
     static final MethodHandle ctx_free = fn("sd_ctx_free", FunctionDescriptor.ofVoid(ADDRESS));
     static final MethodHandle generate_image = fn("sd_generate_image", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
     static final MethodHandle generate_video = fn("sd_generate_video", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
