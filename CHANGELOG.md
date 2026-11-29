@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-11-29)
 
 ### Changed
 
@@ -26,7 +26,7 @@
   `transcribe` and `see` beside `chat` and `test`, each downloading its model on first use (#64).
 - Slots: a language model with slots decodes several requests together, in process, in a worker or through `Dispatch`
   and `ModelPool`, and `fornax server --parallel` serves them (#92, #94, #100, #102).
-- Windows natives, built in MSYS2's MinGW-w64 (#95).
+- Windows natives build in MSYS2's MinGW-w64, and CI builds them (#95). They are not published yet (#121).
 - Studio's server gets models from the catalogue, with progress, cancel and gated repos' terms (#61).
 - Embeddings report the tokens they took (#114).
 - A JSON schema past what llama.cpp's grammar takes is refused before the engine (#125).
@@ -40,7 +40,10 @@
   - Z-Image Turbo (#160) and ERNIE-Image-Turbo (#166), with their steps and guidance as defaults;
   - EmbeddingGemma 2 (#161) and Qwen3-Reranker 4B (#165).
 - Pooled (embedding and rerank) models start small and grow their context to fit the input (#109).
-- `install.sh` for the `fornax` command (#131).
+- `install.sh` for the `fornax` command, on Linux x86_64 and Apple-silicon Macs (#131).
+- `fornax-jitllm`: a second engine for language and embedding models, in Java on the GPU through TornadoVM, with
+  `--engine jitllm` on the command line and server (#108, by Christos Kotselidis).
+- `fornax transcribe --model qwen3-asr-0.6b` or `qwen3-asr-1.7b`, faster and text only; Whisper stays the default (#183).
 
 ### Fixed
 
@@ -48,6 +51,7 @@
 - On Metal, a process no longer aborts at exit on leftover residency sets (#107).
 - Long LTX clips survive amdgpu's job timeout: stable-diffusion.cpp splits long GPU dispatches (#97).
 - Vulkan flash attention keeps its output accumulator in f32, which fixes hazy long LTX clips (#112, #169).
+- A Vulkan build with no Vulkan GPU is refused on Windows too, unless `fornax.allowCpu` is set (#144).
 - ACE-Step's LM cache is cleared between songs, so a request repeats in one process (#176).
 
 ### Removed
