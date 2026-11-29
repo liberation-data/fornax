@@ -3,7 +3,7 @@
 # Mac. Read it before you run it:
 #
 #   curl -fsSLO https://fornax4j.org/install.sh
-#   less install.sh
+#   less install.sh      # press q when you've read it
 #   sh install.sh
 #
 # What it does, and nothing else:
@@ -20,7 +20,7 @@
 # PATH, it prints the line to add. Run it again to update fornax. To uninstall, delete ~/.local/share/fornax (or the
 # FORNAX_HOME below) and ~/.local/bin/fornax.
 #
-#   FORNAX_VERSION   the release to install, such as 0.3.0 (default: the latest)
+#   FORNAX_VERSION   the release to install, such as 0.3.1 (default: the latest)
 #   FORNAX_HOME      the folder the versions go in (default: $XDG_DATA_HOME/fornax, else ~/.local/share/fornax)
 #   FORNAX_BIN_DIR   the folder the fornax link goes in (default: ~/.local/bin)
 #   FORNAX_DIST_URL  the folder SHA256SUMS and the zips are read from instead of the release, https:// or file://

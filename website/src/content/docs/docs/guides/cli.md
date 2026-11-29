@@ -29,18 +29,18 @@ fornax image flux2-klein "a brick kiln at dusk"      # like chat, downloads the 
   as a server. It downloads the `fornax-cli` zip for your platform from the
   [GitHub release](https://github.com/liberation-data/fornax/releases), checks it against the release's `SHA256SUMS`,
   unpacks it into `~/.local/share/fornax` and links `~/.local/bin/fornax` to it. It needs no root and edits no shell
-  startup file: if `~/.local/bin` isn't on your `PATH`, it prints the line to add. Read it first, then run it:
-
-  ```sh
-  curl -fsSLO https://fornax4j.org/install.sh
-  less install.sh
-  sh install.sh
-  ```
-
-  Or in one line, if you trust it unread:
+  startup file: if `~/.local/bin` isn't on your `PATH`, it prints the line to add. In one line:
 
   ```sh
   curl -fsSL https://fornax4j.org/install.sh | sh
+  ```
+
+  Or read it first:
+
+  ```sh
+  curl -fsSLO https://fornax4j.org/install.sh
+  less install.sh      # press q to continue
+  sh install.sh
   ```
 
   `fornax` runs on Java 22 or newer (`FORNAX_JAVA`, `JAVA_HOME`, or `java` on `PATH`). The script installs no Java:

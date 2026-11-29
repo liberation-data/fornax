@@ -217,7 +217,7 @@ const QS_STEPS: [string, string, string][] = [
 
 // The fornax command's two ways in, under the quick start: the CLI guide's own commands (docs/guides/cli.md).
 const CLI = [
-    { name: 'install.sh', command: 'curl -fsSLO https://fornax4j.org/install.sh && less install.sh && sh install.sh', note: 'Linux x86_64 (Vulkan) and Apple silicon Macs (Metal). It needs no root, checks the download against the release’s SHA256SUMS, and installs into your home folder. It uses the Java 22 or newer you have, and if there’s none, tells you how to get one. Run it again to update.' },
+    { name: 'install.sh', command: 'curl -fsSL https://fornax4j.org/install.sh | sh', note: 'Linux x86_64 (Vulkan) and Apple silicon Macs (Metal). It needs no root, checks the download against the release’s SHA256SUMS, and installs into your home folder. It uses the Java 22 or newer you have, and if there’s none, tells you how to get one. Run it again to update. <a href="/docs/guides/cli/#installing-it">Or read it first</a>.' },
     { name: 'JBang', command: 'jbang fornax@fornax4j chat qwen3-4b "Write a haiku about a kiln"', note: '<a href="https://www.jbang.dev">JBang</a> runs Java programs without installing them, as npx does for JavaScript. This one command fetches <code>fornax</code>, and Java too if you have none.' }
 ];
 const installs = ['implementation("org.fornax4j:fornax-llama:0.3.1")', 'fornax pull qwen3-4b'];
@@ -310,7 +310,8 @@ const theme = 'vitesse-dark';
             @media (max-width: 1180px) { .home span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } }
             .nav-links { display: flex; flex-wrap: wrap; align-items: center; gap: 28px; font-size: 16px; }
             /* Tighter, so the links stay on the crumbs' row on a small tablet. */
-            @media (max-width: 820px) { .nav-links { gap: 18px; } }
+            @media (max-width: 880px) { .nav-links { gap: 18px; } }
+            @media (max-width: 810px) { .nav-links { gap: 14px; font-size: 15px; } }
             .repo-menu { position: relative; }
             .repo-menu summary { cursor: pointer; list-style: none; color: inherit; }
             .repo-menu summary::-webkit-details-marker { display: none; }
@@ -324,6 +325,7 @@ const theme = 'vitesse-dark';
             .repo-menu .count { color: var(--glow); font-size: 14px; font-weight: 700; white-space: nowrap; }
             .repo-menu .hint { margin: 4px 12px 6px; font-size: 13px; color: #b39c8c; }
             @media (max-width: 760px) { .nav { padding: 20px 16px; } .nav-links { gap: 18px; font-size: 15px; } .nav-links .wide { display: none; } }
+            @media (max-width: 625px) { .nav-links { gap: 13px; font-size: 14px; } }
             /* On a narrow phone the links wrap and GitHub can start a line, where a menu hung from its right edge would run
                off the left of the screen: there it hangs from the nav instead, across it between the gutters. */
             @media (max-width: 480px) { .repo-menu { position: static; } .repo-menu .menu { top: calc(100% - 10px); left: 16px; right: 16px; min-width: 0; } }
@@ -654,6 +656,7 @@ const theme = 'vitesse-dark';
                     <a href="#engines">Models</a>
                     <a href="#results" class="wide">Results</a>
                     <a href="#studio">Studio</a>
+                    <a href="#command">CLI</a>
                     <a href="/docs/">Docs</a>
                     <a href="#start">Get started</a>
                     <details class="repo-menu">
