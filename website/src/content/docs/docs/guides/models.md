@@ -187,8 +187,9 @@ For a part whose file is `split_files/vae/flux2-vae.safetensors`, Fornax4j looks
    `latent_upscale_models/` for an upscaler; `loras/` for a LoRA.
 
 Before those, it looks in a folder named for the file's repo: `<org>/<repo>/<file>`, then `<repo>/<file>`
-(a model folder may itself be the `<repo>` one). A vision projector whose name doesn't say which model it is for, such
-as the `mmproj-F16.gguf` several repos have, is found only there, so that one model never gets another's: put MedGemma's in `unsloth/medgemma-1.5-4b-it-GGUF/`.
+(and before them `<file>` itself, when the model folder is the `<repo>` one). A vision projector whose name doesn't say
+which model it is for, such as the `mmproj-F16.gguf` several repos have, is found only there, so that one model never
+gets another's: put MedGemma's in `unsloth/medgemma-1.5-4b-it-GGUF/`.
 
 A folder that contains a `models/` directory (the ComfyUI folder itself) is searched there too. Fornax4j only reads model
 folders. It never writes to them or deletes anything from them.

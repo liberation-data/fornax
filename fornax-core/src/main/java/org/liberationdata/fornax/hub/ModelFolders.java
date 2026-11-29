@@ -30,7 +30,7 @@ import java.util.regex.Pattern;
  * A folder that has a {@code models/} directory (ComfyUI's own root) is searched there too.
  *
  * <p>Before those, {@code D/<org>/<repo>/<file>} and {@code D/<repo>/<file>}, which say whose file it is
- * (D may itself be the {@code <repo>} folder). A projector
+ * (and before them {@code D/<file>}, when D is itself the {@code <repo>} folder). A projector
  * whose name doesn't say which model it is for ({@code mmproj-F16.gguf}, which several repos have) is looked for only
  * there: by its name alone, one model would get another's.
  */
@@ -122,7 +122,8 @@ public final class ModelFolders {
             for (String f : folders) candidates.add(f + "/" + name);
         }
         for (Path d : dirs) {
-            if (repo != null && d.endsWith(name(repo)) && Files.isRegularFile(d.resolve(file))) return Optional.of(d.resolve(file));
+            boolean itself = repo != null && d.toAbsolutePath().normalize().endsWith(name(repo));   // d may be "."
+            if (itself && Files.isRegularFile(d.resolve(file))) return Optional.of(d.resolve(file));
             for (Path base : Files.isDirectory(d.resolve("models")) ? List.of(d, d.resolve("models")) : List.of(d)) {
                 for (String c : candidates) {
                     Path p = base.resolve(c);

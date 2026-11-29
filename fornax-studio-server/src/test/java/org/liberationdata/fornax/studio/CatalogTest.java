@@ -205,7 +205,12 @@ class CatalogTest {
         var w = LlamaModel.Weights.MEDGEMMA_4B;
         Path folder = Files.createDirectories(root.resolve(w.repo));
         Path its = Files.write(folder.resolve(w.mmprojFile), new byte[1]);
-        assertEquals(its, new Catalog(root, List.of(folder)).find("vision:medgemma-4b").orElseThrow().path("mmproj"));
+        Files.write(Files.createDirectories(folder.resolve(w.repo)).resolve(w.mmprojFile), new byte[1]);   // after its own
+        for (Path d : List.of(folder, folder.resolve("."))) {
+            Path found = new Catalog(root, List.of(d)).find("vision:medgemma-4b").orElseThrow().path("mmproj");
+            assertNotNull(found, d.toString());
+            assertEquals(its.toRealPath(), found.toRealPath());
+        }
     }
 
     /** The Models window (Pulls) and the Inspect window (Catalog) agree on a repo's folder: a ComfyUI root's models/ has it too. */

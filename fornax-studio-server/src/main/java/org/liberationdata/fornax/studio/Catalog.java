@@ -334,7 +334,8 @@ final class Catalog {
         }
         if (!ModelFolders.nameless(file)) places.add(file);
         for (Path d : folders) {
-            if (d.endsWith(name) && Files.isRegularFile(d.resolve(file))) return d.resolve(file);   // itself the repo's
+            boolean itself = d.toAbsolutePath().normalize().endsWith(name);   // the repo's folder; d may be "."
+            if (itself && Files.isRegularFile(d.resolve(file))) return d.resolve(file);
             for (String place : places) {
                 Path p = d.resolve(place);
                 if (Files.isRegularFile(p)) return p;

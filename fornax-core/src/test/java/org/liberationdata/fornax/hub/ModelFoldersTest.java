@@ -63,10 +63,26 @@ class ModelFoldersTest {
     @Test void aModelFolderMayItselfBeTheRepos() throws Exception {
         Part medgemma = ModelCatalog.require("medgemma-4b").part("mmproj").orElseThrow();
         Path p = file("medgemma-1.5-4b-it-GGUF/mmproj-F16.gguf");
+        file("medgemma-1.5-4b-it-GGUF/unsloth/medgemma-1.5-4b-it-GGUF/mmproj-F16.gguf");   // after its own
         var folders = new ModelFolders(List.of(p.getParent()));
         assertEquals(Optional.of(p), folders.find(medgemma));
         assertEquals(Optional.empty(), folders.find(Part.of("mmproj", "unsloth/4b-it-GGUF", "mmproj-F16.gguf")));
         assertEquals(Optional.empty(), folders.find("mmproj", "mmproj-F16.gguf"));
+    }
+
+    @Test void aRepoFolderMayBeRelativeOrHaveDots() throws Exception {
+        Path cwd = Path.of("").toAbsolutePath();   // named as the repo is; the file is below it
+        Path sub = Files.createTempDirectory(Files.createDirectories(Path.of("build")), "model-folder");
+        Path p = Files.createFile(sub.resolve("mmproj-F16.gguf"));
+        try {
+            Part part = Part.of("mmproj", "org/" + cwd.getFileName(), p.toString().replace('\\', '/'));
+            for (Path d : List.of(Path.of("."), cwd, cwd.resolve("."), cwd.resolve("build/.."), Path.of(cwd + "/")))
+                assertTrue(new ModelFolders(List.of(d)).find(part).isPresent(), d.toString());
+            assertEquals(Optional.empty(), new ModelFolders(List.of(cwd.getRoot())).find(part));
+        } finally {
+            Files.delete(p);
+            Files.delete(sub);
+        }
     }
 
     @Test void aProjectorNamedForItsModelIsStillFoundByName() throws Exception {
