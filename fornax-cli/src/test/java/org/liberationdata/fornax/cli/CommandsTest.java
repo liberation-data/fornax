@@ -352,6 +352,8 @@ class CommandsTest {
     void jitllmChatMistakesAreSaidBeforeAnyDownload() {
         assertEquals(2, run("chat", "qwen3-4b", "hi", "--engine", "jitllm", "--gpu-layers", "5"));
         assertTrue(err.toString().contains("--gpu-layers is for llama.cpp"), err.toString());
+        assertEquals(2, run("chat", "qwen3-4b", "hi", "--engine", "jitllm", "--effort", "low"));
+        assertTrue(err.toString().contains("--effort is for llama.cpp"), err.toString());
         assertEquals(2, run("chat", "qwen3-4b", "hi", "--engine", "vllm"));
         assertTrue(err.toString().contains("--engine must be llama.cpp or jitllm, not vllm"), err.toString());
         assertEquals(1, run("chat", "qwen3-vl-4b", "hi", "--engine", "jitllm"));
