@@ -15,8 +15,19 @@ steps for each platform, including ROCm and CUDA. This page builds Fornax from s
 :::
 
 :::tip[Just want to try the models?]
-[Fornax Studio](#fornax-studio) is a desktop app around Fornax. It needs no build and no code, and it can install the
-[`fornax` command](/docs/guides/cli/) for fetching models.
+[Fornax Studio](#fornax-studio) is a desktop app around Fornax. It needs no build and no code, and its next release can
+install the [`fornax` command](/docs/guides/cli/) for fetching models.
+
+For the command on its own, on Linux x86_64 or an Apple silicon Mac with Java 22 or newer:
+
+```sh
+curl -fsSLO https://fornax4j.org/install.sh &&
+  less install.sh &&
+  sh install.sh
+```
+
+Or use [JBang](https://www.jbang.dev), which runs Java programs without installing them, as npx does for JavaScript,
+and fetches Java if you have none: `jbang fornax@fornax4j`. [Installing it](/docs/guides/cli/#installing-it) has the rest.
 :::
 
 ## What you need
@@ -35,7 +46,7 @@ steps for each platform, including ROCm and CUDA. This page builds Fornax from s
 - **A GPU driver.** On Linux, your GPU's Vulkan driver: desktop Fedora and Ubuntu have it already. If not, follow
   [Installing GPU drivers](/docs/gpu-drivers/). Macs need nothing.
 - **A way to download weights:** the [`fornax` command](/docs/guides/cli/) (built in step 3 below, or installed by
-  Fornax Studio), or the Hugging Face CLI (`hf`). Both use the Hugging Face cache.
+  [install.sh](/docs/guides/cli/#installing-it)), or the Hugging Face CLI (`hf`). Both use the Hugging Face cache.
 
 ## Build and run
 
@@ -75,7 +86,7 @@ steps for each platform, including ROCm and CUDA. This page builds Fornax from s
    fornax pull flux2-klein                # FLUX.2 [klein]: three files, from three repos
    ```
 
-   If Fornax Studio has installed `fornax` for you, skip the first two lines. Or fetch the same files with the Hugging
+   If you've already installed `fornax`, skip the first two lines. Or fetch the same files with the Hugging
    Face CLI:
 
    ```sh
@@ -177,7 +188,7 @@ build. See [Maven and Gradle](/docs/maven-and-gradle/).
 [Fornax Studio](https://github.com/liberation-data/fornax-studio) is a desktop app around Fornax: chat with a GGUF model
 and watch the tokens per second, watch it call tools, make an image or a song, and see what is loaded and how much
 memory it holds. It runs Fornax in a JVM of its own, with its own Java, and finds models in your Hugging Face cache.
-Models aren't included. Choose **Install fornax command** from Studio's menu to put [`fornax`](/docs/guides/cli/) on your
+Models aren't included. From Studio's next release, choose **Install fornax command** from its menu to put [`fornax`](/docs/guides/cli/) on your
 `PATH` (coming in the next Fornax Studio release), then fetch them with `fornax pull <alias>`, such as
 `fornax pull qwen3-4b`. Or use `hf download` as above: Studio, `fornax` and `hf` share the one cache.
 
