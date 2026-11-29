@@ -8,7 +8,7 @@
   - **Template:** every chat is formatted with the model's Jinja template and read back by llama.cpp's parser for its
     chat format, as `chatJson` already was. llama.cpp's built-in templates know only the model families they list.
     On those templates Gemma 4 and Inkling-2-Mini failed ("failed to apply the chat template"), gpt-oss's analysis
-    came back in the text, and Qwen3.5 4B could reason for every token it had.
+    came back in the text, and so did Qwen3.5's `<think>` block.
   - **What changes for callers:** `Result.text()` is the answer alone. The reasoning is in the new
     `Result.reasoning()`, empty when there is none. If you parsed `<think>` blocks out of `chat()`'s text, read
     `reasoning()` instead.
