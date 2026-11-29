@@ -56,6 +56,56 @@ class PooledEnginesTest {
         }
     }
 
+    /** A 400 whatever the model, one that isn't served included: nothing is looked up or loaded for it. */
+    @Test void aVoiceThatIsAFileIsRefusedBeforeAnyModelIsLookedUp() {
+        try (var e = engines(false)) {
+            for (String model : new String[] {e.defaultModel(Use.SPEECH), "voxcpm2", "no-such-model"})
+                for (String voice : new String[] {"@/some/clip.wav", "@clip.wav", "@"}) {
+                    ApiError x = assertThrows(ApiError.class, () -> e.speak(model, "Hi", voice, 0), model + " " + voice);
+                    assertEquals(400, x.status, x.getMessage());
+                    assertEquals("voice", x.param);
+                }
+        }
+    }
+
+    /** The model was asked for with --model, so it is served; it isn't there, so reaching it would be another error. */
+    @Test void aPromptThatNamesAFileIsRefusedBeforeItsModelIsLoaded() {
+        var set = ModelCatalog.byName("flux2-klein").orElseThrow();
+        assertDoesNotThrow(() -> {
+            for (var p : set.parts()) {
+                Path f = dir.resolve("models").resolve(p.primary().file());
+                Files.createDirectories(f.getParent());
+                Files.write(f, new byte[]{0});
+            }
+        });
+        try (var e = engines(false)) {
+            for (String prompt : new String[] {"a <image:/some/photo.png>", "<embedding:x>"}) {
+                ApiError x = assertThrows(ApiError.class, () -> e.images("flux2-klein", new Engines.ImageJob(prompt, 64, 64, 1, null, 0, 1)));
+                assertEquals(400, x.status, x.getMessage());
+                assertEquals("prompt", x.param);
+            }
+        }
+    }
+
+    @Test void aModelsVoicesAreTheOnlyOnesPassedOn() {
+        var kokoro = List.of("af_heart", "am_adam");
+        assertEquals("am_adam", PooledEngines.voice("kokoro", kokoro, "am_adam"));
+        assertEquals("af_heart", PooledEngines.voice("kokoro", kokoro, null));
+        assertEquals("af_heart", PooledEngines.voice("kokoro", kokoro, "Alloy"));
+        assertNull(PooledEngines.voice("voxcpm2", List.of(), null));
+        assertNull(PooledEngines.voice("voxcpm2", List.of(), "alloy"));
+        for (String v : new String[] {"nobody", "", " @clip.wav", "@clip.wav", "/some/clip.wav"}) {
+            assertEquals("voice", assertThrows(ApiError.class, () -> PooledEngines.voice("kokoro", kokoro, v), v).param);
+            ApiError x = assertThrows(ApiError.class, () -> PooledEngines.voice("voxcpm2", List.of(), v), v);
+            assertEquals(400, x.status);
+            assertEquals("voice", x.param);
+            assertTrue(x.getMessage().contains("no voices"), x.getMessage());
+        }
+        // a model that named a voice like a file still couldn't have it passed on as one
+        assertThrows(ApiError.class, () -> PooledEngines.voice("m", List.of("@clip.wav"), "@clip.wav"));
+        assertThrows(ApiError.class, () -> PooledEngines.voice("m", List.of("@clip.wav"), null));
+    }
+
     @Test void theModelsItWasStartedWithAndThoseDownloadedAreServed() throws Exception {
         try (var e = engines(false, "qwen3-4b", REF)) {
             e.checkChat("qwen3-4b", false);
