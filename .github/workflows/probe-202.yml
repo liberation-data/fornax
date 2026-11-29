@@ -47,7 +47,7 @@ jobs:
           echo "CXX command for llama-context:"; ninja -C $b -t commands | grep -E 'llama-context\.cpp' | head -1
           echo "C command for ggml-cpu:"; ninja -C $b -t commands | grep -E 'ggml-cpu\.c(\.o)?( |$)' | head -1
           for a in $(find $b -name '*.a'); do echo "$a: $(nm $a 2>/dev/null | grep -c '__asan_report' || true) __asan_report, $(nm $a 2>/dev/null | grep -c '__ubsan_handle' || true) __ubsan_handle references"; done
-          f=$(ls build/native/*/libfornax_llama.*); ls -l $f; nm -u $f | grep -cE '__asan_report'
+          f=$(ls -d build/native/*/libfornax_llama.* | grep -v dSYM); ls -l $f; nm -u $f | grep -cE '__asan_report'
       - name: Models
         run: |
           u=https://huggingface.co/ggml-org/models/resolve/main
@@ -56,7 +56,7 @@ jobs:
           ls -l *.gguf
       - name: Loop
         run: |
-          f=$(ls $PWD/build/native/*/libfornax_llama.*)
+          f=$(ls -d $PWD/build/native/*/libfornax_llama.* | grep -v dSYM)
           c++ -std=c++17 $SAN -O1 .github/probe/harness.cpp -Ifornax-llama/native $f -lpthread -o harness -Wl,-rpath,$(dirname $f)
           # this harness binary too must detect an overflow: the loop is only evidence if it can
           L=1; [ "$(uname)" = Darwin ] && L=0
@@ -81,9 +81,9 @@ jobs:
             engines-src/llama.cpp/build-cpu.*.log
           retention-days: 7
 
-  windows:
+  windows-build:
     runs-on: windows-latest
-    timeout-minutes: 180
+    timeout-minutes: 90
     defaults:
       run:
         shell: msys2 {0}
@@ -105,81 +105,109 @@ jobs:
             mingw-w64-ucrt-x86_64-vulkan-devel
             mingw-w64-ucrt-x86_64-shaderc
             mingw-w64-ucrt-x86_64-spirv-headers
-      - name: Build the engines (llama only)
+      # AMX in ggml is chosen at compile time (__AMX_INT8__), and CI's -march=native takes it from the machine that
+      # builds. Built once, so: generic (no AMX), sapphirerapids, and sapphirerapids with amx.cpp's free fixed.
+      - name: Build llama three times
         run: |
+          set -euo pipefail
           git config --global core.autocrlf false
-          git rev-parse HEAD; gcc --version | head -1; pacman -Q | grep -E 'ucrt-x86_64-(gcc|crt|winpthreads)'
-          grep -m1 'model name' /proc/cpuinfo; nproc
-          native/build.sh cpu llama
-          git -C engines-src/llama.cpp rev-parse HEAD
-          grep -E 'GGML_(OPENMP|NATIVE)\b|CMAKE_(C|CXX)_FLAGS' engines-src/llama.cpp/build-cpu/CMakeCache.txt || true
-          ls -l build/native/windows-x86_64-cpu
-          mkdir -p control && g++ -O0 -static .github/probe/overflow.cpp -o control/java.exe
-      - name: Set up Java
-        uses: actions/setup-java@v6
+          git rev-parse HEAD; gcc --version | head -1; grep -m1 'model name' /proc/cpuinfo
+          L=engines-src/llama.cpp; O=build/native/windows-x86_64-cpu
+          one() { rm -f $O/*; native/build.sh cpu llama; mkdir -p natives/$1; cp $O/fornax_llama.dll natives/$1/
+                  echo "== $1"; grep -E 'GGML_NATIVE:|CMAKE_(C|CXX)_FLAGS:|GGML_OPENMP:' $L/build-cpu/CMakeCache.txt
+                  ninja -C $L/build-cpu -t commands | grep 'amx/amx.cpp' | tail -1 | cut -c1-600
+                  o=$(find $L/build-cpu -name 'amx.cpp.obj' | head -1); echo "amx.cpp.obj undefined:"; nm -u $o | grep -E ' (free|ggml_aligned_(free|malloc)|_aligned_free)$' || echo none; }
+          export CMAKE_EXTRA=-DGGML_NATIVE=OFF
+          one generic
+          rm -rf $L/build-cpu; export CFLAGS=-march=sapphirerapids CXXFLAGS=-march=sapphirerapids
+          one amx
+          sed -i 's/^    free(buffer->context);/    ggml_aligned_free(buffer->context, buffer->size);/' $L/ggml/src/ggml-cpu/amx/amx.cpp
+          one amx-fixed
+          git -C $L rev-parse HEAD; git -C $L diff -- ggml/src/ggml-cpu/amx; sha256sum natives/*/*.dll
+          mkdir -p control; g++ -O0 -static .github/probe/overflow.cpp -o control/java.exe
+          g++ -O1 -static .github/probe/cpu.cpp -o control/cpu.exe
+      - uses: actions/setup-java@v6
+        with: { distribution: temurin, java-version: 25 }
+      - shell: pwsh
+        run: |
+          ./gradlew --no-daemon :fornax-core:jar :fornax-llama:jar
+          New-Item -ItemType Directory -Force jars | Out-Null
+          Get-ChildItem fornax-core/build/libs/*.jar, fornax-llama/build/libs/*.jar | Where-Object { $_.Name -notmatch 'sources|javadoc' } | Copy-Item -Destination jars
+          curl.exe -fsSL --retry 3 -o stories15M-q4_0.gguf https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories15M-q4_0.gguf
+          Get-ChildItem jars
+      - uses: actions/upload-artifact@v7
         with:
-          distribution: temurin
-          java-version: 25
-      - name: Loop
+          name: windows-probe
+          path: |
+            natives/
+            control/
+            jars/
+            stories15M-q4_0.gguf
+          retention-days: 7
+
+  windows:
+    needs: windows-build
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v7
+        with: { name: windows-probe }
+      - uses: actions/setup-java@v6
+        with: { distribution: temurin, java-version: 25 }
+      - name: Runs
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
           $PSNativeCommandUseErrorActionPreference = $false
-          $gguf = "$env:RUNNER_TEMP/models/stories15M-q4_0.gguf"
-          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/models", logs, dumps | Out-Null
-          curl.exe -fsSL --retry 3 -o $gguf https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories15M-q4_0.gguf
-          (Get-Item $gguf).Length
-          ./gradlew --no-daemon :fornax-core:jar :fornax-llama:jar
-          $jar = { param($m) (Get-ChildItem "$m/build/libs/$m-*.jar" | Where-Object { $_.Name -notmatch 'sources|javadoc' } | Select-Object -First 1).FullName }
-          $cp = (& $jar fornax-core) + ';' + (& $jar fornax-llama)
           $env:FORNAX_VERBOSE = '1'
-          java -version
-          # minidumps of a fastfail (0xC0000374 writes no hs_err)
+          New-Item -ItemType Directory -Force logs, dumps | Out-Null
+          $cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name.Trim()
+          $feat = & ./control/cpu.exe; $amx = $LASTEXITCODE -eq 0
+          Write-Output "CPU: $cpu; $feat; cores $env:NUMBER_OF_PROCESSORS"
+          $cp = (Get-ChildItem jars/*.jar | ForEach-Object FullName) -join ';'
           $k = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\java.exe'
           New-Item $k -Force | Out-Null
           New-ItemProperty $k DumpFolder -PropertyType ExpandString -Value "$PWD\dumps" -Force | Out-Null
           New-ItemProperty $k DumpType -PropertyType DWord -Value 1 -Force | Out-Null
-          New-ItemProperty $k DumpCount -PropertyType DWord -Value 10 -Force | Out-Null
-          function Batch($name, $n, $minutes) {
-            $codes = @(); $t0 = Get-Date
+          function Batch($build, $heap, $n) {
+            $codes = @(); $logAmx = 0; $inproc = 0; $iso = 0
             for ($i = 1; $i -le $n; $i++) {
-              if (((Get-Date) - $t0).TotalMinutes -gt $minutes) { Write-Output "${name}: stopped at its time limit after $($i-1) of $n"; break }
-              $log = "logs/$name-$i.log"
-              java --enable-native-access=ALL-UNNAMED "-Dfornax.library.path=$PWD/build/native/windows-x86_64-cpu" -cp $cp .github/scripts/GenerateOnce.java $gguf 0 > $log 2>&1
-              $rc = $LASTEXITCODE; $codes += $rc
-              $in = [bool](Select-String -Path $log -Pattern '^in process: ' -Quiet); $iso = [bool](Select-String -Path $log -Pattern '^isolated: ' -Quiet)
-              Write-Output ("{0} {1}: exit {2} (0x{2:X8}) in-process line {3}, isolated line {4}" -f $name, $i, $rc, $in, $iso)
-              if ($rc -ne 0) { Get-Content $log -Tail 40 }
+              $log = "logs/$build-$heap-$i.log"
+              java --enable-native-access=ALL-UNNAMED "-Dfornax.library.path=$PWD/natives/$build" -cp $cp .github/scripts/GenerateOnce.java stories15M-q4_0.gguf 0 > $log 2>&1
+              $rc = $LASTEXITCODE; $codes += ('0x{0:X8}' -f $rc)
+              if (Select-String -Path $log -Pattern 'AMX model buffer' -Quiet) { $logAmx++ }
+              if (Select-String -Path $log -Pattern '^in process: ' -Quiet) { $inproc++ }
+              if (Select-String -Path $log -Pattern '^isolated: ' -Quiet) { $iso++ }
+              if ($rc -ne 0 -and $i -eq 1) { Get-Content $log -Tail 12 }
             }
-            $bad = @($codes | Where-Object { $_ -ne 0 }).Count
-            Write-Output "RESULT ${name}: $bad failures / $($codes.Count) runs in $([int]((Get-Date)-$t0).TotalSeconds) s; codes: $(($codes | Group-Object | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ', ')"
+            $bad = @($codes | Where-Object { $_ -ne '0x00000000' }).Count
+            Write-Output "ROW|${{ matrix.n }}|$cpu|hostamx=$amx|$build|$heap|fail $bad/$n|AMX buffer in log $logAmx/$n|in-process line $inproc/$n|isolated line $iso/$n|$($codes -join ' ')"
           }
-          Write-Output '-- control without page heap'; & "$PWD/control/java.exe"; Write-Output ("control exit 0x{0:X8}" -f $LASTEXITCODE)
-          Batch plain 100 50
-          $gf = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\gflags.exe' -ErrorAction SilentlyContinue
-          if ($gf) { Write-Output "gflags: $($gf.FullName)"; & $gf.FullName /p /enable java.exe /full }
-          else {
-            Write-Output 'gflags.exe: NOT on this runner; setting the registry values it would'
-            $i = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\java.exe'
-            New-Item $i -Force | Out-Null
-            New-ItemProperty $i GlobalFlag -PropertyType String -Value '0x02000000' -Force | Out-Null
-            New-ItemProperty $i PageHeapFlags -PropertyType String -Value '0x3' -Force | Out-Null
-            New-ItemProperty $i VerifierFlags -PropertyType DWord -Value 1 -Force | Out-Null
+          Batch generic heap 5
+          if ($amx) { Batch amx heap 5; Batch amx-fixed heap 5 }
+          $gf = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\gflags.exe'
+          if (Test-Path $gf) { Write-Output "gflags: present"; & $gf /p /enable java.exe /full }
+          else { Write-Output 'gflags: NOT on this runner'; }
+          if (Test-Path $gf) {
+            & "$PWD/control/java.exe"; Write-Output ("CONTROL with page heap: exit 0x{0:X8} (0 would mean page heap isn't on)" -f $LASTEXITCODE)
+            Batch generic pageheap 3
+            if ($amx) { Batch amx pageheap 5; Batch amx-fixed pageheap 5 }
           }
-          reg query 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\java.exe' /s
-          Write-Output '-- control with page heap (must fail)'; & "$PWD/control/java.exe"; Write-Output ("control exit 0x{0:X8}" -f $LASTEXITCODE)
-          Batch pageheap 60 60
-          Copy-Item hs_err*.log logs -ErrorAction SilentlyContinue
-          Write-Output "hs_err: $(@(Get-ChildItem hs_err*.log -ErrorAction SilentlyContinue).Count), dumps: $(@(Get-ChildItem dumps).Count)"
-          Get-ChildItem hs_err*.log -ErrorAction SilentlyContinue | Select-Object -First 3 | ForEach-Object { Get-Content $_ -TotalCount 90 }
+          Write-Output "dumps: $(@(Get-ChildItem dumps).Count), hs_err: $(@(Get-ChildItem hs_err*.log -ErrorAction SilentlyContinue).Count)"
           exit 0
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: windows-loop
+          name: windows-${{ matrix.n }}
           path: |
             logs/
             dumps/
             hs_err*.log
-            build/native/windows-x86_64-cpu/
           retention-days: 7
