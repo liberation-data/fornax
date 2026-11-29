@@ -69,6 +69,7 @@ int fornax_llama_chat_json_images(fornax_llama * h, const char * request_json, c
 //
 // Audio goes in as mono float PCM in [-1, 1] at the model's own sample rate (fornax_llama_audio_sample_rate): pcm[i]
 // holds n_samples[i] floats. mtmd doesn't resample raw PCM, so audio at another rate must be resampled first.
+// Fewer than two samples at that rate, in pcm or in a file, are refused (an assert in mtmd would abort on them).
 
 // 1 if the handle takes audio (it was created with an mmproj that has an audio encoder), else 0.
 int fornax_llama_supports_audio(fornax_llama * h);

@@ -157,11 +157,18 @@ const std::string & private_marker() {
     return m;
 }
 
+// mtmd_tokenize asserts that a clip holds more than one sample (mtmd.cpp, GGML_ASSERT(buf.size() > sizeof(float))), which
+// aborts the process, so one sample is refused here (#205). Counted at the model's rate: a few at 44.1 kHz become one.
+// It is what that assert needs, not what every encoder does: some have a longer minimum of their own.
+const size_t MIN_AUDIO_SAMPLES = 2;
+
 // Mono float PCM buffers, at the model's sample rate, as mtmd audio bitmaps, in order.
 std::vector<mtmd::bitmap_ptr> pcm_bitmaps(const float ** pcm, const uint32_t * n_samples, int n) {
     std::vector<mtmd::bitmap_ptr> out;
     for (int i = 0; i < n; i++) {
         if (!pcm[i] || n_samples[i] == 0) throw std::invalid_argument("audio " + std::to_string(i) + " is empty");
+        if (n_samples[i] < MIN_AUDIO_SAMPLES)
+            throw std::invalid_argument("audio " + std::to_string(i) + " is too short: one sample at the model's rate");
         out.emplace_back(mtmd_bitmap_init_from_audio(n_samples[i], pcm[i]));
     }
     return out;
@@ -188,6 +195,10 @@ mtmd_bitmap * decode_media(fornax_llama * h, const std::string & bytes, bool aud
     if (mtmd_bitmap_is_audio(w.bitmap) != audio) {
         mtmd_bitmap_free(w.bitmap);
         throw std::invalid_argument(std::string("an ") + part + " part holds " + (audio ? "an image" : "audio"));
+    }
+    if (audio && mtmd_bitmap_get_n_bytes(w.bitmap) < MIN_AUDIO_SAMPLES * sizeof(float)) {
+        mtmd_bitmap_free(w.bitmap);
+        throw std::invalid_argument(std::string("an ") + part + " part's audio is too short: under two samples at the model's rate");
     }
     return w.bitmap;
 }

@@ -287,7 +287,8 @@ String reply = asr.chatJson("""
 ```
 
 `LlamaModel.Weights` has `QWEN3_ASR_0_6B` and `QWEN3_ASR_1_7B` (both Q8_0, Apache-2.0). A model with slots, and a
-model whose mmproj has no audio encoder, refuse audio.
+model whose mmproj has no audio encoder, refuse audio. So does any model when the clip comes to fewer than two samples
+at `audioSampleRate()` (for instance 5 samples at 44.1 kHz), which llama.cpp can't take.
 
 ### Against Whisper
 

@@ -202,7 +202,8 @@ public final class LlamaModel implements AutoCloseable {
         /**
          * A user message with audio, for example {@code Message.user("Transcribe audio to text", Audio.readWav(file))}.
          * Audio at any sample rate and with any channels will do: the model mixes it to mono and resamples it to the
-         * rate its audio encoder takes.
+         * rate its audio encoder takes. Audio that comes to fewer than two samples at that rate is refused, as llama.cpp
+         * can't take it; some encoders need more than that.
          */
         public static Message user(String c, Audio... audio) { return new Message("user", c, List.of(), List.of(audio)); }
         public static Message assistant(String c) { return new Message("assistant", c); }
@@ -891,7 +892,7 @@ public final class LlamaModel implements AutoCloseable {
      * {@link Result#reasoning()} (see {@link #chat(List, Options, Consumer, Consumer)} to stream it too). A GGUF with
      * no chat template is formatted as ChatML. Messages with images or audio need a model loaded with an mmproj that
      * takes them, and the prompt token count includes their tokens. Audio is mixed to mono and resampled to
-     * {@link #audioSampleRate()} first.
+     * {@link #audioSampleRate()} first, and refused if that leaves fewer than two samples.
      */
     public Result chat(List<Message> messages, Options o, Consumer<String> onPiece) {
         return thread.run(c -> chatOn(c, messages, o, onPiece, null));
@@ -981,7 +982,8 @@ public final class LlamaModel implements AutoCloseable {
      * ({@link #supportsAudio}). In a message's content array, {@code {"type": "audio", "index": i}} stands for
      * {@code audio.get(i)}, mixed to mono and resampled to {@link #audioSampleRate()}; an OpenAI
      * {@code {"type": "input_audio", "input_audio": {"data": "<base64>", "format": "wav"}}} part works too (WAV, MP3 or
-     * FLAC, decoded and resampled by llama.cpp, as llama-mtmd-cli reads an audio file), and needs no list here:
+     * FLAC, decoded and resampled by llama.cpp, as llama-mtmd-cli reads an audio file), and needs no list here. Either is
+     * refused if it holds fewer than two samples at that rate:
      * <pre>
      * {"messages": [{"role": "user", "content": [{"type": "audio", "index": 0}, {"type": "text", "text": "Transcribe audio to text"}]}],
      *  "temperature": 0}
