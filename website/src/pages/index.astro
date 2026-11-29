@@ -275,6 +275,8 @@ const theme = 'vitesse-dark';
             .fire > * { position: relative; z-index: 1; }
             /* The nav above the splash that follows it, so its GitHub menu, which drops over the splash, takes the clicks. */
             .fire > .nav { z-index: 2; }
+            /* Shade from the hero's top edge, so the bar's text reads over the photo's and the video's brightest parts. */
+            .hero > .shade { position: absolute; z-index: 0; inset: 0 0 auto; height: 190px; pointer-events: none; background: linear-gradient(rgba(23, 10, 4, 0.4), rgba(23, 10, 4, 0.32) 35%, rgba(23, 10, 4, 0)); }
             @media (max-width: 800px) { .fire::before { background-image: linear-gradient(rgba(23, 10, 4, 0.5), rgba(23, 10, 4, 0.68)), var(--photo-small); } }
             /* The hero's fire, alive: a seamless loop of the splash's flames (rendered with Fornax's LTX-2.5, the photo
                pinned as its first and last frame) over the still photo, under the same wash. It fades in once it plays,
@@ -628,6 +630,7 @@ const theme = 'vitesse-dark';
         <header class="fire hero">
             <video class="hero-fire" muted loop playsinline preload="none" aria-hidden="true" tabindex="-1" disablepictureinpicture></video>
             <div class="wash" aria-hidden="true"></div>
+            <div class="shade" aria-hidden="true"></div>
             <nav class="nav wrap" aria-label="Main">
                 <div class="crumbs">
                     <a class="home" href="https://liberation-data.com"><svg viewBox="0 0 28 28" aria-hidden="true"><path d="M7 8 L21 6 L19 21 L6 19 Z M7 8 L19 21" fill="none" stroke="rgba(255, 255, 255, 0.55)" stroke-width="1.4" /><circle cx="7" cy="8" r="3.4" fill="#f39a3d" /><circle cx="21" cy="6" r="3.4" fill="#9fd0ff" /><circle cx="19" cy="21" r="3.4" fill="#4cc4d4" /><circle cx="6" cy="19" r="3.4" fill="#a5c97f" /></svg><span>Liberation Data</span></a>
