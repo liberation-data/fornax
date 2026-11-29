@@ -175,7 +175,7 @@ public final class TtsModel implements AutoCloseable {
         mmprojPath = ModelReferences.locate(mm, ENGINE).map(f -> f.getOrDefault("mmproj", f.get("gguf")).toString()).orElse(mm);   // an alias: its mmproj
         modelPath = model.map(f -> f.get("gguf").toString()).orElse(given);
         try (Arena a = Arena.ofConfined()) {
-            handle = (MemorySegment) CREATE.invokeExact(a.allocateFrom(modelPath), a.allocateFrom(mmprojPath), gpuLayers, contextSize);
+            handle = (MemorySegment) CREATE.invokeExact(NativeLibrary.cString(a, modelPath), NativeLibrary.cString(a, mmprojPath), gpuLayers, contextSize);
             if (handle.equals(MemorySegment.NULL)) throw new IllegalStateException("fornax_tts_create: " + error());
             MemorySegment rate = a.allocate(JAVA_INT), ch = a.allocate(JAVA_INT), nv = a.allocate(JAVA_INT);
             INFO.invokeExact(handle, rate, ch, nv);
@@ -265,7 +265,7 @@ public final class TtsModel implements AutoCloseable {
                         MethodHandles.insertArguments(ON_AUDIO, 0, new Sink(call, sampleRate, onChunk)), AUDIO_CB, a);
             }
             MemorySegment pcm = a.allocate(ADDRESS), nFrames = a.allocate(JAVA_LONG), nGen = a.allocate(JAVA_INT);
-            int rc = (int) SPEAK.invokeExact(handle, a.allocateFrom(text), cstr(a, voice), cstr(a, o.lang()), o.temperature(),
+            int rc = (int) SPEAK.invokeExact(handle, NativeLibrary.cString(a, text), cstr(a, voice), cstr(a, o.lang()), o.temperature(),
                     o.seed(), o.speed(), o.maxFrames(), cb, MemorySegment.NULL, pcm, nFrames, nGen);
             MemorySegment p = pcm.get(ADDRESS, 0);
             float[] f = new float[0];
@@ -279,7 +279,7 @@ public final class TtsModel implements AutoCloseable {
         } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
     }
 
-    private static MemorySegment cstr(Arena a, String s) { return s == null ? MemorySegment.NULL : a.allocateFrom(s); }
+    private static MemorySegment cstr(Arena a, String s) { return s == null ? MemorySegment.NULL : NativeLibrary.cString(a, s); }
 
     private static String error() {
         try { return NativeLibrary.string((MemorySegment) LAST_ERROR.invokeExact()); }

@@ -449,6 +449,7 @@ project(':fornax-studio-server') {
         implementation project(':fornax-sd')
         implementation project(':fornax-acestep')
         implementation project(':fornax-yue2')
+        implementation project(':fornax-whisper')
     }
     application {
         mainClass = 'org.liberationdata.fornax.studio.StudioServer'

@@ -103,4 +103,13 @@ class DiffusionModelOptionsTest {
         assertEquals("latent", o.get("hires.upscaler"));
         assertFalse(o.containsKey("hires.model_path"));
     }
+
+    /** Checked as they are handed to the engine, after the resampling, which can itself overflow: no engine is called. */
+    @Test void samplesThatAreNoSoundDontReachTheEngine() {
+        for (float bad : new float[] {Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY, 1e38f}) {
+            float[] x = new float[1600];
+            x[800] = bad;
+            assertThrows(IllegalArgumentException.class, () -> DiffusionModel.interleave(org.liberationdata.fornax.Audio.ofMono(x, 16000)), "" + bad);
+        }
+    }
 }

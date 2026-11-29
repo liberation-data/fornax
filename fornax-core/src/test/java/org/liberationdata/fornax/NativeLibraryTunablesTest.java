@@ -53,4 +53,15 @@ class NativeLibraryTunablesTest {
         NativeLibrary.Tunables.setDefault("FORNAX_TEST_KEPT", "second");
         assertEquals("first", NativeLibrary.Tunables.nativeEnv("FORNAX_TEST_KEPT"));
     }
+
+    /** C ends a string at a NUL: the engine would be given less than was asked for. */
+    @Test
+    void aTextWithANulIsNoCString() {
+        try (var a = java.lang.foreign.Arena.ofConfined()) {
+            for (String t : new String[] {"\0", "a\0", "\0a", "a\0b"})
+                org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> NativeLibrary.cString(a, t));
+            for (String t : new String[] {"", "a", "\u2400", "é\u0001"})
+                org.junit.jupiter.api.Assertions.assertEquals(t, NativeLibrary.string(NativeLibrary.cString(a, t)));
+        }
+    }
 }

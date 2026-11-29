@@ -83,6 +83,9 @@ class ModelCatalogTest {
             assertEquals(List.of("gguf", "mmproj"), roles(id));
         }
         assertEquals(List.of("model"), roles("whisper-base.en"));
+        // Fornax Studio's ids find them too, as its other kinds' do
+        for (var s : ModelCatalog.of(Kind.TRANSCRIPTION))
+            assertEquals(s, ModelCatalog.require("transcription:" + s.id()), s.id());
     }
 
     @Test void everyKindHasASet() {

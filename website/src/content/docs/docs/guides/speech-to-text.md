@@ -264,7 +264,9 @@ for (Audio piece : talk.splitAtPauses(240))     // at most 4 minutes each, cut w
     text.append(asr.chat(List.of(Message.user("Transcribe audio to text", piece)), greedy).text().strip()).append(' ');
 ```
 
-That is what `fornax transcribe` does with Qwen3-ASR. On the explainer's seven narration clips joined
+That is what `fornax transcribe` and Fornax Studio do with Qwen3-ASR, through `SpeechRecognition` in `fornax-llama`,
+which your code can call too: `SpeechRecognition.transcribe(asr, talk, null).text()`, with the model loaded at
+`SpeechRecognition.CONTEXT`. On the explainer's seven narration clips joined
 twice over (4.4 minutes, two pieces), Qwen3-ASR 0.6B's word error rate was 8.3%, against 9.2% for the clips one at a
 time (below), in 8.8 s on the Radeon 8060S: cutting at a pause cost nothing here. `TranscribeIT` in `fornax-cli`
 runs it (`./gradlew :fornax-cli:test --tests '*TranscribeIT' -Pfornax.backend=vulkan`, with the model downloaded).
@@ -317,7 +319,7 @@ native/build.sh vulkan llama whisper
 ./gradlew :fornax-core:jar :fornax-llama:jar :fornax-whisper:jar
 V=0.3.2-SNAPSHOT
 CP=fornax-core/build/libs/fornax-core-$V.jar:fornax-llama/build/libs/fornax-llama-$V.jar:fornax-whisper/build/libs/fornax-whisper-$V.jar
-J="java --enable-native-access=ALL-UNNAMED -Dfornax.library.path=build/native/linux-x86_64-vulkan -cp $CP scripts/AsrEval.java"
+J="java --enable-native-access=ALL-UNNAMED -Dfornax.library.path=$PWD/build/native/linux-x86_64-vulkan -cp $CP scripts/AsrEval.java"
 $J whisper large-v3-turbo        # beam 5; add 1 for greedy
 $J llama qwen3-asr-0.6b          # or qwen3-asr-1.7b
 ```
@@ -342,6 +344,14 @@ fornax transcribe talk.wav                                     # whisper-base.en
 fornax transcribe talk.wav --model whisper-large-v3-turbo --words
 fornax transcribe talk.wav --model qwen3-asr-0.6b              # text only: --words and --language are refused
 ```
+
+Fornax Studio's backend transcribes with the same four models and the same limits (`POST /api/transcribe`, a WAV in):
+Whisper large-v3-turbo by default, with each word's times when asked, Whisper base.en, and Qwen3-ASR 0.6B, marked as
+the fast one, or 1.7B, for text alone, long audio cut at pauses as above
+([Fornax Studio](/docs/getting-started/#fornax-studio)). A request is at most 128 MB, about 50 minutes of 16 kHz mono
+WAV in base64 (8 minutes of 48 kHz stereo); 16 kHz mono is what the models hear. A longer one is refused (413). Its
+`done` event's `cutShort` is true when a piece of Qwen3-ASR's transcript may be cut short, where `fornax transcribe`
+warns; it is always false from Whisper.
 
 ## Try it
 

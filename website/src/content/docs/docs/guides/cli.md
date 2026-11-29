@@ -210,7 +210,7 @@ an environment variable, else from a value written into the launcher, else from 
 |---|---|---|---|
 | the `java` to run, Java 22 or newer | `FORNAX_JAVA` | `@FORNAX_JAVA@` | `$JAVA_HOME/bin/java`, else `java` on `PATH` |
 | the folder of jars: `fornax-cli`, the `fornax-*` modules it uses and, for the engines, a `fornax-natives-<os>-<arch>-<backend>` jar | `FORNAX_CLI_LIB` | `@FORNAX_CLI_LIB@` | `../lib` next to the launcher, after following symlinks |
-| a folder of native engine libraries, loaded before any natives jar | `FORNAX_LIBRARY_PATH` | `@FORNAX_LIBRARY_PATH@` | none |
+| the full path of a folder of native engine libraries, loaded before any natives jar | `FORNAX_LIBRARY_PATH` | `@FORNAX_LIBRARY_PATH@` | none |
 
 `FORNAX_OPTS` and `JAVA_OPTS` add JVM options; the launcher always passes `--enable-native-access=ALL-UNNAMED`.
 

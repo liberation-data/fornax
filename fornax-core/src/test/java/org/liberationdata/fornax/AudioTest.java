@@ -277,4 +277,35 @@ class AudioTest {
         assertThrows(IllegalArgumentException.class, () -> a.splitAtPauses(Double.NaN));
         assertThrows(IllegalArgumentException.class, () -> a.splitAtPauses(0.0001));
     }
+
+    /** NaN, infinite, or far past full scale: no sound, and what an engine would index memory by. No engine is called. */
+    @Test void samplesThatAreNoSoundAreRefused() throws Exception {
+        for (float bad : new float[] {Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY, 1e38f, -1e38f, Math.nextUp(0x1p32f), -Math.nextUp(0x1p32f)})
+            for (int at : new int[] {0, 5, 9}) {
+                float[] x = new float[10];
+                x[at] = bad;
+                var e = assertThrows(IllegalArgumentException.class, () -> Audio.requireSound(x), at + ": " + bad);
+                assertTrue(e.getMessage().contains("sample " + at + " ") && e.getMessage().contains(String.valueOf(bad)), e.getMessage());
+                for (Audio a : new Audio[] {new Audio(x, new float[10], 16000), new Audio(new float[10], x, 16000)})
+                    assertThrows(java.io.IOException.class, () -> Audio.readWav(floatWav(a)), at + ": " + bad);
+            }
+        float[] fine = {0, -0f, 1, -1, 1.5f, 32768, -0x1p31f, 0x1p32f, -0x1p32f, Float.MIN_VALUE};
+        assertSame(fine, Audio.requireSound(fine));
+        assertEquals(0, Audio.requireSound(new float[0]).length);
+        assertEquals(fine.length, Audio.readWav(floatWav(new Audio(fine, fine, 16000))).left().length);
+    }
+
+    private static byte[] floatWav(Audio a) {
+        int n = a.left().length;
+        ByteBuffer b = ByteBuffer.allocate(44 + 8 * n).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        b.put("RIFF".getBytes()).putInt(36 + 8 * n).put("WAVEfmt ".getBytes()).putInt(16).putShort((short) 3).putShort((short) 2)
+                .putInt(a.sampleRate()).putInt(8 * a.sampleRate()).putShort((short) 8).putShort((short) 32).put("data".getBytes()).putInt(8 * n);
+        for (int i = 0; i < n; i++) b.putFloat(a.left()[i]).putFloat(a.right()[i]);
+        return b.array();
+    }
+
+    @Test void resamplingToMoreThanAnArrayHoldsIsRefused() {
+        assertThrows(IllegalArgumentException.class, () -> Audio.resample(new float[140_000], 1, 16000));
+        assertThrows(IllegalArgumentException.class, () -> Audio.resample(new float[300_000], 1, 16000), "where the length overflowed an int");
+    }
 }

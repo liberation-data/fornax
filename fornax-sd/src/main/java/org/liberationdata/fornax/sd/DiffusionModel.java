@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.sd;
 
+import org.liberationdata.fornax.NativeLibrary;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.Call;
 import org.liberationdata.fornax.ModelThread;
@@ -501,7 +502,7 @@ public final class DiffusionModel implements AutoCloseable {
         int n = audio.left().length;
         float[] interleaved = new float[n * 2];
         for (int i = 0; i < n; i++) { interleaved[2 * i] = audio.left()[i]; interleaved[2 * i + 1] = audio.right()[i]; }
-        return interleaved;
+        return Audio.requireSound(interleaved);
     }
 
     private static void setTensor(MemorySegment opt, String key, List<MemorySegment> owned, MemorySegment t, Arena a) throws Throwable {
@@ -561,7 +562,7 @@ public final class DiffusionModel implements AutoCloseable {
                 case Integer i -> (int) Sd.opt_set_int.invokeExact(opt, key, (long) i);
                 case Long l -> (int) Sd.opt_set_int.invokeExact(opt, key, (long) l);
                 case Number n -> (int) Sd.opt_set_float.invokeExact(opt, key, n.doubleValue());
-                case String s -> (int) Sd.opt_set_string.invokeExact(opt, key, a.allocateFrom(s));
+                case String s -> (int) Sd.opt_set_string.invokeExact(opt, key, NativeLibrary.cString(a, s));
                 case float[] f -> (int) Sd.opt_set_floats.invokeExact(opt, key, a.allocateFrom(JAVA_FLOAT, f), (long) f.length);
                 default -> throw new IllegalArgumentException("unsupported option type for " + e.getKey());
             };

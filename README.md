@@ -337,8 +337,8 @@ over SSH against Metal: it copies the working tree there, builds the Metal libra
 the reports back to `build/mac-test/` (Gradle arguments go after the host, or in
 `-Pfornax.macTestArgs='--tests *LlamaModelIT'`). The Mac needs Xcode's command-line tools, JDK 25, CMake and Ninja.
 
-To use your own build in an application, put the libraries on `-Dfornax.library.path=<dir>` (or `FORNAX_LIBRARY_PATH`,
-or the platform loader path) and run with `--enable-native-access=ALL-UNNAMED`; an explicit path wins over a
+To use your own build in an application, put the libraries on `-Dfornax.library.path=<dir>` (or `FORNAX_LIBRARY_PATH`;
+a full path, as a relative one is refused) and run with `--enable-native-access=ALL-UNNAMED`; an explicit path wins over a
 natives jar. Set `FORNAX_VERBOSE=1` to see the
 engines' own logs.
 
@@ -502,7 +502,9 @@ trying models: a JDK-only HTTP server on localhost (`com.sun.net.httpserver`, re
 that lists what in the Hugging Face cache Fornax can run, downloads Fornax's model sets into it (`FornaxHub`), keeps
 models in a `ModelPool`, and serves chat (with a tool-calling demo through `chatJson`), images, songs (ACE-Step and
 YuE2), video clips with sound (LTX-2.5, whose .mp4 needs ffmpeg) and questions about an image for a vision model
-(Qwen3-VL, PaddleOCR-VL, MedGemma, OCRia-1), as text or held to a JSON schema. The app starts it; to run it on its own:
+(Qwen3-VL, PaddleOCR-VL, MedGemma, OCRia-1), as text or held to a JSON schema. It transcribes a WAV too, with Whisper
+large-v3-turbo by default (each word's times on request) or base.en, or with Qwen3-ASR 0.6B or 1.7B, faster but text
+alone, as `fornax transcribe` does. The app starts it; to run it on its own:
 
 ```sh
 ./gradlew studioServer                    # http://127.0.0.1:5191; -Pport=, -Pbudget=<GB>, -Pstub=image,song,video

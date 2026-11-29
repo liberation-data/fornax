@@ -7,10 +7,12 @@
 #include "model-store.h"
 #include "pipeline-lm.h"
 #include "pipeline-synth.h"
+#include "weight-ctx.h"
 #include "request.h"
 #include "task-types.h"
 
 #include <atomic>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -28,6 +30,18 @@ struct fornax_acestep {
 
 namespace {
 bool cancelled(void * h) { return static_cast<fornax_acestep *>(h)->cancel.load(std::memory_order_relaxed); }
+// Why acestep.cpp can't take these numbers, or "": it checks none of them. It turns the duration into an int (25 frames a
+// second), and 600 s is the most its latents hold; under a frame of time there is nothing to diffuse.
+std::string bad_request(const AceRequest & r) {
+    if (!std::isfinite(r.duration) || r.duration > 600) return "duration must be at most 600 seconds (0 leaves it to the engine)";
+    if (r.duration > 0 && r.duration < 0.04f) return "duration must be at least 0.04 seconds (0 leaves it to the engine)";
+    if (!std::isfinite(r.lm_temperature) || !std::isfinite(r.lm_top_p) || !std::isfinite(r.lm_cfg_scale))
+        return "lm_temperature, lm_top_p and lm_cfg_scale must be numbers";
+    if (!std::isfinite(r.guidance_scale) || !std::isfinite(r.shift) || !std::isfinite(r.latent_shift) || !std::isfinite(r.latent_rescale))
+        return "guidance_scale, shift, latent_shift and latent_rescale must be numbers";
+    return "";
+}
+
 int  stopped_or(fornax_acestep * h, int rc, const char * what) {
     if (h->cancel.load()) return fail("cancelled", FORNAX_ENGINE_CANCELLED);
     return fail(what, rc);
@@ -80,9 +94,13 @@ int fornax_acestep_run(void * handle, const char * request_json, const fornax_en
                        fornax_engine_progress_cb, void *) {
     auto * h = static_cast<fornax_acestep *>(handle);
     clear_output(out);
+    // noexcept: what isn't caught here ends the process, as it did before any of it was
+    const int rc = [&]() noexcept -> int {
+    try {
     AceRequest req;
     request_init(&req);
     if (!request_parse_json(&req, request_json)) return fail("malformed request JSON", 1);
+    if (std::string e = bad_request(req); !e.empty()) return fail(e, FORNAX_ENGINE_INVALID);
     request_resolve_lm_seed(&req);
     request_resolve_seed(&req);
 
@@ -109,9 +127,17 @@ int fornax_acestep_run(void * handle, const char * request_json, const fornax_en
         return stopped_or(h, 4, "ace_synth_job_run_vae failed");
     }
 
-    set_output(out, audio.samples, audio.n_samples, 2, 48000, request_to_json(&req, true));
+    const int made = guarded(12, [&] { set_output(out, audio.samples, audio.n_samples, 2, 48000, request_to_json(&req, true)); return 0; });
     ace_audio_free(&audio);
-    return 0;
+    return made;
+    } catch (const lm_context_full & e) {
+        return fail(e.what(), 6);  // a prompt or a song too long for the LM's context, found before it computes
+    } catch (const engine_failed & e) {
+        return fail(e.what(), 9);  // a model file that isn't what it should be, found as it loads
+    }
+    }();
+    if (rc != 0) drop_output(out);
+    return rc;
 }
 
 void fornax_acestep_cancel(void * h, int on) { if (h) static_cast<fornax_acestep *>(h)->cancel.store(on != 0); }

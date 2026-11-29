@@ -128,8 +128,8 @@ public final class SingleModelEngine implements AutoCloseable {
         Bindings fn = BOUND.computeIfAbsent(library + "#" + prefix, k -> Bindings.of(library, prefix));
         MemorySegment h;
         try (Arena a = Arena.ofConfined()) {
-            h = (MemorySegment) fn.open().invokeExact(a.allocateFrom(configJson));
-        } catch (Throwable t) { throw new RuntimeException(t); }
+            h = (MemorySegment) fn.open().invokeExact(NativeLibrary.cString(a, configJson));
+        } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
         if (h.equals(MemorySegment.NULL)) throw new IllegalStateException(prefix + "_open: " + fn.error());
         return new SingleModelEngine(fn, h, threadName);
     }
@@ -176,6 +176,10 @@ public final class SingleModelEngine implements AutoCloseable {
 
     private Output runOn(Call call, String requestJson, Audio input, Progress progress) {
         Objects.requireNonNull(requestJson, "requestJson");
+        if (input != null) {
+            Audio.requireSound(input.left());
+            Audio.requireSound(input.right());
+        }
         try (Arena a = Arena.ofConfined()) {
             MemorySegment in = MemorySegment.NULL;
             if (input != null) {
@@ -192,7 +196,7 @@ public final class SingleModelEngine implements AutoCloseable {
             MemorySegment cb = progress == null ? MemorySegment.NULL
                     : NativeLibrary.linker().upcallStub(MethodHandles.insertArguments(ON_PROGRESS, 0, new Sink(call, progress)), PROGRESS_CB, a);
             MemorySegment out = a.allocate(OUTPUT);
-            int rc = (int) fn.run().invokeExact(handle, a.allocateFrom(requestJson), in, out, cb, MemorySegment.NULL);
+            int rc = (int) fn.run().invokeExact(handle, NativeLibrary.cString(a, requestJson), in, out, cb, MemorySegment.NULL);
             // a progress listener that failed late (after the engine's last cancel check) leaves a finished result
             // behind: read it, so it's freed, before rethrowing
             Output result = rc == 0 ? read(out) : null;

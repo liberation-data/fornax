@@ -12,6 +12,22 @@ import java.util.List;
 
 /** Stereo float PCM in [-1, 1]. */
 public record Audio(float[] left, float[] right, int sampleRate) {
+    /** The largest sample an engine is given, as its shim's own bound: past full scale, even of 32-bit samples left as they are. */
+    static final float MAX_SAMPLE = 0x1p32f;
+
+    /**
+     * Refuses samples no sound has: NaN, infinite, or past {@link #MAX_SAMPLE}. Every engine's samples go through this as
+     * they are handed to it, since engines don't check: what they compute from these is memory they then index by it.
+     *
+     * @throws IllegalArgumentException naming the first one
+     */
+    public static float[] requireSound(float[] samples) {
+        for (int i = 0; i < samples.length; i++)
+            if (!(Math.abs(samples[i]) <= MAX_SAMPLE))   // false of NaN
+                throw new IllegalArgumentException("sample " + i + " of the audio is " + samples[i] + ", which is no sound: samples are numbers, from -1 to 1");
+        return samples;
+    }
+
     public double seconds() { return left.length / (double) sampleRate; }
 
     /** Mono audio: the same samples on both sides. */
@@ -109,7 +125,8 @@ public record Audio(float[] left, float[] right, int sampleRate) {
         // Output sample i sits at input position i * m / l. Its fractional part takes only l values (the phases), so
         // the filter is computed once per phase.
         int g = gcd(from, to), l = to / g, m = from / g;
-        int n = (int) ((long) x.length * l / m);
+        int n = Math.toIntExact(Math.min((long) x.length * l / m, Integer.MAX_VALUE));
+        if (n > MAX_LENGTH) throw new IllegalArgumentException(x.length + " samples at " + from + " Hz are too many at " + to + " Hz");
         double cutoff = 0.95 * Math.min(1.0, (double) l / m);  // of the input's Nyquist frequency
         double half = 16 / cutoff;                             // 16 sinc zero crossings each side, in input samples
         int taps = (int) Math.ceil(half), width = 2 * taps + 1;
@@ -212,8 +229,15 @@ public record Audio(float[] left, float[] right, int sampleRate) {
             l[i] = sample(b, p, bits, isFloat);
             r[i] = channels > 1 ? sample(b, p + bytesPer, bits, isFloat) : l[i];
         }
+        try {
+            requireSound(l);
+            requireSound(r);
+        } catch (IllegalArgumentException e) { throw new IOException(e.getMessage()); }
         return new Audio(l, r, rate);
     }
+
+    /** The most samples an array holds, on any JVM. */
+    private static final int MAX_LENGTH = Integer.MAX_VALUE - 8;
 
     private static float sample(ByteBuffer b, int p, int bits, boolean isFloat) {
         if (isFloat) return bits == 32 ? b.getFloat(p) : (float) b.getDouble(p);

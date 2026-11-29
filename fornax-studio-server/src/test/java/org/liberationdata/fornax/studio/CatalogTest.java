@@ -115,6 +115,35 @@ class CatalogTest {
         assertEquals("vision:qwen3-vl-4b", catalog.visionPresets().getFirst().id());   // still the default
     }
 
+    @Test void transcriptionIsWhisperFirstAndQwen3AsrTextOnly() throws Exception {
+        var w = LlamaModel.Weights.QWEN3_ASR_0_6B;
+        file(w.repo, "a", w.modelFile, 4);
+        var catalog = new Catalog(root);
+        assertFalse(catalog.find("transcription:qwen3-asr-0.6b").orElseThrow().available());   // its mmproj too
+        file(w.repo, "a", w.mmprojFile, 1);
+        var asr = catalog.find("transcription:qwen3-asr-0.6b").orElseThrow();
+        assertTrue(asr.available());
+        assertEquals(5, asr.sizeBytes());
+        assertEquals(List.of("gguf", "mmproj"), asr.parts().stream().map(Catalog.Part::role).toList());
+        assertEquals(false, asr.defaults().get("words"));
+        assertEquals(true, asr.defaults().get("fast"));
+        assertTrue(catalog.chatModels().isEmpty());   // by its repo, though these files have no header to read
+        var presets = catalog.transcriptionPresets();
+        assertEquals(List.of("transcription:whisper-large-v3-turbo", "transcription:whisper-base.en", "transcription:qwen3-asr-0.6b",
+                "transcription:qwen3-asr-1.7b"), presets.stream().map(Catalog.Model::id).toList());   // the first is the default
+        assertEquals(List.of("whisper.cpp", "whisper.cpp", "llama.cpp", "llama.cpp"), presets.stream().map(Catalog.Model::engine).toList());
+        assertEquals(List.of(true, true, false, false), presets.stream().map(m -> m.defaults().get("words")).toList());
+        assertEquals(List.of(false, false, true, false), presets.stream().map(m -> m.defaults().get("fast")).toList());
+        assertTrue(presets.stream().allMatch(m -> m.kind() == Catalog.Kind.transcription));
+        // each is the catalogue's set by its alias, so the studio's downloads find it
+        for (var m : presets) {
+            var set = org.liberationdata.fornax.hub.ModelCatalog.require(m.id());
+            assertEquals(set.title(), m.name());
+            assertEquals(m.parts().stream().map(p -> p.role() + " " + p.repo() + "/" + p.file()).toList(),
+                    set.parts().stream().map(p -> p.role() + " " + p.primary().repo() + "/" + p.primary().file()).toList(), m.id());
+        }
+    }
+
     @Test void ltxWithoutItsAudioVaeIsAnotherModel() throws Exception {
         var ltx = new Catalog(root).find("video:ltx-2.5-distilled").orElseThrow();
         assertEquals(Catalog.Kind.video, ltx.kind());

@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.whisper;
 
+import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.whisper.Transcript.Segment;
 import org.liberationdata.fornax.whisper.Transcript.Word;
 
@@ -229,5 +230,11 @@ final class Words {
         if (text.isEmpty()) return;
         boolean dtw = first.tDtw() >= 0;
         words.add(new Draft(text, (float) (p / tokens.size()), dtw ? first.tDtw() : first.t0(), last.t1(), dtw));
+    }
+
+    /** The samples whisper.cpp is given: checked, and padded to a second. */
+    static float[] samples(float[] pcm16k) {
+        Audio.requireSound(pcm16k);
+        return pcm16k.length < WhisperModel.SAMPLE_RATE ? java.util.Arrays.copyOf(pcm16k, WhisperModel.SAMPLE_RATE) : pcm16k;
     }
 }

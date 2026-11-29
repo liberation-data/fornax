@@ -2,8 +2,10 @@ package org.liberationdata.fornax.studio;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.llama.LlamaModel;
+import org.liberationdata.fornax.llama.SpeechRecognition;
 import org.liberationdata.fornax.sd.DiffusionModel;
 
 import javax.imageio.ImageIO;
@@ -21,6 +23,7 @@ import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeSet;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executors;
@@ -42,6 +45,7 @@ import java.util.regex.Pattern;
  * POST /api/song                   generates a song, with ACE-Step or YuE2 (status, done | error)
  * POST /api/video                  generates a video clip with sound, with LTX-2.5 (status, progress, done | error)
  * POST /api/inspect                asks a vision model about an image, free text or to a JSON schema (status, token, done | error)
+ * POST /api/transcribe             speech to text from a WAV, with Whisper or Qwen3-ASR (status, progress, done | error)
  * GET  /api/outputs/{file}         an image, song or video made, from the studio's home
  * GET  /api/catalogue              Fornax's model sets: what of each is on disk, licence, gated, downloading
  * POST /api/models/plan  {id, token?}   what getting one would download, and the free disk ({@link Pulls#plan}); 403 (reason, termsUrl) for a gated repo, 502 for another answer from the Hub
@@ -118,6 +122,7 @@ public final class StudioServer {
         route("/api/song", "POST", this::song);
         route("/api/video", "POST", this::video);
         route("/api/inspect", "POST", this::inspect);
+        route("/api/transcribe", "POST", this::transcribe);
         http.createContext("/api/outputs/", ex -> handle(ex, "GET", this::output));
         route("/api/catalogue", "GET", ex -> json(ex, 200, Json.obj("models", pulls.catalogue())));
         route("/api/models/plan", "POST", ex -> {
@@ -357,12 +362,36 @@ public final class StudioServer {
     }
 
     /**
+     * What a song request sent as it is may set: what the music is and how it is sampled. Not what the engine runs or
+     * how much of it (its models, adapters and batch sizes above 1), which are the server's to choose. An engine's own
+     * request, which Studio shows for copying, sets nothing else.
+     */
+    static final Set<String> ACE_FIELDS = Set.of("caption", "lyrics", "bpm", "duration", "keyscale", "timesignature", "vocal_language",
+            "seed", "lm_seed", "inference_steps", "guidance_scale", "shift", "solver", "stork_substeps", "lm_mode", "lm_cfg_scale",
+            "lm_negative_prompt", "lm_temperature", "lm_top_k", "lm_top_p", "task_type", "track", "audio_codes", "audio_cover_strength",
+            "cover_noise_strength", "repainting_start", "repainting_end", "custom_timesteps", "use_cot_caption", "dcw_mode", "dcw_scaler",
+            "dcw_high_scaler", "latent_rescale", "latent_shift", "peak_clip", "mp3_bitrate", "output_format");
+    /** {@link #ACE_FIELDS}, for YuE2. */
+    static final Set<String> YUE2_FIELDS = Set.of("style", "lyrics", "duration", "seed", "lm_seed", "steps", "cfg_scale", "cot", "abc",
+            "semantic_tokens", "source_tokens", "source_start", "source_end", "abc_sampling", "semantic_sampling", "peak_clip", "mp3_bitrate", "output_format");
+
+    /** A field not for a request to set, at the value an engine's own request has for it when nobody did. */
+    private static boolean setsNothing(String field, Object value) {
+        return switch (field) {
+            case "adapter", "synth_model", "lm_model", "vae" -> "".equals(value);
+            case "adapters" -> List.of().equals(value);
+            case "adapter_scale", "lm_batch_size", "synth_batch_size" -> value instanceof Number n && n.doubleValue() == 1;
+            default -> false;
+        };
+    }
+
+    /**
      * {"model", "caption", "lyrics", "duration", "bpm", "keyscale", "seed", "steps", "cfg", "shift", "language"}, made into
      * the engine's own request (as fornax-examples' requests are), or {"request": {...}} to send one as it is. For YuE2 the
      * caption is its style (genre, voice, instruments, and the tempo and key in words), and only the lyrics, duration,
      * seed and steps go with it.
      */
-    @SuppressWarnings("unchecked")
+    @SuppressWarnings("unchecked")   // see ACE_FIELDS
     private void song(HttpExchange ex) throws IOException {
         Map<String, Object> req = body(ex);
         var m = studio.model(Json.str(req, "model", ""), Catalog.Kind.song);
@@ -371,6 +400,9 @@ public final class StudioServer {
         Map<String, Object> ace;
         if (req.get("request") instanceof Map<?, ?> given) {
             ace = (Map<String, Object>) given;
+            Set<String> fields = yue2 ? YUE2_FIELDS : ACE_FIELDS;
+            for (String f : ace.keySet())
+                if (!fields.contains(f) && !setsNothing(f, ace.get(f))) throw new IllegalArgumentException("the request can't set " + f + "; it can set: " + String.join(", ", new TreeSet<>(fields)));
         } else if (yue2) {
             String style = Json.str(req, "caption", "").trim();
             if (style.isEmpty()) throw new IllegalArgumentException("no style: describe the music");
@@ -599,6 +631,94 @@ public final class StudioServer {
         }
     }
 
+    /** The sample rates a WAV to transcribe may have, as FornaxServer takes: telephone audio's to studio audio's. */
+    static final int MIN_SAMPLE_RATE = 8000, MAX_SAMPLE_RATE = 384_000;
+
+    /**
+     * The largest transcribe request, refused with a 413: 128 MB, 96 MB of WAV once out of base64, which is about 50
+     * minutes of 16 kHz mono 16-bit (what the models hear) or 8 of 48 kHz stereo. It is held whole, then as floats.
+     */
+    static final long MAX_TRANSCRIBE_BYTES = 128L << 20;
+    /** {@link #MAX_TRANSCRIBE_BYTES}; a test lowers it. */
+    long maxTranscribeBytes = MAX_TRANSCRIBE_BYTES;
+
+    /**
+     * {"model", "audio" (a data: URL or base64 of a WAV, at any rate, mono or stereo), "language" (the one spoken, for
+     * Whisper; default, or "auto", detected), "words" (true: each word's start and end, for Whisper)}. A model whose
+     * "words" default is false (Qwen3-ASR) gives text alone, and a request for words or a language is refused before it
+     * loads, as fornax transcribe refuses them: it detects the language itself, and times nothing. It hears long audio
+     * in pieces cut at pauses ({@link SpeechRecognition}), and audio too short to hear anything in is the empty text,
+     * without loading it. Streams status, progress ({"percent"}), then done: "text", "language" (null from Qwen3-ASR),
+     * "words" (null unless asked for: [{"start", "end", "text", "probability"}], in seconds), "seconds" (transcribing,
+     * not loading), "audioSeconds", "realtime" (audio seconds per second taken; null when nothing was transcribed),
+     * "cutShort" (true when a piece Qwen3-ASR heard may be cut short; always false from Whisper) and "stub". A page
+     * that leaves stops it at its next progress (Whisper's, or Qwen3-ASR's next token). A request over
+     * {@link #MAX_TRANSCRIBE_BYTES} is a 413.
+     */
+    private void transcribe(HttpExchange ex) throws IOException {
+        Map<String, Object> req = body(ex, maxTranscribeBytes);
+        var m = studio.model(Json.str(req, "model", ""), Catalog.Kind.transcription);
+        boolean timed = Json.bool(m.defaults(), "words", true), words = Json.bool(req, "words", false);
+        String language = Json.str(req, "language", "").strip();
+        if (language.isEmpty() || language.equalsIgnoreCase("auto")) language = null;
+        if (words && !timed)
+            throw new IllegalArgumentException(m.name() + " gives text only, with no word times: choose a Whisper model for them");
+        if (language != null && !timed)
+            throw new IllegalArgumentException(m.name() + " detects the language itself: a language is for a Whisper model");
+        Audio audio = audio(Json.str(req, "audio", ""));
+        req.remove("audio");   // not held while it is transcribed
+        if (audio == null) throw new IllegalArgumentException("no audio");
+        String spoken = language;
+
+        try (var sse = new Sse(ex)) {
+            try {
+                Engines.Heard heard;
+                double seconds;
+                if (!timed && SpeechRecognition.tooShort(audio)) {
+                    heard = new Engines.Heard("", null, null, false);
+                    seconds = 0;
+                } else {
+                    try (var lease = leaseSaying(sse, m, Engines.Scribe.class)) {
+                        sse.send("status", Json.obj("state", "generating"));
+                        long t0 = System.nanoTime();
+                        heard = lease.model().transcribe(audio, spoken, percent -> sse.stream("progress", Json.obj("percent", (long) percent)));
+                        seconds = (System.nanoTime() - t0) / 1e9;
+                    }
+                }
+                List<Object> timings = null;
+                if (words && heard.words() != null) {
+                    timings = new ArrayList<>();
+                    for (var w : heard.words())
+                        timings.add(Json.obj("start", w.start(), "end", w.end(), "text", w.text().strip(), "probability", (double) w.probability()));
+                }
+                sse.send("done", Json.obj("text", heard.text(), "language", heard.language(), "words", timings, "seconds", seconds,
+                        "audioSeconds", audio.seconds(), "realtime", seconds > 0 ? audio.seconds() / seconds : null,
+                        "cutShort", heard.cutShort(), "stub", studio.stubbed(Catalog.Kind.transcription)));
+            } catch (RuntimeException | LinkageError e) {
+                sse.send("error", Json.obj("message", message(e)));
+            }
+        }
+    }
+
+    /** A WAV sent in a request, as a data: URL or bare base64 (null for none), at a rate from telephone's to studio's. */
+    private static Audio audio(String data) {
+        if (data.isBlank()) return null;
+        String b64 = data.startsWith("data:") ? data.substring(data.indexOf(',') + 1) : data;
+        byte[] bytes;
+        try { bytes = java.util.Base64.getMimeDecoder().decode(b64); }
+        catch (IllegalArgumentException e) { throw new IllegalArgumentException("the audio is not base64"); }
+        Audio audio;
+        try { audio = Audio.readWav(bytes); }
+        catch (IOException | RuntimeException e) {
+            throw new IllegalArgumentException("the audio is not a WAV (" + e.getMessage() + "); convert other formats first, e.g. ffmpeg -i in.mp3 in.wav");
+        }
+        // it is resampled to the model's 16 kHz, so a header's rate sizes the work: 1 Hz would be 16000 times the samples
+        if (audio.sampleRate() < MIN_SAMPLE_RATE || audio.sampleRate() > MAX_SAMPLE_RATE)
+            throw new IllegalArgumentException("the audio's sample rate must be from " + MIN_SAMPLE_RATE + " to " + MAX_SAMPLE_RATE
+                    + " Hz, not " + audio.sampleRate());
+        return audio;
+    }
+
     @SuppressWarnings("unchecked")
     private static String content(Map<String, Object> reply) {
         var message = reply.get("message") instanceof Map<?, ?> msg ? (Map<String, Object>) msg : Map.<String, Object>of();
@@ -800,6 +920,8 @@ public final class StudioServer {
             h.handle(ex);
         } catch (IllegalArgumentException e) {
             tryJson(ex, 400, e);
+        } catch (TooLarge e) {
+            tryJson(ex, 413, e);
         } catch (RuntimeException | IOException | Error e) {
             System.err.println("[fornax-studio] " + ex.getRequestMethod() + " " + ex.getRequestURI() + ": " + e);
             tryJson(ex, 500, e);
@@ -843,9 +965,28 @@ public final class StudioServer {
         }
     }
 
-    private static Map<String, Object> body(HttpExchange ex) throws IOException {
-        String s = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+    /** The largest request body read, as FornaxServer's: parsing one takes several times its size in heap. */
+    static final int MAX_BODY_BYTES = 64 << 20;
+
+    private static Map<String, Object> body(HttpExchange ex) throws IOException { return body(ex, MAX_BODY_BYTES); }
+
+    /** A request body of at most max bytes, refused (413) before it is read when it says it is larger. */
+    private static Map<String, Object> body(HttpExchange ex, long max) throws IOException {
+        String length = ex.getRequestHeaders().getFirst("Content-Length");
+        try {
+            if (length != null && Long.parseLong(length.strip()) > max) throw new TooLarge(max);
+        } catch (NumberFormatException e) { throw new IllegalArgumentException("a bad Content-Length"); }
+        byte[] read = ex.getRequestBody().readNBytes((int) Math.min(max + 1, Integer.MAX_VALUE - 8));   // one sent in chunks declares no length
+        if (read.length > max) throw new TooLarge(max);
+        String s = new String(read, StandardCharsets.UTF_8);
         return s.isBlank() ? new java.util.LinkedHashMap<>() : Json.object(s);
+    }
+
+    /** A request larger than its route takes: a 413. */
+    static final class TooLarge extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        TooLarge(long max) { super("the request is larger than " + (max >> 20) + " MB"); }
     }
 
     private static void json(HttpExchange ex, int status, Object body) throws IOException {

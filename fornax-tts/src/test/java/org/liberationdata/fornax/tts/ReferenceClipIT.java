@@ -43,6 +43,18 @@ class ReferenceClipIT {
         assertTrue(said.startsWith("refused: ") && said.contains("not audio"), said);
     }
 
+    /** A file mtmd can't decode runs no program: the PATH of the child JVM starts with ones that only leave a mark. */
+    @Test
+    @org.junit.jupiter.api.condition.DisabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)
+    void aClipThatCantBeDecodedIsHandedToNoProgram() throws Exception {
+        for (String name : new String[] {"ffprobe", "ffmpeg"})
+            assertTrue(Files.writeString(dir.resolve(name), "#!/bin/sh\necho " + name + " >> '" + dir.resolve("ran") + "'\nexit 1\n").toFile().setExecutable(true));
+        Path clip = Files.writeString(dir.resolve("clip.mpd"), "<MPD profiles=\"urn:mpeg:dash:profile:isoff-on-demand:2011\"><Period/></MPD>");
+        String said = speakLike(clip);
+        assertTrue(said.startsWith("refused: "), said);
+        assertFalse(Files.exists(dir.resolve("ran")), "a program was run");
+    }
+
     /** What {@link #main} printed, given a clip of this many samples to speak like; its exit must be 0. */
     private String speakLike(int samples, int rate) throws Exception {
         float[] x = new float[samples];
@@ -54,10 +66,12 @@ class ReferenceClipIT {
 
     private String speakLike(Path clip) throws Exception {
         Path out = dir.resolve("out"), err = dir.resolve("err");
-        Process p = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+        var b = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 "--enable-native-access=ALL-UNNAMED", "-Dfornax.library.path=" + System.getProperty("fornax.library.path"),
                 "-cp", System.getProperty("java.class.path"), ReferenceClipIT.class.getName(), clip.toString())
-                .redirectOutput(out.toFile()).redirectError(err.toFile()).start();
+                .redirectOutput(out.toFile()).redirectError(err.toFile());
+        b.environment().merge("PATH", dir.toString(), (old, d) -> d + java.io.File.pathSeparator + old);
+        Process p = b.start();
         if (!p.waitFor(3, TimeUnit.MINUTES)) {
             p.destroyForcibly();
             fail("no answer in 3 minutes: " + Files.readString(err));

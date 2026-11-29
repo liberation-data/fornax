@@ -130,5 +130,6 @@ The full search order is then:
 1. `-Dfornax.<name>.lib`, an exact file;
 2. `-Dfornax.library.path`;
 3. `FORNAX_LIBRARY_PATH`;
-4. a natives jar on the classpath;
-5. the platform loader's path.
+4. a natives jar on the classpath.
+
+The first three must be full paths.

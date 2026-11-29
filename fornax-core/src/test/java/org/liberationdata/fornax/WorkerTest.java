@@ -433,4 +433,11 @@ class WorkerTest {
         assertEquals(Isolation.PROCESS, Isolation.parse("PROCESS"));
         assertThrows(IllegalArgumentException.class, () -> Isolation.parse("thread"));
     }
+
+    /** A name nobody can have put a link at beforehand: the temporary directory is everyone's. */
+    @Test void aWorkersErrorFileHasANameThatCantBeGuessed() {
+        var a = Worker.errorFile();
+        assertNotEquals(a, Worker.errorFile());
+        assertTrue(a.getFileName().toString().matches("fornax-worker-[0-9a-f-]{36}-hs_err_pid%p\\.log"), a.toString());
+    }
 }

@@ -2,7 +2,9 @@
 #include "fornax_whisper.h"
 #include "whisper.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -97,10 +99,25 @@ int32_t fornax_whisper_params_layout(int64_t * size, int64_t * offsets, int32_t 
 
 int32_t fornax_whisper_transcribe(fornax_whisper * h, const float * pcm, int32_t n_samples, const fornax_whisper_params * kp,
                                 fornax_whisper_progress_cb progress, fornax_whisper_segment_cb segment, void * user) {
+    // whisper_full leaves the last call's spectrogram when there is no audio, and would transcribe it again
+    if (!pcm || n_samples <= 0) { g_err = "no audio"; return -103; }
+    // Samples that aren't numbers, or whose powers aren't, become token probabilities that aren't: the DTW timestamps sort
+    // and index by them, and crash. 2^32 is past any integer sample taken for a float, and, by arithmetic rather than by
+    // test, safe: a power spectrum of 400 samples is under (2^32 * 2^9)^2 = 2^82 over 2^8 bins, under a float's 2^128.
+    if (!std::all_of(pcm, pcm + n_samples, [](float f) { return std::isfinite(f) && std::fabs(f) <= 4294967296.f; })) {
+        g_err = "the audio has samples that aren't numbers, or are far too large: they should be from -1 to 1";
+        return -101;
+    }
+    // it adds temperature_inc until it passes 1: a step too small to reach it never ends, and fills memory meanwhile
+    if (!std::isfinite(kp->temperature) || !std::isfinite(kp->temperature_inc) || (kp->temperature_inc > 0 && kp->temperature_inc < 0.001f)) {
+        g_err = "temperature must be a number, and its increment 0 or at least 0.001";
+        return -101;
+    }
     const char * language = kp->language;
     const bool beam = kp->beam_size > 1;
     whisper_full_params p = whisper_full_default_params(beam ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY);
-    if (kp->n_threads > 0) p.n_threads = kp->n_threads;
+    // past what ggml allows, starting the threads can fail, which ends the process: the ones that started are never joined
+    if (kp->n_threads > 0) p.n_threads = std::min(kp->n_threads, GGML_MAX_N_THREADS);
     if (beam) p.beam_search.beam_size = kp->beam_size;
     if (kp->temperature >= 0) p.temperature = kp->temperature;
     p.temperature_inc = kp->temperature_inc;

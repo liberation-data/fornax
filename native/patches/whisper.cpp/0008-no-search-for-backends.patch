@@ -1,0 +1,13 @@
+--- a/ggml/src/ggml-backend-reg.cpp
++++ b/ggml/src/ggml-backend-reg.cpp
+@@ -569,6 +569,10 @@
+ }
+ 
+ void ggml_backend_load_all_from_path(const char * dir_path) {
++    // Fornax: the backends are linked in, so none is looked for. What follows loads, and so runs, any libggml-*.so in
++    // dir_path, or without one in the executable's directory and the current one, and the one GGML_BACKEND_PATH names.
++    return;
++
+ #ifdef NDEBUG
+     bool silent = true;
+ #else

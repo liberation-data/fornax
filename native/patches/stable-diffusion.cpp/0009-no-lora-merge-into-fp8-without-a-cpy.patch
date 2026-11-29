@@ -1,0 +1,54 @@
+stable-diffusion.cpp: refuse lora_apply_mode=immediately where the backend can't write the weights back.
+
+"immediately" merges a LoRA into the weights whatever their type, and the write-back is a CPY from F32. Vulkan has none
+to fp8, so ggml's scheduler aborted the process ("pre-allocated tensor ... that cannot run the operation"): FLUX.2
+[klein] fp8 with any LoRA. 0002-lora-at-runtime-for-fp8-weights made "auto" choose at_runtime there; a caller who asks
+for "immediately" is now refused, as for weights split by row.
+
+diff --git a/src/dgl/models/model_runtime.cpp b/src/dgl/models/model_runtime.cpp
+--- a/src/dgl/models/model_runtime.cpp
++++ b/src/dgl/models/model_runtime.cpp
+@@ -405,6 +405,34 @@
+         return true;
+     }
+ 
++    // Whether a LoRA can be merged into this model's weights on its backend: the sum goes back with a CPY from F32, and not
++    // every backend has that for fp8. Merging there anyway ends in ggml's scheduler aborting the process.
++    static bool can_merge_loras(const ModelLoader& loader, SDBackendManager& backends, SDBackendModule module) {
++#ifndef SD_USE_UPSTREAM_GGML
++        const auto& tensors    = loader.get_tensor_storage_map();
++        ggml_backend_t backend = backends.runtime_backend(module);
++        for (const ggml_type fp8 : {GGML_TYPE_F8_E4M3, GGML_TYPE_F8_E5M2}) {
++            const bool present = std::any_of(tensors.begin(), tensors.end(), [&](const auto& entry) {
++                const auto& tensor = entry.second;
++                return (tensor.expected_type < GGML_TYPE_COUNT ? tensor.expected_type : tensor.type) == fp8;
++            });
++            if (!present)
++                continue;
++            ggml_init_params params = {ggml_tensor_overhead() * 4, nullptr, true};
++            ggml_context* ctx       = backend ? ggml_init(params) : nullptr;
++            if (!ctx)
++                return false;
++            ggml_tensor* sum     = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 256);
++            ggml_tensor* weight  = ggml_new_tensor_1d(ctx, fp8, 256);
++            const bool supported = ggml_backend_supports_op(backend, ggml_cpy(ctx, sum, weight));
++            ggml_free(ctx);
++            if (!supported)
++                return false;
++        }
++#endif
++        return true;
++    }
++
+     void ModelRuntime::configure_weight_loading() {
+         model_.model_weights->prepare_file_io();
+         if (!model_.has_loras())
+@@ -414,7 +442,7 @@
+         const bool row_split = mode != LORA_APPLY_AT_RUNTIME && split_active(SDSplitMode::ROW);
+         if (mode == LORA_APPLY_IMMEDIATELY) {
+             const auto& tensors     = loader.get_tensor_storage_map();
+-            apply_lora_immediately_ = !row_split &&
++            apply_lora_immediately_ = !row_split && can_merge_loras(loader, backend_manager, module) &&
+                                       std::none_of(tensors.begin(), tensors.end(), [](const auto& entry) {
+                                           return entry.second.w4_convrot_kind != 0;
+                                       });
