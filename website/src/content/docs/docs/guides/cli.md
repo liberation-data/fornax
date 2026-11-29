@@ -13,7 +13,7 @@ fornax image flux2-klein "a brick kiln at dusk"      # like chat, downloads the 
 
 ## Installing it
 
-- **Nothing to install, with [JBang](https://www.jbang.dev)** (from Fornax 0.3.0). JBang runs the `fornax` command from
+- **Nothing to install, with [JBang](https://www.jbang.dev)**. JBang runs the `fornax` command from
   Maven Central, with the natives for your platform, on a Java 22 or newer that it fetches if you have none:
 
   ```sh
@@ -25,7 +25,7 @@ fornax image flux2-klein "a brick kiln at dusk"      # like chat, downloads the 
   [jbang-catalog.json](https://github.com/liberation-data/fornax/blob/main/jbang-catalog.json), and run
   `org.fornax4j:fornax-cli`, which JBang can also run by those coordinates: `jbang org.fornax4j:fornax-cli:0.3.0 chat qwen3-4b`
   (add `--java 22+ -R--enable-native-access=ALL-UNNAMED`, as the aliases do).
-- **With install.sh** (from Fornax 0.3.0), on Linux x86_64 or an Apple-silicon Mac, for a machine with no JBang, such
+- **With install.sh**, on Linux x86_64 or an Apple-silicon Mac, for a machine with no JBang, such
   as a server. It downloads the `fornax-cli` zip for your platform from the
   [GitHub release](https://github.com/liberation-data/fornax/releases), checks it against the release's `SHA256SUMS`,
   unpacks it into `~/.local/share/fornax` and links `~/.local/bin/fornax` to it. It needs no root and edits no shell
@@ -58,13 +58,13 @@ fornax image flux2-klein "a brick kiln at dusk"      # like chat, downloads the 
 
   ```sh
   git clone https://github.com/liberation-data/fornax.git && cd fornax
-  native/build.sh vulkan               # the engines, or skip this and add -Pfornax.cli.nativesVersion=0.2.0 below
+  native/build.sh vulkan               # the engines, or skip this and add -Pfornax.cli.nativesVersion=0.3.0 below
   ./gradlew :fornax-cli:installDist      # -> fornax-cli/build/install/fornax-cli/bin/fornax and lib/
   export PATH="$PWD/fornax-cli/build/install/fornax-cli/bin:$PATH"
   ```
 
   The distribution's `lib/` holds the Fornax jars and the natives jar for each platform built in `build/native/`.
-  `-Pfornax.cli.nativesVersion=0.2.0` takes this platform's natives jar from Maven Central instead. Copy the
+  `-Pfornax.cli.nativesVersion=0.3.0` takes this platform's natives jar from Maven Central instead. Copy the
   `fornax-cli` folder anywhere; `bin/fornax` can also be reached through a symlink.
 
 `fornax info` shows which Java, engines and cache it uses.
@@ -127,10 +127,6 @@ that off (Qwen3.5, Qwen3's hybrids). Other options: `--system`, `--max-tokens`,
 
 ## Making things
 
-:::note[Coming in 0.3.0]
-These commands are on `main` and ship with the next release, 0.3.0. A `fornax` built from source has them now.
-:::
-
 ```sh
 fornax image flux2-klein "a brick kiln at dusk, a fox by the door"
 fornax image flux2-klein "a fox" --width 768 --height 512 --steps 12 --seed 42 --out fox.png
@@ -191,10 +187,6 @@ transcript or the answer, for scripts.
 Set `FORNAX_VERBOSE=1` to see the engines' own logs.
 
 ## Serving models
-
-:::note[Coming in 0.3.0]
-These commands are on `main` and ship with the next release, 0.3.0. A `fornax` built from source has them now.
-:::
 
 ```sh
 fornax server -m qwen3-4b                                 # http://127.0.0.1:54154/v1

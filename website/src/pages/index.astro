@@ -136,7 +136,7 @@ repositories { mavenCentral() }
 val natives =   // the natives jar for the OS and arch building it
     if (System.getProperty("os.name").startsWith("Mac")) "macos-aarch64-metal" else "linux-x86_64-vulkan"
 dependencies {
-    implementation(platform("org.fornax4j:fornax-bom:0.2.0"))
+    implementation(platform("org.fornax4j:fornax-bom:0.3.0"))
     implementation("org.fornax4j:fornax-llama")
     runtimeOnly("org.fornax4j:fornax-natives-$natives")
 }
@@ -153,7 +153,7 @@ const qsMaven = `<!-- pom.xml: Maven picks the natives jar for the machine build
         <dependency>
             <groupId>org.fornax4j</groupId>
             <artifactId>fornax-bom</artifactId>
-            <version>0.2.0</version>
+            <version>0.3.0</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -215,7 +215,7 @@ const QS_STEPS: [string, string, string][] = [
     ['more', 'Add another engine', 'Speech, images, songs, transcripts: the same shape.'],
 ];
 
-const installs = ['implementation("org.fornax4j:fornax-llama:0.2.0")', 'fornax pull qwen3-4b'];
+const installs = ['implementation("org.fornax4j:fornax-llama:0.3.0")', 'fornax pull qwen3-4b'];
 const theme = 'vitesse-dark';
 ---
 
