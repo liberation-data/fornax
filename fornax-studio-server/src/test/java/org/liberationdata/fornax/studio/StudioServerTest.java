@@ -244,8 +244,16 @@ class StudioServerTest {
                             long left = length - json.length;
                             @Override public int read() { return left-- > 0 ? ' ' : -1; }
                         }));
-                var r = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/api/models/pull/cancel"))
-                        .POST(chunked ? body : HttpRequest.BodyPublishers.fromPublisher(body, length)).build(), HttpResponse.BodyHandlers.ofString());
+                var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/api/models/pull/cancel"))
+                        .POST(chunked ? body : HttpRequest.BodyPublishers.fromPublisher(body, length)).build();
+                // one declared too long is refused unread, so past the drain a client still sending it can lose the 413 to the reset
+                int tries = over == 1 && !chunked ? 10 : 1;
+                HttpResponse<String> r = null;
+                while (r == null) {
+                    tries--;
+                    try { r = client.send(request, HttpResponse.BodyHandlers.ofString()); }
+                    catch (java.io.IOException reset) { if (tries == 0) throw reset; }
+                }
                 String what = "chunked " + chunked + ", over by " + over + ": " + r.body();
                 assertEquals(over == 0 ? 400 : 413, r.statusCode(), what);
                 assertTrue(r.body().contains(over == 0 ? "no model set named nothing" : "larger than 64 MB"), what);
