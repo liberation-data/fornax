@@ -16,6 +16,9 @@ Fixes go into the latest release and `main`. Older releases don't get patches.
 
 ## Scope
 
+The rule that a request opens no files, and what it doesn't cover yet, is in
+[docs/decisions/0001](docs/decisions/0001-requests-open-no-files.md).
+
 Fornax loads model files and runs native code in your JVM's process, so a bug that would be a crash elsewhere can be
 memory corruption here. In scope:
 
