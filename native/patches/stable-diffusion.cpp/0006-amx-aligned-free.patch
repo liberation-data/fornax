@@ -1,7 +1,8 @@
 amx: free the buffer with ggml_aligned_free (fornax#202)
 
 The AMX buffer is allocated with ggml_aligned_malloc, which is _aligned_malloc on Windows, and was freed with free(),
-which corrupts the heap there (0xC0000374 when the model is freed). On Linux it is posix_memalign and free() was right.
+which corrupts the heap there (seen in llama.cpp: 0xC0000374 when the model is freed). On Linux it is posix_memalign and
+free() was right.
 
 diff --git a/ggml/src/ggml-cpu/amx/amx.cpp b/ggml/src/ggml-cpu/amx/amx.cpp
 --- a/ggml/src/ggml-cpu/amx/amx.cpp
