@@ -517,6 +517,8 @@ const theme = 'vitesse-dark';
             .pick label { min-height: 44px; padding: 0 18px; display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--ink); font-weight: 500; font-size: 15px; cursor: pointer; }
             .pick label:hover { border-color: #a33a0c; }
             .pick input:checked + label { background: #a33a0c; border-color: #a33a0c; color: #fff; }
+            /* Forced colours drop the fill: the chosen one takes the system's selection colours. */
+            @media (forced-colors: active) { .pick input:checked + label { forced-color-adjust: none; border-color: Highlight; background: Highlight; color: HighlightText; } }
             .pick input:focus-visible + label { outline: 3px solid #a33a0c; outline-offset: 2px; }
             .pick-way { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; }
             /* A browser without :has shows both commands. */
