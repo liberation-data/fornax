@@ -247,11 +247,14 @@ final class PooledEngines implements Engines {
             throw ApiError.badRequest("qwen-image-edit edits an image, which /v1/images/generations doesn't take; use qwen-image, flux2-klein, z-image-turbo or ernie-image-turbo", "model");
         double cfg = job.cfg() != null ? job.cfg() : ModelCatalog.imageCfg(f.set());
         int steps = job.steps() != null ? job.steps() : ModelCatalog.imageSteps(f.set());
+        List<DiffusionModel.Request> requests = new ArrayList<>();
+        try {   // before anything is loaded
+            for (int i = 0; i < job.n(); i++)
+                requests.add(new DiffusionModel.Request(job.prompt(), job.width(), job.height(), steps, cfg, job.seed() + i));
+        } catch (IllegalArgumentException e) { throw ApiError.badRequest(e.getMessage(), "prompt"); }
         try (ModelPool.Lease<DiffusionModel> lease = lease(f)) {
             List<BufferedImage> out = new ArrayList<>();
-            for (int i = 0; i < job.n(); i++)
-                out.addAll(lease.model().generate(new DiffusionModel.Request(job.prompt(), job.width(), job.height(), steps,
-                        cfg, job.seed() + i)));
+            for (var r : requests) out.addAll(lease.model().generate(r));
             return out;
         }
     }
@@ -259,17 +262,35 @@ final class PooledEngines implements Engines {
     // ---- speech ----
 
     @Override public Audio speak(String model, String text, String voice, float speed) {
+        noFile(voice);   // before anything is looked up, downloaded or loaded
         Found f = find(model, Use.SPEECH, true);
         try (ModelPool.Lease<TtsModel> lease = lease(f)) {
             TtsModel tts = lease.model();
-            List<String> voices = tts.voices();
-            String v = voice == null || OPENAI_VOICES.contains(voice.toLowerCase(Locale.ROOT)) && !voices.contains(voice)
-                    ? (voices.isEmpty() ? null : voices.get(0)) : voice;
-            if (v != null && !voices.isEmpty() && !voices.contains(v))
-                throw ApiError.badRequest(f.id() + " has no voice " + v + "; its voices: " + String.join(", ", voices), "voice");
+            String v = voice(f.id(), tts.voices(), voice);
             TtsModel.Options o = speed > 0 ? TtsModel.Options.DEFAULT.withSpeed(speed) : TtsModel.Options.DEFAULT;
             return tts.speak(text, v, o, null);
         }
+    }
+
+    /**
+     * The voice to pass to the engine: the model's own by that name, its first for none or one of OpenAI's, null if it
+     * has none. Nothing else gets through, as fornax-tts reads "@file" as a clip on this machine to speak like.
+     */
+    static String voice(String model, List<String> voices, String voice) {
+        boolean byDefault = voice == null || OPENAI_VOICES.contains(voice.toLowerCase(Locale.ROOT)) && !voices.contains(voice);
+        if (voices.isEmpty()) {
+            if (!byDefault) throw ApiError.badRequest(model + " has no voices: leave voice out", "voice");
+            return null;
+        }
+        String v = byDefault ? voices.get(0) : voice;
+        if (!voices.contains(v))
+            throw ApiError.badRequest(model + " has no voice " + v + "; its voices: " + String.join(", ", voices), "voice");
+        noFile(v);
+        return v;
+    }
+
+    private static void noFile(String voice) {
+        if (voice != null && voice.startsWith("@")) throw ApiError.badRequest("voice must be the name of a voice, not a file", "voice");
     }
 
     // ---- transcription ----

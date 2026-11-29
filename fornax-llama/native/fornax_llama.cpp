@@ -78,16 +78,27 @@ llama_sampler * simple_sampler(float temperature, float top_p, float min_p, uint
     return smpl;
 }
 
-// Decodes `cur` (one batch) at positions pos.., with logits for its last token.
-int decode(fornax_llama * h, const llama_token * cur, int n_cur, int pos) {
-    llama_batch_ext_clear(h->batch);
-    for (int i = 0; i < n_cur; i++) {
-        int idx = llama_batch_ext_add_token(h->batch, 0, cur[i]);
-        llama_pos p = pos + i;
-        llama_batch_ext_set_pos(h->batch, idx, &p);
+// Decodes `cur` at positions pos.., with logits for its last token, in as many batches as it takes: the batch holds
+// n_batch tokens, and a token that didn't fit would leave no logits to sample, which aborts.
+// Between batches cb gets an empty piece, and may stop the call there: DECODE_STOPPED.
+const int DECODE_STOPPED = 1 << 20;  // no code of llama_process's
+int decode(fornax_llama * h, const llama_token * cur, int n_cur, int pos, fornax_llama_token_cb cb, void * user) {
+    if (n_cur <= 0) return -1;  // nothing to decode: the logits a caller samples next would be an earlier call's, or none
+    const int n_batch = (int) llama_n_batch(h->ctx);
+    for (int from = 0; from < n_cur; from += n_batch) {
+        if (from > 0 && cb && cb("", user) != 0) return DECODE_STOPPED;
+        const int n = std::min(n_cur - from, n_batch);
+        llama_batch_ext_clear(h->batch);
+        for (int i = 0; i < n; i++) {
+            int idx = llama_batch_ext_add_token(h->batch, 0, cur[from + i]);
+            if (idx < 0) return idx;
+            llama_pos p = pos + from + i;
+            llama_batch_ext_set_pos(h->batch, idx, &p);
+        }
+        if (from + n == n_cur) llama_batch_ext_set_output_logits(h->batch, n - 1, true);
+        if (int r = llama_process(h->ctx, LLAMA_PROCESS_TYPE_DECODE, h->batch); r != 0) return r;
     }
-    llama_batch_ext_set_output_logits(h->batch, n_cur - 1, true);
-    return llama_process(h->ctx, LLAMA_PROCESS_TYPE_DECODE, h->batch);
+    return 0;
 }
 
 // Samples and decodes until end of turn, max_tokens or a full context, starting from logits already computed for
@@ -107,7 +118,7 @@ int generate(fornax_llama * h, llama_sampler * smpl, int pos, int cells, int max
         generated++;
         if (cb && cb(piece.c_str(), user) != 0) break;
         if (cells + 1 > n_ctx) break;  // context full: return what we have
-        if (int r = decode(h, &tok, 1, pos); r != 0) return fail("llama_process failed: " + std::to_string(r), 3);
+        if (int r = decode(h, &tok, 1, pos, nullptr, nullptr); r != 0) return fail("llama_process failed: " + std::to_string(r), 3);
         pos++;
         cells++;
     }
@@ -285,6 +296,7 @@ int tokenize_chat(fornax_llama * h, const common_chat_prompt & prompt, const std
 // everything through the language model), leaving the logits of its last token. *out_pos is the position after it, and
 // *out_n_prompt the number of tokens (context cells) it took.
 int eval_chunks(fornax_llama * h, const mtmd_input_chunks * chunks, int * out_pos, int * out_n_prompt) {
+    if (mtmd_input_chunks_size(chunks) == 0) return fail("empty prompt", 1);  // it would leave nothing to sample from
     const int n_ctx = (int) llama_n_ctx(h->ctx);
     const int n = (int) mtmd_helper_get_n_tokens(chunks);
     if (n >= n_ctx) return fail("prompt (" + std::to_string(n) + " tokens) exceeds context " + std::to_string(n_ctx), 2);
@@ -423,6 +435,7 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
         } else {
             prompt = chat_tokens(h->vocab, session);
             n_prompt = (int) prompt.size();
+            if (n_prompt == 0) return fail("the chat template made an empty prompt", 2);  // nothing to sample from
         }
         if (n_prompt >= n_ctx)
             return fail("prompt (" + std::to_string(n_prompt) + " tokens) exceeds context " + std::to_string(n_ctx), 2);
@@ -447,7 +460,9 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
             if (max_tokens > 0 && generated >= max_tokens) { finish = "length"; break; }
             if (!cur.empty()) {
                 if (cells + (int) cur.size() > n_ctx) { finish = "length"; break; }
-                if (int r = decode(h, cur.data(), (int) cur.size(), pos); r != 0) {
+                int r = decode(h, cur.data(), (int) cur.size(), pos, cb, user);
+                if (r == DECODE_STOPPED) break;
+                if (r != 0) {
                     common_sampler_free(smpl);
                     return fail("llama_process failed: " + std::to_string(r), 3);
                 }
@@ -691,7 +706,9 @@ int fornax_llama_complete(fornax_llama * h, const char * prompt, int max_tokens,
     llama_token tok;
     while (max_tokens <= 0 || generated < max_tokens) {
         if (pos + n_cur > n_ctx) break;  // context full: return what we have
-        if (int r = decode(h, cur, n_cur, pos); r != 0) {
+        int r = decode(h, cur, n_cur, pos, cb, user);
+        if (r == DECODE_STOPPED) break;
+        if (r != 0) {
             rc = fail("llama_process failed: " + std::to_string(r), 3);
             break;
         }

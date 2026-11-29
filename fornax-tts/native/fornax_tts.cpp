@@ -135,8 +135,13 @@ int fornax_tts_speak(fornax_tts * h, const char * text, const char * voice_c, co
             while (!speaker_text.empty() && std::isspace((unsigned char) speaker_text.back())) speaker_text.pop_back();
         }
         auto wrapper = mtmd_helper_bitmap_init_from_file(h->mctx, voice.c_str() + 1, false, mtmd_helper_init_opt_default());
-        if (!wrapper.bitmap) return fail("failed to load the reference clip " + voice.substr(1), 2);
         speaker.reset(wrapper.bitmap);
+        mtmd_helper::video_ptr video(wrapper.video_ctx);   // freed here: a clip is sound
+        if (!speaker || video) return fail("failed to load the reference clip " + voice.substr(1), 2);
+        if (!mtmd_bitmap_is_audio(wrapper.bitmap)) return fail("the reference clip " + voice.substr(1) + " is not audio", 2);
+        // Encoding the clip asserts that it holds more than one sample (at the model's rate), which aborts the process
+        if (mtmd_bitmap_get_n_bytes(wrapper.bitmap) < 2 * sizeof(float))
+            return fail("the reference clip " + voice.substr(1) + " is too short", 2);
         voice.clear();
     } else if (h->info.n_voices > 0) {
         if (voice.empty()) voice = mtmd_gen_audio_voice_name(h->mctx, 0);

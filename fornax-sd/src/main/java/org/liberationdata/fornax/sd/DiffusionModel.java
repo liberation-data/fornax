@@ -166,12 +166,17 @@ public final class DiffusionModel implements AutoCloseable {
      * Settings the engine would silently ignore are refused when the request is generated: a strength or mask
      * without an init image, a control strength without a control image, or an option with its own field set in
      * {@code extra} instead.
+     *
+     * <p>A prompt may not name a file: stable-diffusion.cpp's {@code <image:PATH>} and {@code <embedding:PATH>} are
+     * refused (with an {@code IllegalArgumentException}), as a prompt may come from anywhere. Give images as images. The
+     * engine may open only the model's own files, and the LoRAs and upscaler of the request.
      */
     public record Request(String prompt, int width, int height, int steps, double cfg, long seed,
                           List<BufferedImage> refImages, Map<String, Object> extra,
                           BufferedImage initImage, Double strength, BufferedImage maskImage,
                           BufferedImage controlImage, Double controlStrength, List<Lora> loras) {
         public Request {
+            FileAccess.checkText("prompt", prompt);
             refImages = refImages == null ? List.of() : List.copyOf(refImages);
             extra = extra == null ? Map.of() : Map.copyOf(extra);
             loras = loras == null ? List.of() : List.copyOf(loras);
@@ -239,6 +244,7 @@ public final class DiffusionModel implements AutoCloseable {
             if (strength != null) o.put("strength", strength);
             if (controlStrength != null) o.put("control_strength", controlStrength);
             o.putAll(extra);
+            FileAccess.checkTexts(o);   // extra may set the prompts too
             checkHires(o);
             return o;
         }
@@ -249,10 +255,14 @@ public final class DiffusionModel implements AutoCloseable {
      * drives speech-to-video models (Wan2.2 S2V, MiniMax-H3); with LTX it is the soundtrack itself (audio to video):
      * it is encoded with LTX's audio VAE and held fixed while the picture is generated to it, so a singer's mouth
      * follows the song. LTX needs it at least as long as the clip ({@link #withAudio} cuts it to fit). extra takes any
-     * other sd.cpp video option key.
+     * other sd.cpp video option key. A prompt may not name a file, as in {@link Request}.
      */
     public record VideoRequest(String prompt, int width, int height, int frames, int fps, int steps, double cfg, long seed,
                                BufferedImage initImage, BufferedImage endImage, Audio refAudio, Map<String, Object> extra) {
+        public VideoRequest {
+            FileAccess.checkText("prompt", prompt);
+        }
+
         public VideoRequest(String prompt, int width, int height, int frames, int fps, int steps, double cfg, long seed) {
             this(prompt, width, height, frames, fps, steps, cfg, seed, null, null, null, Map.of());
         }
@@ -287,20 +297,35 @@ public final class DiffusionModel implements AutoCloseable {
     private final MemorySegment ctx;
     private final Arena arena = Arena.ofShared();
     private final ModelThread thread;
+    /** The only files sd.cpp may open, whatever a prompt names. */
+    private final FileAccess files;
 
     public DiffusionModel(Config config) {
         Map<String, Object> options = config.resolved();
+        files = new FileAccess(options);
         try (Arena tmp = Arena.ofConfined()) {
             MemorySegment opt = (MemorySegment) Sd.ctx_opt_create.invokeExact();
             try {
                 applyAll(opt, options, tmp);
                 MemorySegment out = tmp.allocate(ADDRESS);
                 Sd.check((int) Sd.ctx_create.invokeExact(opt, out), "sd_ctx_create");
-                ctx = out.get(ADDRESS, 0);
+                MemorySegment made = out.get(ADDRESS, 0);
+                try {
+                    Sd.check((int) Sd.ctx_set_file_access_callback.invokeExact(made, files.stub(arena), MemorySegment.NULL),
+                            "sd_ctx_set_file_access_callback");
+                } catch (Throwable t) {   // never a model that may open anything
+                    Sd.ctx_free.invokeExact(made);
+                    throw t;
+                }
+                ctx = made;
             } finally {
                 Sd.opt_free.invokeExact(opt);
             }
-        } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
+        } catch (Throwable t) {
+            arena.close();
+            if (t instanceof RuntimeException e) throw e;
+            throw new RuntimeException(t);
+        }
         var file = java.nio.file.Path.of(String.valueOf(options.getOrDefault("diffusion_model_path",
                 options.getOrDefault("model_path", "sd")))).getFileName();
         MemorySegment c = ctx;
@@ -344,12 +369,16 @@ public final class DiffusionModel implements AutoCloseable {
         });
     }
 
+    /** For a test. */
+    void denyAllForTest() { files.denyAll = true; }
+
     public List<BufferedImage> generate(Request r) { return thread.run(c -> generateOn(c, r)); }
 
     private List<BufferedImage> generateOn(Call call, Request r) {
         Map<String, Object> o = r.options();
         Sd.CALL.set(call);
         try (Arena tmp = Arena.ofConfined()) {
+            files.request(o, r.loras());
             MemorySegment opt = (MemorySegment) Sd.img_gen_opt_create.invokeExact();
             List<MemorySegment> owned = new ArrayList<>();
             try {
@@ -386,7 +415,7 @@ public final class DiffusionModel implements AutoCloseable {
                 Sd.opt_free.invokeExact(opt);
             }
         } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
-        finally { Sd.CALL.remove(); }
+        finally { files.requestDone(); Sd.CALL.remove(); }
     }
 
     /** sd_lora_t: { bool is_high_noise; float multiplier; const char* path; } */
@@ -413,6 +442,7 @@ public final class DiffusionModel implements AutoCloseable {
     private Video generateVideoOn(Call call, VideoRequest r) {
         Sd.CALL.set(call);
         try (Arena tmp = Arena.ofConfined()) {
+            files.request(r.extra(), List.of());
             MemorySegment opt = (MemorySegment) Sd.vid_gen_opt_create.invokeExact();
             List<MemorySegment> owned = new ArrayList<>();
             try {
@@ -446,7 +476,7 @@ public final class DiffusionModel implements AutoCloseable {
                 Sd.opt_free.invokeExact(opt);
             }
         } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
-        finally { Sd.CALL.remove(); }
+        finally { files.requestDone(); Sd.CALL.remove(); }
     }
 
     /** The sd.cpp video options for a request (its images and audio go in as tensors, not options). */
@@ -461,6 +491,7 @@ public final class DiffusionModel implements AutoCloseable {
         o.put("sample.guidance.txt_cfg", r.cfg());
         o.put("seed", r.seed());
         o.putAll(r.extra());
+        FileAccess.checkTexts(o);
         checkHires(o);
         return o;
     }
