@@ -1204,8 +1204,8 @@ const theme = 'vitesse-dark';
             }
             // The hero's fire: the loop loads only where it will play (not on phones, with reduced motion or Save-Data),
             // plays while the hero is in view and the page is showing, and fades in over the still photo once it's
-            // playing. The browser pauses it while the tab or window is hidden; coming back plays it again at once,
-            // rather than waiting for the next scroll or mouse move.
+            // playing. Chrome pauses and plays it with the tab by itself too. A window covered or on another workspace can
+            // still count as showing (as with Chrome on GNOME's Wayland): no visibilitychange then, so sync doesn't run.
             {
                 const video = document.querySelector<HTMLVideoElement>('.hero > .hero-fire');
                 const still = matchMedia('(prefers-reduced-motion: reduce), (max-width: 800px)');
