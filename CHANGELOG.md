@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Audio that is a single sample at the model's rate (3 samples at 44.1 kHz, say) is refused by `LlamaModel.chat` and
+  `chatJson`. It aborted the process (#205).
+
 ## 0.3.0 (2026-11-29)
 
 ### Changed
