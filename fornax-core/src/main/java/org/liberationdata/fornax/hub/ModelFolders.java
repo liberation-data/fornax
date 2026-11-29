@@ -29,7 +29,8 @@ import java.util.regex.Pattern;
  * </ol>
  * A folder that has a {@code models/} directory (ComfyUI's own root) is searched there too.
  *
- * <p>Before those, {@code D/<org>/<repo>/<file>} and {@code D/<repo>/<file>}, which say whose file it is. A projector
+ * <p>Before those, {@code D/<org>/<repo>/<file>} and {@code D/<repo>/<file>}, which say whose file it is
+ * (D may itself be the {@code <repo>} folder). A projector
  * whose name doesn't say which model it is for ({@code mmproj-F16.gguf}, which several repos have) is looked for only
  * there: by its name alone, one model would get another's.
  */
@@ -110,7 +111,7 @@ public final class ModelFolders {
         List<String> candidates = new ArrayList<>();
         if (repo != null) {
             candidates.add(repo + "/" + file);
-            candidates.add(repo.substring(repo.lastIndexOf('/') + 1) + "/" + file);
+            candidates.add(name(repo) + "/" + file);
         }
         if (!nameless(file)) {
             String name = file.substring(file.lastIndexOf('/') + 1);
@@ -121,6 +122,7 @@ public final class ModelFolders {
             for (String f : folders) candidates.add(f + "/" + name);
         }
         for (Path d : dirs) {
+            if (repo != null && d.endsWith(name(repo)) && Files.isRegularFile(d.resolve(file))) return Optional.of(d.resolve(file));
             for (Path base : Files.isDirectory(d.resolve("models")) ? List.of(d, d.resolve("models")) : List.of(d)) {
                 for (String c : candidates) {
                     Path p = base.resolve(c);
@@ -130,4 +132,6 @@ public final class ModelFolders {
         }
         return Optional.empty();
     }
+
+    private static String name(String repo) { return repo.substring(repo.lastIndexOf('/') + 1); }
 }

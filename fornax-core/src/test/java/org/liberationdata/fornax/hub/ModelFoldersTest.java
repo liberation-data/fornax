@@ -60,6 +60,15 @@ class ModelFoldersTest {
         assertEquals(Optional.of(byRepo), folders.find(other));
     }
 
+    @Test void aModelFolderMayItselfBeTheRepos() throws Exception {
+        Part medgemma = ModelCatalog.require("medgemma-4b").part("mmproj").orElseThrow();
+        Path p = file("medgemma-1.5-4b-it-GGUF/mmproj-F16.gguf");
+        var folders = new ModelFolders(List.of(p.getParent()));
+        assertEquals(Optional.of(p), folders.find(medgemma));
+        assertEquals(Optional.empty(), folders.find(Part.of("mmproj", "unsloth/4b-it-GGUF", "mmproj-F16.gguf")));
+        assertEquals(Optional.empty(), folders.find("mmproj", "mmproj-F16.gguf"));
+    }
+
     @Test void aProjectorNamedForItsModelIsStillFoundByName() throws Exception {
         Path p = file("clip/mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf");
         assertEquals(Optional.of(p), new ModelFolders(List.of(dir)).find(ModelCatalog.require("qwen3-vl-4b").part("mmproj").orElseThrow()));

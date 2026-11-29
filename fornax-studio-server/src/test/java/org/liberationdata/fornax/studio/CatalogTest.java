@@ -193,6 +193,21 @@ class CatalogTest {
         assertEquals(its, catalog.find("vision:medgemma-4b").orElseThrow().path("mmproj"));
     }
 
+    @Test void aModelFolderWhoseNameOnlyEndsInTheReposIsntIt() throws Exception {
+        var w = LlamaModel.Weights.MEDGEMMA_4B;
+        file(w.repo, "a", w.modelFile, 4);
+        Path folder = Files.createDirectories(root.resolve("my-" + w.repo.substring(w.repo.indexOf('/') + 1)));
+        Files.write(folder.resolve(w.mmprojFile), new byte[1]);
+        assertNull(new Catalog(root, List.of(folder)).find("vision:medgemma-4b").orElseThrow().path("mmproj"));
+    }
+
+    @Test void aModelFolderMayItselfBeTheRepos() throws Exception {
+        var w = LlamaModel.Weights.MEDGEMMA_4B;
+        Path folder = Files.createDirectories(root.resolve(w.repo));
+        Path its = Files.write(folder.resolve(w.mmprojFile), new byte[1]);
+        assertEquals(its, new Catalog(root, List.of(folder)).find("vision:medgemma-4b").orElseThrow().path("mmproj"));
+    }
+
     /** The Models window (Pulls) and the Inspect window (Catalog) agree on a repo's folder: a ComfyUI root's models/ has it too. */
     @Test void aProjectorTheHubFindsInAModelFolderIsTheCatalogs() throws Exception {
         var w = LlamaModel.Weights.MEDGEMMA_4B;
