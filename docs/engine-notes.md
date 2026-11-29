@@ -104,11 +104,16 @@ class on `SingleModelEngine`. Its bindings test is `SingleModelEngine.bind("forn
   36,456 keys too. `native/patches/*/0004-vulkan-fa-f32-output-accumulator.patch` makes `O_TYPE` follow `ACC_TYPE` (f32
   unless f16 accumulation is allowed) on the scalar, coopmat1 and coopmat2 paths, in every engine's ggml (all six
   carried the f16 accumulator; in llama.cpp's newer coopmat1 the patch also stops packing PV tiles into f16 pairs).
-  After it a 257-frame Vulkan render matches HIP (PSNR 25.3 against 21.8 before, audio correlation 0.58 against 0.04).
-  On the 8060S the wider accumulator costs nothing measurable: a 97-frame two-stage render (672×448 → 1344×896) took
-  1,120.9 s against 1,118.3 s (refine steps 150.9 s against 150.5 s), and llama.cpp prompt processing on Qwen3-0.6B
-  (`llama-bench -fa 1`) ran at 8,065 against 8,082 tokens/s at 4k and 5,999 against 6,016 at 8k. Upstream
-  ggml-org/llama.cpp master still has the f16 accumulator (2026-11-28).
+  After it a 257-frame Vulkan render shows HIP's scene, sharp, though not the same frames, and the audio correlation
+  with HIP is 0.58 (0.04 before). SSIM and PSNR don't settle it: the fixed clip's SSIM against HIP (0.766) is what the
+  broken 313-frame clip scored, and luma PSNR went from 21.8 to 25.3 dB. 313 frames has not been rendered since the fix.
+  The standalone repro on the real inputs ran on the scalar path only; coopmat1 is covered by that render and the
+  in-render node check, and coopmat2 is untested. **Speed is not settled.** One 97-frame two-stage render each way took
+  1,120.9 s against 1,118.3 s, but a CPU job ran beside the first. On llama.cpp master (115deee8e; Qwen3-0.6B,
+  `llama-bench -fa 1`, 4 interleaved passes) scalar prompt processing at depth 16384 was 3 to 23% slower in every pass
+  (about 16% on average), and coopmat1 generation at depth 4096 without the flip shader 2 to 7% slower. Most other
+  prefill differences swung between -50% and +42%, too noisy to read. Upstream ggml-org/llama.cpp master still has the
+  f16 accumulator (2026-11-28).
 
   How it was found, for next time: the per-block CPU recompute from the GPU's own inputs was too noisy to tell (HIP
   against the CPU differs as much), and the first checks only looked at the video stream. Feeding one backend's dumped

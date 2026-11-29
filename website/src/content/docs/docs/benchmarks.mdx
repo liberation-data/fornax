@@ -130,7 +130,7 @@ doesn't fit the 32 GB Mac. Vulkan ran with 8 graph nodes a submission (`fornax.v
 each submission under amdgpu's 2 s compute timeout. At larger sizes, Vulkan loses the device; see
 [Video: long clips](/docs/guides/video/#long-clips). HIP has no such timeout.
 
-The per-frame PSNR is low (22.4 dB mean). For scale, #112's hazy Vulkan clip scored 21.8 dB against HIP, and the fixed
+The per-frame PSNR is low (22.4 dB mean). For scale, #112's hazy Vulkan clip scored 21.8 dB against HIP (luma only), and the fixed
 one 25.3 dB, at 257 frames and a larger size, so this figure alone can't tell a different clip from a broken one.
 Looked at frame by frame, the two clips show the same scene with the camera placed a little differently, and neither
 shows haze: different, not broken, by eye. The middle frame, Vulkan then HIP:

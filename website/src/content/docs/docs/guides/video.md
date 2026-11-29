@@ -175,7 +175,8 @@ same output, by default only on Vulkan (`SD_FA_CHUNK_FLOPS`, `SD_FF_CHUNK_FLOPS`
 Long clips used to come out wrong on Vulkan: from 257 frames at 1344×896 the two-stage recipe gave a hazy, mottled
 clip and the sound was off ([#112](https://github.com/liberation-data/fornax/issues/112)). A flash-attention sum
 overflowed 16-bit floats in the cross-attention between sound and picture. Fornax's engines now keep that sum in 32-bit
-floats, and a 257-frame Vulkan render matches HIP, at no measurable cost in speed.
+floats, and a 257-frame Vulkan render comes out sharp, with the same scene as HIP's. The fix can slow attention; how
+much isn't settled yet.
 
 HIP (ROCm) is still the better backend for long clips. It doesn't have that timeout: its work goes through user
 queues that the timeout doesn't cover. It was also about 2.7× faster per LTX step on the Radeon 8060S (44 s against
