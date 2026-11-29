@@ -58,7 +58,7 @@ public final class ModelFolders {
 
     /** A projector's name with nothing of its model in it: mmproj.gguf, mmproj-F16.gguf, mmproj-model-Q8_0.gguf. */
     private static final Pattern NAMELESS_PROJECTOR =
-            Pattern.compile("mmproj([-_.](model|bf16|f16|f32|q\\d+(_[0-9a-z]+)*))*\\.gguf", Pattern.CASE_INSENSITIVE);
+            Pattern.compile("mmproj([-_.](model|bf16|fp?16|fp?32|q\\d+(_[0-9a-z]+)*))*\\.gguf", Pattern.CASE_INSENSITIVE);
 
     private final List<Path> dirs;
 
@@ -96,11 +96,17 @@ public final class ModelFolders {
         return NAMELESS_PROJECTOR.matcher(file.substring(file.lastIndexOf('/') + 1)).matches();
     }
 
+    /** For a message that s is missing: where to put it in these folders, when its name alone doesn't find it; else "". */
+    String whereToPut(Source s) {
+        return dirs.isEmpty() || !nameless(s.file()) ? "" : " In a model folder, put it at " + s.repo() + "/" + s.file()
+                + ": other models' projectors have its name, so that alone doesn't find it.";
+    }
+
     /** The file {@code file} (a path in a repo) for a part in {@code role}, by the search order above, its repo unknown. */
     public Optional<Path> find(String role, String file) { return find(role, null, file); }
 
     /** The file {@code file} of {@code repo} (null when unknown) for a part in {@code role}, by the search order above. */
-    public Optional<Path> find(String role, String repo, String file) {
+    private Optional<Path> find(String role, String repo, String file) {
         List<String> candidates = new ArrayList<>();
         if (repo != null) {
             candidates.add(repo + "/" + file);

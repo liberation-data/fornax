@@ -193,6 +193,19 @@ class CatalogTest {
         assertEquals(its, catalog.find("vision:medgemma-4b").orElseThrow().path("mmproj"));
     }
 
+    /** The Models window (Pulls) and the Inspect window (Catalog) agree: a ComfyUI root is searched in its models/. */
+    @Test void aProjectorTheHubFindsInAModelFolderIsTheCatalogs() throws Exception {
+        var w = LlamaModel.Weights.MEDGEMMA_4B;
+        Path folder = root.resolve("ComfyUI");
+        Path its = Files.createDirectories(folder.resolve("models").resolve(w.repo)).resolve(w.mmprojFile);
+        Files.write(its, new byte[1]);
+        var catalog = new Catalog(root, List.of(folder));
+        var hub = org.liberationdata.fornax.hub.FornaxHub.builder().cacheRoot(root)
+                .modelFolders(new org.liberationdata.fornax.hub.ModelFolders(List.of(folder))).build();
+        assertEquals(its, hub.find(w.repo, w.mmprojFile).orElseThrow());
+        assertEquals(its, catalog.find("vision:medgemma-4b").orElseThrow().path("mmproj"));
+    }
+
     @Test void ltxWithoutItsAudioVaeIsAnotherModel() throws Exception {
         var ltx = new Catalog(root).find("video:ltx-2.5-distilled").orElseThrow();
         assertEquals(Catalog.Kind.video, ltx.kind());

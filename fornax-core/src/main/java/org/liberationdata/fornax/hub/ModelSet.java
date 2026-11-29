@@ -42,7 +42,8 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
             Objects.requireNonNull(repo, "repo");
             Objects.requireNonNull(file, "file");
             if (revision == null || revision.isBlank()) revision = "main";
-            if (!repo.matches("[\\w.-]+/[\\w.-]+")) throw new IllegalArgumentException("not an org/name repo: " + repo);
+            if (!repo.matches("(?!\\.{1,2}/)[\\w.-]+/(?!\\.{1,2}$)[\\w.-]+"))   // it names folders, so no . or ..
+                throw new IllegalArgumentException("not an org/name repo: " + repo);
             if (file.startsWith("/") || file.contains("..")) throw new IllegalArgumentException("not a path in a repo: " + file);
             if (revision.startsWith("/") || revision.contains("..") || revision.contains("\\"))   // it names refs/<revision>
                 throw new IllegalArgumentException("not a revision: " + revision);

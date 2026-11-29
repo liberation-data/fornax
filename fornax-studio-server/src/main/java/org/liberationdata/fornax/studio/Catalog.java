@@ -101,8 +101,8 @@ final class Catalog {
     Catalog(Path root) { this(root, List.of()); }
 
     /**
-     * Model folders are searched after the Hugging Face cache, each for a part's file at its path in the repo (as
-     * ComfyUI's models folder keeps them: diffusion_models/…, text_encoders/…, vae/…).
+     * Model folders are searched after the Hugging Face cache, each for a part's file in a folder named for its repo, then
+     * at its path in the repo (as ComfyUI's models folder keeps them: diffusion_models/…, text_encoders/…, vae/…).
      */
     Catalog(Path root, List<Path> folders) { this.root = root; this.folders = List.copyOf(folders); }
 
@@ -326,8 +326,13 @@ final class Catalog {
 
     /** In a folder named for its repo, or at its path in the repo unless its name could be another model's. */
     private Path inFolders(String repo, String file) {
-        List<String> places = new ArrayList<>(List.of(repo + "/" + file, repo.substring(repo.lastIndexOf('/') + 1) + "/" + file));
-        if (!org.liberationdata.fornax.hub.ModelFolders.nameless(file)) places.add(file);
+        String name = repo.substring(repo.lastIndexOf('/') + 1);
+        List<String> places = new ArrayList<>();
+        for (String base : List.of("", "models/")) {   // ComfyUI's own root keeps its files in models/
+            places.add(base + repo + "/" + file);
+            places.add(base + name + "/" + file);
+        }
+        if (!ModelFolders.nameless(file)) places.add(file);
         for (Path d : folders) {
             for (String place : places) {
                 Path p = d.resolve(place);

@@ -131,13 +131,16 @@ public final class FornaxHub {
     public Map<String, Path> require(ModelSet set) {
         Map<String, Path> out = new LinkedHashMap<>();
         List<String> missing = new ArrayList<>();
+        String where = "";
         for (Part p : set.parts()) {
             Optional<Path> f = find(p);
-            if (f.isPresent()) out.put(p.role(), f.get()); else missing.add(p.role() + " (" + p.primary().repo() + " " + p.primary().file() + ")");
+            if (f.isPresent()) { out.put(p.role(), f.get()); continue; }
+            missing.add(p.role() + " (" + p.primary().repo() + " " + p.primary().file() + ")");
+            where += folders.whereToPut(p.primary());
         }
         if (!missing.isEmpty()) throw new IllegalStateException(set.id() + " is missing " + String.join(", ", missing)
                 + " in " + cache.root() + (folders.dirs().isEmpty() ? "" : " and " + folders.dirs())
-                + ". Pull it with FornaxHub.pull, or `fornax pull " + set.id() + "`.");
+                + ". Pull it with FornaxHub.pull, or `fornax pull " + set.id() + "`." + where);
         return out;
     }
 
@@ -282,7 +285,7 @@ public final class FornaxHub {
                 continue;
             }
             if (offline) throw new HubException(Reason.OFFLINE, s.repo(), set.id() + ": " + s.repo() + " " + s.file()
-                    + " is not on disk, and HF_HUB_OFFLINE is set.");
+                    + " is not on disk, and HF_HUB_OFFLINE is set." + folders.whereToPut(s));
             listener.progress(new PullProgress(set, p, i, parts.size(), Phase.CHECKING, 0, -1, 0, -1, 0));
             RemoteFile rf = http.head(s, cancel);
             if (s.sha256() != null && !s.sha256().equals(rf.etag()))   // the download is checked against rf's etag: so, this

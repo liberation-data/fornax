@@ -182,6 +182,8 @@
 - Vulkan flash attention keeps its output accumulator in f32, which fixes hazy long LTX clips (#112, #169).
 - A Vulkan build with no Vulkan GPU is refused on Windows too, unless `fornax.allowCpu` is set (#144).
 - ACE-Step's LM cache is cleared between songs, so a request repeats in one process (#176).
+- A model folder's `mmproj-F16.gguf`, or another projector whose name doesn't say its model, is used only from a folder
+  named for its repo, so one model never loads another's (#186).
 
 ### Removed
 
