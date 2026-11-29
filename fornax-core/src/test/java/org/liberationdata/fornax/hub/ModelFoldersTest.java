@@ -46,6 +46,38 @@ class ModelFoldersTest {
         assertEquals(Optional.of(vae), new ModelFolders(List.of(dir)).find("vae", "model.safetensors"));
     }
 
+    @Test void aProjectorWhoseNameDoesntSayItsModelIsFoundOnlyUnderItsRepo() throws Exception {
+        var folders = new ModelFolders(List.of(dir));
+        Part medgemma = ModelCatalog.require("medgemma-4b").part("mmproj").orElseThrow();   // mmproj-F16.gguf
+        Part other = Part.of("mmproj", "unsloth/other-GGUF", "mmproj-F16.gguf");
+        for (String f : List.of("", "clip/", "text_encoders/", "models/", "models/clip_vision/")) file(f + "mmproj-F16.gguf");
+        assertEquals(Optional.empty(), folders.find(medgemma));   // whose is it?
+        assertEquals(Optional.empty(), folders.find("mmproj", "mmproj-F16.gguf"));
+        Path its = file("unsloth/medgemma-1.5-4b-it-GGUF/mmproj-F16.gguf");
+        assertEquals(Optional.of(its), folders.find(medgemma));
+        assertEquals(Optional.empty(), folders.find(other));
+        Path byRepo = file("models/other-GGUF/mmproj-F16.gguf");
+        assertEquals(Optional.of(byRepo), folders.find(other));
+    }
+
+    @Test void aProjectorNamedForItsModelIsStillFoundByName() throws Exception {
+        Path p = file("clip/mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf");
+        assertEquals(Optional.of(p), new ModelFolders(List.of(dir)).find(ModelCatalog.require("qwen3-vl-4b").part("mmproj").orElseThrow()));
+    }
+
+    @Test void itsRepoFolderComesFirstForAnyFile() throws Exception {
+        file("vae/v.safetensors");
+        Path p = file("org/repo/vae/v.safetensors");
+        assertEquals(Optional.of(p), new ModelFolders(List.of(dir)).find(Part.of("vae", "org/repo", "vae/v.safetensors")));
+    }
+
+    @Test void whichProjectorNamesSayNothing() {
+        for (String n : List.of("mmproj.gguf", "mmproj-F16.gguf", "mmproj-BF16.gguf", "a/mmproj-f32.gguf", "mmproj-Q8_0.gguf",
+                "mmproj-Q4_K_M.gguf", "mmproj-model-f16.gguf", "MMPROJ-F16.GGUF")) assertTrue(ModelFolders.nameless(n), n);
+        for (String n : List.of("mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf", "mmproj-OCRia-1-f16.gguf", "PaddleOCR-VL-1.6-GGUF-mmproj.gguf",
+                "mmproj-F16.safetensors", "model-Q8_0.gguf", "mmproj-Q8_0/model.gguf")) assertFalse(ModelFolders.nameless(n), n);
+    }
+
     @Test void readsFornaxsSettingAndStudiosOld() {
         String a = dir.resolve("a").toString(), b = dir.resolve("b").toString(), c = dir.resolve("c").toString();
         try {

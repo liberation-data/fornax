@@ -181,6 +181,18 @@ class CatalogTest {
         }
     }
 
+    @Test void aModelFoldersProjectorIsAModelsOnlyUnderItsRepo() throws Exception {
+        var w = LlamaModel.Weights.MEDGEMMA_4B;   // mmproj-F16.gguf, as other repos' projectors are named
+        file(w.repo, "a", w.modelFile, 4);
+        Path folder = Files.createDirectories(root.resolve("folder"));
+        Files.write(folder.resolve(w.mmprojFile), new byte[1]);
+        var catalog = new Catalog(root, List.of(folder));
+        assertFalse(catalog.find("vision:medgemma-4b").orElseThrow().available());
+        Path its = Files.createDirectories(folder.resolve(w.repo)).resolve(w.mmprojFile);
+        Files.write(its, new byte[1]);
+        assertEquals(its, catalog.find("vision:medgemma-4b").orElseThrow().path("mmproj"));
+    }
+
     @Test void ltxWithoutItsAudioVaeIsAnotherModel() throws Exception {
         var ltx = new Catalog(root).find("video:ltx-2.5-distilled").orElseThrow();
         assertEquals(Catalog.Kind.video, ltx.kind());
