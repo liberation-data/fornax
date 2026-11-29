@@ -1,0 +1,185 @@
+# Temporary (#202): ASan/UBSan on Linux and macOS, and a loop of the Windows CPU generate step. Not for main.
+name: Probe 202
+on:
+  push:
+    branches: [probe-202]
+permissions:
+  contents: read
+jobs:
+  asan:
+    name: asan (${{ matrix.os }}, openmp=${{ matrix.openmp }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, openmp: 'ON' }
+          - { os: ubuntu-24.04, openmp: 'OFF' }   # as the Windows build
+          - { os: macos-latest, openmp: 'OFF' }
+    env:
+      SAN: -fsanitize=address,undefined -fsanitize-recover=address,undefined -fno-omit-frame-pointer -g1
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - name: Machine
+        run: |
+          uname -a; git rev-parse HEAD; c++ --version
+          (lscpu || sysctl -n machdep.cpu.brand_string hw.ncpu) | head -30
+      - name: Positive control, before anything is built
+        run: |
+          c++ $SAN -O2 .github/probe/overflow.cpp -o overflow
+          ASAN_OPTIONS=halt_on_error=0 ./overflow > control.log 2>&1 || true
+          cat control.log
+          grep -q 'AddressSanitizer: heap-buffer-overflow' control.log
+      - name: Build llama (sanitized)
+        run: |
+          set -e
+          [ "$(uname)" = Linux ] && { sudo apt-get update -qq; sudo apt-get install -y -qq ninja-build; }
+          [ "$(uname)" = Darwin ] && { command -v ninja || brew install -q ninja; EXTRA="-DGGML_METAL=OFF -DGGML_ACCELERATE=OFF -DGGML_BLAS=OFF"; }
+          export CFLAGS="$SAN" CXXFLAGS="$SAN"
+          CXX="c++ $SAN" CMAKE_EXTRA="-DGGML_OPENMP=${{ matrix.openmp }} $EXTRA" bash -x native/build.sh cpu llama
+          git -C engines-src/llama.cpp rev-parse HEAD; git -C engines-src/llama.cpp status --short
+      - name: Flags in effect
+        run: |
+          b=engines-src/llama.cpp/build-cpu
+          grep -E 'CMAKE_(C|CXX)_FLAGS|CMAKE_BUILD_TYPE|GGML_(OPENMP|NATIVE|METAL|BLAS)\b' $b/CMakeCache.txt || true
+          echo "CXX command for llama-context:"; ninja -C $b -t commands | grep -E 'llama-context\.cpp' | head -1
+          echo "C command for ggml-cpu:"; ninja -C $b -t commands | grep -E 'ggml-cpu\.c(\.o)?( |$)' | head -1
+          for a in $(find $b -name '*.a'); do echo "$a: $(nm $a 2>/dev/null | grep -c '__asan_report' || true) __asan_report, $(nm $a 2>/dev/null | grep -c '__ubsan_handle' || true) __ubsan_handle references"; done
+          f=$(ls build/native/*/libfornax_llama.*); ls -l $f; nm -u $f | grep -cE '__asan_report'
+      - name: Models
+        run: |
+          u=https://huggingface.co/ggml-org/models/resolve/main
+          curl -fsSL --retry 3 -o stories.gguf $u/tinyllamas/stories15M-q4_0.gguf
+          curl -fsSL --retry 3 -o bert.gguf $u/bert-bge-small/ggml-model-f16.gguf || echo "::warning::no embedding model"
+          ls -l *.gguf
+      - name: Loop
+        run: |
+          f=$(ls $PWD/build/native/*/libfornax_llama.*)
+          c++ -std=c++17 $SAN -O1 .github/probe/harness.cpp -Ifornax-llama/native $f -lpthread -o harness -Wl,-rpath,$(dirname $f)
+          # this harness binary too must detect an overflow: the loop is only evidence if it can
+          L=1; [ "$(uname)" = Darwin ] && L=0
+          export ASAN_OPTIONS=halt_on_error=0:detect_leaks=$L:strict_string_checks=1:detect_stack_use_after_return=1:check_initialization_order=1:alloc_dealloc_mismatch=1
+          export UBSAN_OPTIONS=print_stacktrace=1
+          rc=0; FORNAX_VERBOSE= ; unset FORNAX_VERBOSE
+          if [ -s bert.gguf ]; then e=bert.gguf; else e=; fi
+          time ./harness stories.gguf 60 $e > harness.log 2>&1 || rc=$?
+          echo "ASAN_OPTIONS=$ASAN_OPTIONS"; echo "exit $rc"
+          grep -E '^(DONE|HARNESS|NO |text|chat|embed|first|batch)' harness.log | head -30
+          echo "ASan reports: $(grep -c 'ERROR: AddressSanitizer' harness.log); LSan: $(grep -c 'ERROR: LeakSanitizer' harness.log); UBSan: $(grep -c 'runtime error' harness.log)"
+          echo "-- distinct UBSan"; grep 'runtime error' harness.log | sed -E 's/0x[0-9a-f]+/0xN/g' | sort | uniq -c | sort -rn | head -40
+          echo "-- log, first 300 lines of sanitizer output"; grep -vE '^(DONE|text)' harness.log | head -300
+          grep -q 'HARNESS FINISHED' harness.log
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: asan-${{ matrix.os }}-openmp-${{ matrix.openmp }}
+          path: |
+            harness.log
+            control.log
+            engines-src/llama.cpp/build-cpu.*.log
+          retention-days: 7
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: Keep line endings as committed
+        shell: pwsh
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-vulkan-devel
+            mingw-w64-ucrt-x86_64-shaderc
+            mingw-w64-ucrt-x86_64-spirv-headers
+      - name: Build the engines (llama only)
+        run: |
+          git config --global core.autocrlf false
+          git rev-parse HEAD; gcc --version | head -1; pacman -Q | grep -E 'ucrt-x86_64-(gcc|crt|winpthreads)'
+          grep -m1 'model name' /proc/cpuinfo; nproc
+          native/build.sh cpu llama
+          git -C engines-src/llama.cpp rev-parse HEAD
+          grep -E 'GGML_(OPENMP|NATIVE)\b|CMAKE_(C|CXX)_FLAGS' engines-src/llama.cpp/build-cpu/CMakeCache.txt || true
+          ls -l build/native/windows-x86_64-cpu
+          mkdir -p control && g++ -O0 -static .github/probe/overflow.cpp -o control/java.exe
+      - name: Set up Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 25
+      - name: Loop
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $gguf = "$env:RUNNER_TEMP/models/stories15M-q4_0.gguf"
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/models", logs, dumps | Out-Null
+          curl.exe -fsSL --retry 3 -o $gguf https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories15M-q4_0.gguf
+          (Get-Item $gguf).Length
+          ./gradlew --no-daemon :fornax-core:jar :fornax-llama:jar
+          $jar = { param($m) (Get-ChildItem "$m/build/libs/$m-*.jar" | Where-Object { $_.Name -notmatch 'sources|javadoc' } | Select-Object -First 1).FullName }
+          $cp = (& $jar fornax-core) + ';' + (& $jar fornax-llama)
+          $env:FORNAX_VERBOSE = '1'
+          java -version
+          # minidumps of a fastfail (0xC0000374 writes no hs_err)
+          $k = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\java.exe'
+          New-Item $k -Force | Out-Null
+          New-ItemProperty $k DumpFolder -PropertyType ExpandString -Value "$PWD\dumps" -Force | Out-Null
+          New-ItemProperty $k DumpType -PropertyType DWord -Value 1 -Force | Out-Null
+          New-ItemProperty $k DumpCount -PropertyType DWord -Value 10 -Force | Out-Null
+          function Batch($name, $n, $minutes) {
+            $codes = @(); $t0 = Get-Date
+            for ($i = 1; $i -le $n; $i++) {
+              if (((Get-Date) - $t0).TotalMinutes -gt $minutes) { Write-Output "${name}: stopped at its time limit after $($i-1) of $n"; break }
+              $log = "logs/$name-$i.log"
+              java --enable-native-access=ALL-UNNAMED "-Dfornax.library.path=$PWD/build/native/windows-x86_64-cpu" -cp $cp .github/scripts/GenerateOnce.java $gguf 0 > $log 2>&1
+              $rc = $LASTEXITCODE; $codes += $rc
+              $in = [bool](Select-String -Path $log -Pattern '^in process: ' -Quiet); $iso = [bool](Select-String -Path $log -Pattern '^isolated: ' -Quiet)
+              Write-Output ("{0} {1}: exit {2} (0x{2:X8}) in-process line {3}, isolated line {4}" -f $name, $i, $rc, $in, $iso)
+              if ($rc -ne 0) { Get-Content $log -Tail 40 }
+            }
+            $bad = @($codes | Where-Object { $_ -ne 0 }).Count
+            Write-Output "RESULT ${name}: $bad failures / $($codes.Count) runs in $([int]((Get-Date)-$t0).TotalSeconds) s; codes: $(($codes | Group-Object | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ', ')"
+          }
+          Write-Output '-- control without page heap'; & "$PWD/control/java.exe"; Write-Output ("control exit 0x{0:X8}" -f $LASTEXITCODE)
+          Batch plain 100 50
+          $gf = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\gflags.exe' -ErrorAction SilentlyContinue
+          if ($gf) { Write-Output "gflags: $($gf.FullName)"; & $gf.FullName /p /enable java.exe /full }
+          else {
+            Write-Output 'gflags.exe: NOT on this runner; setting the registry values it would'
+            $i = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\java.exe'
+            New-Item $i -Force | Out-Null
+            New-ItemProperty $i GlobalFlag -PropertyType String -Value '0x02000000' -Force | Out-Null
+            New-ItemProperty $i PageHeapFlags -PropertyType String -Value '0x3' -Force | Out-Null
+            New-ItemProperty $i VerifierFlags -PropertyType DWord -Value 1 -Force | Out-Null
+          }
+          reg query 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\java.exe' /s
+          Write-Output '-- control with page heap (must fail)'; & "$PWD/control/java.exe"; Write-Output ("control exit 0x{0:X8}" -f $LASTEXITCODE)
+          Batch pageheap 60 60
+          Copy-Item hs_err*.log logs -ErrorAction SilentlyContinue
+          Write-Output "hs_err: $(@(Get-ChildItem hs_err*.log -ErrorAction SilentlyContinue).Count), dumps: $(@(Get-ChildItem dumps).Count)"
+          Get-ChildItem hs_err*.log -ErrorAction SilentlyContinue | Select-Object -First 3 | ForEach-Object { Get-Content $_ -TotalCount 90 }
+          exit 0
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-loop
+          path: |
+            logs/
+            dumps/
+            hs_err*.log
+            build/native/windows-x86_64-cpu/
+          retention-days: 7
