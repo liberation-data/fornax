@@ -4,6 +4,9 @@
 
 - Fornax Studio's model list reads `FORNAX_MODEL_DIRS` and `fornax.modelDirs`, the documented model-folder settings; it
   read only Studio's earlier names. Folders set by several names are now all searched, in the documented order.
+- `NativeLibrary.gpuRuntime(Path)` says which GPU runtime a library file is built for (Vulkan, HIP, CUDA or Metal), without
+  loading it. Fornax Studio's `/api/health` gives those of its llama.cpp and stable-diffusion.cpp (`gpuBackend`, null until
+  they are read, or if none is found), and Fornax's version (`fornaxVersion`).
 
 ## 0.3.2 (2026-11-30)
 

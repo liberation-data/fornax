@@ -18,6 +18,8 @@ import java.util.Base64;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -89,6 +91,81 @@ class StudioServerTest {
         }
         assertNotNull(found, "no " + name + " event in:\n" + stream);
         return found;
+    }
+
+    @Test void healthSaysWhichGpuRuntimeTheLibrariesAreBuiltFor(@TempDir Path dir) throws Exception {
+        assertTrue(Json.object(call("GET", "/api/health", null).body()).keySet().containsAll(List.of("fornaxVersion", "gpuBackend")));
+        String before = System.getProperty("fornax.library.path");
+        try {
+            Files.writeString(dir.resolve(System.mapLibraryName("fornax_llama")), "\0libvulkan.so.1\0");
+            System.setProperty("fornax.library.path", dir.toString());
+            assertEquals("Vulkan", StudioServer.gpuBackend(List.of("fornax_llama", "stable-diffusion")));
+            Files.writeString(dir.resolve(System.mapLibraryName("stable-diffusion")), "\0libamdhip64.so.7\0");
+            assertEquals("HIP (ROCm), Vulkan", StudioServer.gpuBackend(List.of("fornax_llama", "stable-diffusion")));
+            // what isn't a full path, or a path at all, is refused when an engine loads; health answers all the same
+            System.setProperty("fornax.library.path", "natives");
+            assertNull(StudioServer.gpuBackend(List.of("fornax_llama")));
+            System.setProperty("fornax.library.path", "\0");
+            assertNull(StudioServer.gpuBackend(List.of("fornax_llama")));
+            assertEquals(200, call("GET", "/api/health", null).statusCode());
+            System.setProperty("fornax.library.path", dir.toString());
+            var fresh = new StudioServer(studio, 0);
+            fresh.start();
+            try {
+                Object backend = null;
+                for (long end = System.nanoTime() + 20_000_000_000L; backend == null && System.nanoTime() < end; Thread.sleep(10))
+                    backend = Json.object(health(client, fresh).body()).get("gpuBackend");
+                assertEquals("HIP (ROCm), Vulkan", backend);
+            } finally {
+                fresh.stop();
+            }
+        } finally {
+            if (before == null) System.clearProperty("fornax.library.path");
+            else System.setProperty("fornax.library.path", before);
+        }
+    }
+
+    private static HttpResponse<String> health(HttpClient client, StudioServer s) throws Exception {
+        return client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + s.port() + "/api/health"))
+                .timeout(Duration.ofSeconds(5)).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    @Test void healthAnswersWhenReadingTheLibrariesFails() throws Exception {
+        var read = new CountDownLatch(1);
+        var failed = new StudioServer(studio, 0);
+        try {
+            failed.start(() -> {
+                read.countDown();
+                throw new ExceptionInInitializerError("no linker");
+            });
+            assertTrue(read.await(20, TimeUnit.SECONDS));
+            for (int i = 0; i < 5; i++, Thread.sleep(20)) {   // the failure is recorded just after it is thrown
+                var r = health(client, failed);
+                assertEquals(200, r.statusCode(), r.body());
+                assertNull(Json.object(r.body()).get("gpuBackend"));
+            }
+        } finally {
+            failed.stop();
+        }
+    }
+
+    @Test void healthAnswersAndTheServerStopsWhileTheLibrariesAreRead() throws Exception {
+        var go = new CountDownLatch(1);
+        var slow = new StudioServer(studio, 0);
+        try {
+            // the wait ends by itself, so that no failure here leaves a thread behind or the build waiting
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> slow.start(() -> {
+                try { return go.await(60, TimeUnit.SECONDS) ? "Vulkan" : "never read"; }
+                catch (InterruptedException e) { return "interrupted"; }
+            }));
+            var answer = Json.object(health(client, slow).body());
+            assertTrue(answer.containsKey("gpuBackend"));
+            assertNull(answer.get("gpuBackend"));
+            assertTimeoutPreemptively(Duration.ofSeconds(10), slow::stop);
+        } finally {
+            go.countDown();
+            slow.stop();
+        }
     }
 
     @Test void healthAndCatalogue() throws Exception {
