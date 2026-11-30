@@ -1,6 +1,5 @@
 package org.liberationdata.fornax.studio;
 
-import java.awt.Color;
 import java.awt.color.ColorSpace;
 import java.awt.image.BufferedImage;
 import java.nio.charset.StandardCharsets;
@@ -161,7 +160,6 @@ final class Keyframe {
         boolean turned = orientation >= 5;
         var out = new BufferedImage(turned ? h : w, turned ? w : h, img.getColorModel().hasAlpha() ? BufferedImage.TYPE_INT_ARGB : BufferedImage.TYPE_INT_RGB);
         var g = out.createGraphics();
-        g.setBackground(new Color(0, true));
         g.drawImage(img, switch (orientation) {
             case 2 -> new java.awt.geom.AffineTransform(-1, 0, 0, 1, w, 0);
             case 3 -> new java.awt.geom.AffineTransform(-1, 0, 0, -1, w, h);

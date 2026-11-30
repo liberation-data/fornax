@@ -398,6 +398,30 @@ class StudioServerTest {
         assertTrue(r.body().contains("too small"), r.body());
     }
 
+    /** The stub, as the engine would not, fails on a first frame of another size. */
+    @Test void theEngineHasTheFirstFrameAtItsOwnSize() throws Exception {
+        assumeTrue(hasFfmpeg(), "no ffmpeg on the PATH");
+        for (boolean twoStage : new boolean[]{false, true}) {
+            String s = call("POST", "/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"x\", \"width\": 144,"
+                    + "\"height\": 128, \"frames\": 9, \"fps\": 8, \"steps\": 1, \"twoStage\": " + twoStage
+                    + ", \"image\": \"" + pngDataUrl(300, 200) + "\"}").body();
+            assertEquals(9L, event(s, "done").get("frames"), s);
+        }
+    }
+
+    /** Two-stage's goes through H.264, as LTX was trained; one pass's doesn't. */
+    @Test void twoStagesFirstFrameIsCompressed() throws Exception {
+        assumeTrue(hasFfmpeg(), "no ffmpeg on the PATH");
+        var noise = new java.awt.image.BufferedImage(256, 256, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        var random = new java.util.Random(1);
+        for (int y = 0; y < 256; y++) for (int x = 0; x < 256; x++) noise.setRGB(x, y, random.nextInt(1 << 24));
+        assertEquals(noise.getRGB(100, 100), server.keyframe(noise, 256, 256, false).getRGB(100, 100));
+        var two = server.keyframe(noise, 128, 128, true);
+        int same = 0;
+        for (int x = 0; x < 256; x++) if (two.getRGB(x, 100) == noise.getRGB(x, 100)) same++;
+        assertTrue(same < 128, same + " of 256 pixels are as they were");
+    }
+
     /** A phone's picture is turned before its size is looked at: 500x60 stored, 60x500 as it is seen. */
     @Test void aPicturesExifOrientationIsApplied() throws Exception {
         var out = new java.io.ByteArrayOutputStream();

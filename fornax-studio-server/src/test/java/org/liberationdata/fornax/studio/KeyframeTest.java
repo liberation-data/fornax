@@ -41,6 +41,12 @@ class KeyframeTest {
         for (int y = 10; y < 438; y += 7) for (int x = 10; x < 662; x += 7) assertEquals(127.5, grey(out, x, y), 12, x + "," + y);
     }
 
+    /** An eighth of the size takes from 48 pixels, not from 6, in which 5-pixel stripes would show. */
+    @Test void aWidePatternDoesNotAliasWhenMadeMuchSmaller() {
+        var out = Keyframe.cover(of(1024, 1024, (x, y) -> x % 5 < 2 ? 0xFFFFFF : 0), 128, 128);
+        for (int x = 10; x < 118; x++) assertEquals(102, grey(out, x, 50), 12, "column " + x);
+    }
+
     @Test void aFlatPictureStaysFlatToItsEdges() {
         for (int[] s : new int[][]{{100, 70}, {1000, 700}, {673, 449}}) {
             var out = Keyframe.cover(of(s[0], s[1], (x, y) -> 0x406080), 672, 448);
@@ -52,7 +58,8 @@ class KeyframeTest {
         var out = Keyframe.cover(of(400, 300, (x, y) -> x < 200 ? 0 : 0xFFFFFF), 600, 450);
         assertEquals(0, grey(out, 10, 10));
         assertEquals(255, grey(out, 590, 10));
-        for (int x = 290; x < 310; x++) assertTrue(x < 298 ? grey(out, x, 50) < 60 : x < 302 || grey(out, x, 50) > 195, x + ": " + grey(out, x, 50));
+        assertEquals(33, grey(out, 299, 50), 3, "made larger, it is three of the picture's own pixels either way");
+        for (int x = 290; x < 310; x++) assertTrue(x < 300 ? grey(out, x, 50) < 60 : grey(out, x, 50) > 195, x + ": " + grey(out, x, 50));
     }
 
     @Test void whatIsTransparentIsWhite() {
@@ -165,6 +172,38 @@ class KeyframeTest {
         assertEquals(6, Keyframe.orientation(xmp));
         scan[3] = (byte) 0xDA;
         assertEquals(1, Keyframe.orientation(scan));
+    }
+
+    /** A phone's header names its maker and model first. */
+    @Test void theOrientationNeedNotBeTheFirstEntry() {
+        byte[] b = jpeg(false, 6), two = new byte[b.length + 12];
+        System.arraycopy(b, 0, two, 0, 28);
+        two[11] += 12;   // the segment's length
+        two[27] = 2;     // the entries
+        two[28] = 1;
+        two[29] = 0x0F;  // Make
+        two[39] = 8;     // not to be taken for the orientation
+        System.arraycopy(b, 28, two, 40, 12);
+        assertEquals(6, Keyframe.orientation(two));
+    }
+
+    @Test void anEntryPastTheSegmentsEndIsNotRead() {
+        byte[] b = jpeg(false, 6);
+        b[11] = 20;   // ends before its entry does
+        assertEquals(1, Keyframe.orientation(b));
+    }
+
+    @Test void whatIsTransparentStaysSoWhenTurned() {
+        var img = new BufferedImage(3, 2, BufferedImage.TYPE_INT_ARGB);
+        img.setRGB(0, 0, 0xFF010203);
+        var out = Keyframe.upright(img, 6);
+        assertEquals(0xFF010203, out.getRGB(1, 0));
+        assertEquals(0, out.getRGB(0, 2) >>> 24);
+    }
+
+    @Test void anUnknownOrientationLeavesThePictureAsItIs() {
+        var img = of(3, 2, (x, y) -> x);
+        for (int o : new int[]{0, 1, 9}) assertSame(img, Keyframe.upright(img, o));
     }
 
     /** Cut anywhere, or any byte of it changed, it is an orientation or 1, and never an exception. */
