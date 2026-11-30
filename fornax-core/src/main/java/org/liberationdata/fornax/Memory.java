@@ -22,7 +22,7 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
  * Whether a model fits in the memory there is, asked before its weights are read. It is an estimate of what will be
  * used and not a reservation: another program can take the memory a second later.
  *
- * <p>A guess never refuses. {@link Need#atLeast} is what can't be wrong (file sizes, the KV cache), and only that makes
+ * <p>A guess never refuses. {@link Need#atLeast} is what can't be wrong (a language model's layers on the GPU), and only that makes
  * the answer {@link Answer#NEVER} or {@link Answer#NOT_NOW}. Where memory can't be read, or only in part, the answer
  * is {@link Answer#UNKNOWN}, or the room counted is the most it could be.
  */
@@ -119,8 +119,10 @@ final class Memory {
     static Optional<Room> room(Path root, boolean gpu) {
         Long available = meminfo(root, "MemAvailable"), total = meminfo(root, "MemTotal");
         if (available == null || total == null) return Optional.empty();
-        Room system = inCgroup(root, new Room(available, total));
-        if (!gpu) return Optional.of(system);
+        // ZFS gives its cache up: had, but not easily. Swap isn't counted: it may be zram, which is memory itself.
+        long most = Math.min(total, available + zfsCache(root));
+        Room system = new Room(most, total, Math.min(most, available)), limited = inCgroup(root, system);
+        if (!gpu) return Optional.of(limited);   // what a GPU maps needn't be charged to the cgroup: there it only makes a notice
         List<Card> cards = cards(root);
         if (cards.isEmpty() || cards.contains(null)) return Optional.empty();
         if (cards.stream().allMatch(c -> c.sharing)) {   // its own small part of memory, and system memory up to the driver's limit
@@ -131,15 +133,17 @@ final class Memory {
                 mapped = Math.max(mapped, c.gttFree);
                 mappedTotal = Math.max(mappedTotal, c.gttTotal);
             }
-            return Optional.of(new Room(own + Math.min(system.free, mapped), ownTotal + Math.min(system.total, mappedTotal)));
+            return Optional.of(new Room(own + Math.min(system.free, mapped), ownTotal + Math.min(system.total, mappedTotal),
+                    own + Math.min(limited.easily, mapped)));
         }
         // With memory of its own, what doesn't fit there can stay in the system's: the most it could be is both.
-        long free = system.free, all = system.total;
+        long free = system.free, all = system.total, easily = limited.easily;
         for (Card c : cards) {
             free += c.vramFree;
             all += c.vramTotal;
+            easily += c.vramFree;
         }
-        return Optional.of(new Room(free, all));
+        return Optional.of(new Room(free, all, easily));
     }
 
     private record Card(boolean sharing, long vramFree, long vramTotal, long gttFree, long gttTotal) {}
@@ -185,16 +189,19 @@ final class Memory {
             return room;
         }
         if (own == null) return room;
-        long free = room.free, total = room.total;
+        long free = room.free, total = room.total, easily = room.easily;
         Path group = top.resolve(own).normalize();
         if (!group.startsWith(top)) group = top;   // a path outside this namespace: the root is what we are in
         for (Path g = group; g.startsWith(top); g = g.getParent()) {
             Long max = number(g.resolve("memory.max")), used = number(g.resolve("memory.current"));   // "max" is no limit
             if (max == null) continue;
             total = Math.min(total, max);
-            if (used != null) free = Math.min(free, Math.max(0, max - used + reclaimable(g)));
+            if (used == null) continue;
+            long left = Math.max(0, max - used + reclaimable(g));
+            free = Math.min(free, left);
+            easily = Math.min(easily, left);
         }
-        return new Room(Math.min(free, total), total);
+        return new Room(Math.min(free, total), total, Math.min(easily, total));
     }
 
     /** The files' cache in a cgroup, which counts as used there and is given up when it is needed. */
@@ -207,6 +214,22 @@ final class Memory {
         } catch (IOException | NumberFormatException e) {
             return 0;
         }
+    }
+
+    /** What ZFS's cache (the ARC) can shrink by, which MemAvailable leaves out; 0 without ZFS. */
+    private static long zfsCache(Path root) {
+        long size = 0, least = 0;
+        try {
+            for (String line : Files.readAllLines(root.resolve("proc/spl/kstat/zfs/arcstats"))) {
+                String[] f = line.trim().split("\\s+");   // name, type, data
+                if (f.length != 3) continue;
+                if (f[0].equals("size")) size = Long.parseLong(f[2]);
+                else if (f[0].equals("c_min")) least = Long.parseLong(f[2]);
+            }
+        } catch (IOException | NumberFormatException e) {
+            return 0;
+        }
+        return Math.max(0, size - least);
     }
 
     private static Long meminfo(Path root, String name) {

@@ -51,6 +51,15 @@ class FitTest {
         assertEquals("", err.toString());
     }
 
+    @Test void aMissingEngineIsMainsToExplain() {
+        assertEquals(5, Fit.kv(() -> 5));
+        assertEquals(0, Fit.kv(() -> { throw new IllegalStateException("not a GGUF"); }));
+        var missing = new UnsatisfiedLinkError("no library");   // as kvCacheBytes has it: wrapped, which Main doesn't catch
+        assertSame(missing, assertThrows(LinkageError.class, () -> Fit.kv(() -> { throw new RuntimeException(missing); })));
+        var bug = new RuntimeException("other");
+        assertSame(bug, assertThrows(RuntimeException.class, () -> Fit.kv(() -> { throw bug; })));
+    }
+
     @Test void aModelThatMayNotFitIsNoticed() {
         Args args = new Args(List.of(), java.util.Map.of(), java.util.Set.of(), java.util.Map.of());
         Fit.files(args, "fornax_no_such", "x", List.of(), to);   // no library: what it runs on isn't known

@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -18,15 +19,20 @@ import java.util.regex.Pattern;
  * <ul>
  *   <li>the token embeddings, which stay on the CPU, where they can be read from the file;</li>
  *   <li>the layers that predict ahead ({@code nextn_predict_layers}, the last ones), which may be skipped;</li>
- *   <li>a tensor over 4 GiB, which llama.cpp may read as it is used.</li>
+ *   <li>a tensor over 1 GiB, which is all a Vulkan driver must allow in one buffer (past its limit llama.cpp keeps the
+ *       tensor on the CPU), and over 4 GiB may be read as it is used;</li>
+ *   <li>a tensor of a type that not every GPU backend runs (TQ1_0, say), which llama.cpp keeps on the CPU.</li>
  * </ul>
  */
 final class GgufWeights {
     private GgufWeights() {}
 
+    /** ggml's types that every GPU backend multiplies: F32 to IQ4_XS but the gone and Q8_1, Q8_K; IQ1_M, BF16, MXFP4. */
+    private static final Set<Long> ON_GPU = Set.of(0L, 1L, 2L, 3L, 6L, 7L, 8L, 10L, 11L, 12L, 13L, 14L, 16L, 17L, 18L, 19L, 20L, 21L,
+            22L, 23L, 29L, 30L, 39L);
     private static final int STRING = 8, ARRAY = 9;
     private static final int[] SIZE = {1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8};
-    private static final long MAX_STRING = 1 << 20, MAX_TENSORS = 1 << 20, READ_AS_USED = 4L << 30;
+    private static final long MAX_STRING = 1 << 20, MAX_TENSORS = 1 << 20, LARGEST = 1L << 30;
     private static final Pattern LAYER = Pattern.compile("blk\\.(\\d{1,9})\\..*"), SPLIT = Pattern.compile("(.*-)(\\d{5})(-of-(\\d{5})\\.gguf)");
 
     /** Every file of the model gguf is, or is the first of. */
@@ -47,7 +53,7 @@ final class GgufWeights {
             long end = layers[0] - layers[1], bytes = 0;
             for (Tensor t : all) {
                 Matcher m = LAYER.matcher(t.name);
-                if (m.matches() && Long.parseLong(m.group(1)) < end && t.bytes <= READ_AS_USED) bytes += t.bytes;
+                if (m.matches() && Long.parseLong(m.group(1)) < end && t.bytes <= LARGEST) bytes += t.bytes;
             }
             return bytes;
         } catch (IOException | IllegalArgumentException | ArithmeticException e) {
@@ -75,10 +81,11 @@ final class GgufWeights {
                 } else in.skipValue(type);
             }
             List<String> names = new ArrayList<>();
-            List<Long> offsets = new ArrayList<>();
+            List<Long> offsets = new ArrayList<>(), types = new ArrayList<>();
             for (long t = 0; t < tensors; t++) {
                 names.add(in.string());
-                in.skip(Math.multiplyExact(in.u32(), 8L) + 4);   // the dimensions and the type
+                in.skip(Math.multiplyExact(in.u32(), 8L));   // the dimensions
+                types.add(in.u32());
                 offsets.add(in.length());
             }
             long data = Math.ceilDiv(in.at, align) * align;
@@ -88,7 +95,7 @@ final class GgufWeights {
                 int next = java.util.Arrays.binarySearch(sorted, from) + 1;
                 long to = next < sorted.length ? sorted[next] : size - data;
                 if (to < from || to > size - data) throw new IOException("a tensor past the end of the file");
-                out.add(new Tensor(names.get(t), to - from));
+                if (ON_GPU.contains(types.get(t))) out.add(new Tensor(names.get(t), to - from));
             }
         }
     }

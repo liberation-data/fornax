@@ -5,6 +5,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collection;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.function.Consumer;
@@ -90,7 +91,12 @@ public final class MemoryCheck {
         Optional<Path> file = NativeLibrary.locate(library).or(() -> BundledNatives.find(library));
         if (file.isEmpty()) return Optional.empty();
         boolean gpu = GpuCheck.linksTo(file.get()) != GpuCheck.Gpu.NONE;
-        return gpu && GpuCheck.allowCpu() ? Optional.empty() : Optional.of(gpu);
+        return gpu && (GpuCheck.allowCpu() || mayHideGpu(System.getenv())) ? Optional.empty() : Optional.of(gpu);
+    }
+
+    /** Whether ggml's own settings may leave a Vulkan build without its GPU, which GpuCheck lets load, on the CPU. */
+    static boolean mayHideGpu(Map<String, String> env) {
+        return env.containsKey("GGML_VK_VISIBLE_DEVICES") || env.containsKey("GGML_DISABLE_VULKAN");
     }
 
     /** A file that isn't there counts for nothing: its load says so. */

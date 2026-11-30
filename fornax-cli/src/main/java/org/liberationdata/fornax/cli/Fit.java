@@ -19,7 +19,7 @@ final class Fit {
 
     /** A language model in llama.cpp. mmproj may be null. */
     static void llama(Args a, Path gguf, Path mmproj, int gpuLayers, int ctx, PrintStream err) {
-        language("fornax_llama", a, gguf, mmproj, gpuLayers, () -> ctx > 0 ? kv(gguf, ctx) : 0, err);
+        language("fornax_llama", a, gguf, mmproj, gpuLayers, () -> ctx > 0 ? kv(() -> LlamaModel.kvCacheBytes(gguf.toString(), ctx)) : 0, err);
     }
 
     /** A speech model, which fornax-tts loads with its own copy of llama.cpp. */
@@ -56,8 +56,15 @@ final class Fit {
 
     private static java.util.function.Consumer<String> notice(PrintStream err) { return s -> err.println("[fornax] " + s); }
 
-    private static long kv(Path gguf, int ctx) {
-        try { return LlamaModel.kvCacheBytes(gguf.toString(), ctx); }
-        catch (IllegalStateException unreadable) { return 0; }
+    /** The KV cache's size; 0 for a GGUF that can't be read. Without the engine's library, its error, which Main explains. */
+    static long kv(java.util.function.LongSupplier bytes) {
+        try {
+            return bytes.getAsLong();
+        } catch (IllegalStateException unreadable) {
+            return 0;
+        } catch (RuntimeException e) {
+            if (e.getCause() instanceof LinkageError missing) throw missing;
+            throw e;
+        }
     }
 }

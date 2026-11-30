@@ -20,7 +20,9 @@ class GgufWeightsTest {
     private final ByteArrayOutputStream head = new ByteArrayOutputStream();
     private int keys;
 
-    private record T(String name, long offset) {}
+    private record T(String name, long offset, int type) {
+        T(String name, long offset) { this(name, offset, 0); }
+    }
 
     private void u32(long v) { head.writeBytes(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt((int) v).array()); }
     private void u64(long v) { head.writeBytes(ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(v).array()); }
@@ -30,7 +32,7 @@ class GgufWeightsTest {
 
     /** The file, with data of that many bytes after the header, as a sparse file. */
     private Path file(String name, int align, long data, T... tensors) throws IOException {
-        for (T t : tensors) { str(t.name); u32(2); u64(1); u64(1); u32(0); u64(t.offset); }
+        for (T t : tensors) { str(t.name); u32(2); u64(1); u64(1); u32(t.type); u64(t.offset); }
         byte[] rest = head.toByteArray();
         head.reset();
         u32(0x46554747); u32(3); u64(tensors.length); u64(keys);
@@ -78,9 +80,18 @@ class GgufWeightsTest {
         assertEquals(64, GgufWeights.onGpu(file("m.gguf", 32, big + 64, new T("blk.0.lazy", 0), new T("blk.0.a", big))));
     }
 
-    @Test void oneOf4GiBIs() throws IOException {
+    /** A Vulkan driver must allow a buffer of 1 GiB, and llama.cpp keeps a tensor past its limit on the CPU. */
+    @Test void onlyATensorThatFitsInAnyBufferIsCounted() throws IOException {
+        long gib = 1L << 30;
         number("llama.block_count", 1);
-        assertEquals(4L << 30, GgufWeights.onGpu(file("m.gguf", 32, 4L << 30, new T("blk.0.a", 0))));
+        assertEquals(gib, GgufWeights.onGpu(file("m.gguf", 32, 2 * gib + 32, new T("blk.0.a", 0), new T("blk.0.b", gib))));
+    }
+
+    @Test void aTypeThatStaysOnTheCpuIsNotCounted() throws IOException {
+        for (int type : new int[]{34, 35, 99}) {   // TQ1_0 and TQ2_0, which CUDA and HIP don't run, and one yet to come
+            number("llama.block_count", 1);
+            assertEquals(64, GgufWeights.onGpu(file("m.gguf", 32, 1024, new T("blk.0.a", 0, type), new T("blk.0.b", 960, 12))));
+        }
     }
 
     @Test void everyFileOfASplitModelIsCounted() throws IOException {

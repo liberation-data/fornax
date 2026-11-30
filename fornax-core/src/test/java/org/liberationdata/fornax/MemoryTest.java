@@ -182,13 +182,29 @@ class MemoryTest {
         room(60, 64, false);
     }
 
-    @Test void aCgroupHoldsAnApuToo() throws IOException {
+    /** What a GPU maps isn't charged to the cgroup on every kernel, so its limit is a guess there, and refuses nothing. */
+    @Test void aCgroupOnlyMakesAGpusANotice() throws IOException {
         system(60, 64);
         card(0, 3, 0, 4, 0, 60);
         put("proc/self/cgroup", "0::/\n");
         put("sys/fs/cgroup/memory.max", 10 * GB);
         put("sys/fs/cgroup/memory.current", 0);
-        room(4 + 10, 4 + 10, true);
+        var apu = Memory.room(root, true);
+        assertEquals(Optional.of(new Memory.Room(64 * GB, 64 * GB, 14 * GB)), apu);
+        assertEquals(Memory.Answer.JUST, Memory.answer(new Memory.Need(30 * GB, 30 * GB), apu));
+        card(0, 1, 4, 16, 0, 60);
+        assertEquals(Optional.of(new Memory.Room(72 * GB, 80 * GB, 22 * GB)), Memory.room(root, true));
+    }
+
+    @Test void whatZfsCachesIsFreeButNotEasily() throws IOException {
+        system(20, 64);
+        put("proc/spl/kstat/zfs/arcstats", "9 1 0x01 147 39984 1 2\nname  type data\nc_min  4  " + 2 * GB + "\nsize   4  " + 30 * GB + "\n");
+        assertEquals(Optional.of(new Memory.Room(48 * GB, 64 * GB, 20 * GB)), Memory.room(root, false));
+        put("proc/meminfo", Files.readString(root.resolve("proc/meminfo")) + "SwapFree:  " + 8 * GB / 1024 + " kB\n");
+        put("proc/spl/kstat/zfs/arcstats", "size 4 " + 60 * GB + "\n");
+        assertEquals(Optional.of(new Memory.Room(64 * GB, 64 * GB, 20 * GB)), Memory.room(root, false));   // never more than there is
+        put("proc/spl/kstat/zfs/arcstats", "size 4 what\n");
+        room(20, 64, false);
     }
 
     /** An unload that gives back less than it took, or nothing yet, isn't room: each answer reads the system again. */
