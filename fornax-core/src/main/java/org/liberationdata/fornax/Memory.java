@@ -154,7 +154,7 @@ final class Memory {
         List<Card> out = new ArrayList<>();
         try (Stream<Path> all = Files.list(root.resolve("sys/class/drm"))) {
             for (Path p : all.filter(c -> c.getFileName().toString().matches("card\\d+")).sorted().toList()) out.add(card(p.resolve("device")));
-        } catch (IOException e) {
+        } catch (IOException | java.io.UncheckedIOException e) {
             return List.of();
         }
         return out;

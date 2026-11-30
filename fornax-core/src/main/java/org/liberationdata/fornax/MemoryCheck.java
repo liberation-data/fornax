@@ -45,7 +45,7 @@ public final class MemoryCheck {
         if (off()) return;
         var gpu = gpu(library);
         long files = sizes(GgufWeights.files(gguf));
-        long likely = files + sizes(others) + Math.max(0, kvCache.getAsLong());
+        long likely = files + sizes(others) + Math.clamp(kvCache.getAsLong(), 0, 1L << 60);
         check(gguf.getFileName().toString(), new Memory.Need(atLeast(gpuLayers, gpu, GgufWeights.onGpu(gguf), files), likely),
                 gpu.flatMap(g -> Memory.room(g && gpuLayers != 0)), notice);
     }

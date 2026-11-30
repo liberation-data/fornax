@@ -118,6 +118,13 @@ class MemoryCheckTest {
         assertFalse(MemoryCheck.mayHideGpu(java.util.Map.of("PATH", "/bin")));
     }
 
+    @Test void anAbsurdContextIsOnlyANotice(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        var file = java.nio.file.Files.writeString(dir.resolve("m.gguf"), "with a size, for the sum to overflow");
+        for (long kv : new long[]{Long.MAX_VALUE, Long.MIN_VALUE})
+            MemoryCheck.languageModel("fornax_no_such", file, List.of(), -1, () -> kv, said::add);
+        assertEquals(2, said.size());
+    }
+
     @Test void onlyOffTurnsItOff() {
         for (String s : List.of("off", "OFF", " off ")) assertTrue(MemoryCheck.off(s), s);
         for (String s : List.of("", "on", "false")) assertFalse(MemoryCheck.off(s), s);
