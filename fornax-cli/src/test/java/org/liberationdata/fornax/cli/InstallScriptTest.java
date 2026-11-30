@@ -73,10 +73,14 @@ class InstallScriptTest {
     }
 
     Run install(Map<String, String> env) throws Exception {
-        Path script = Path.of(System.getProperty("fornax.install.script", "../website/public/install.sh"));
+        return install(Path.of(System.getProperty("fornax.install.script", "../website/public/install.sh")), env);
+    }
+
+    Run install(Path script, Map<String, String> env) throws Exception {
         var pb = new ProcessBuilder("sh", script.toString()).redirectErrorStream(true);
         Map<String, String> e = pb.environment();
-        for (String v : List.of("FORNAX_JAVA", "FORNAX_HOME", "FORNAX_BIN_DIR", "FORNAX_VERSION", "XDG_DATA_HOME")) e.remove(v);
+        for (String v : List.of("FORNAX_JAVA", "FORNAX_HOME", "FORNAX_BIN_DIR", "FORNAX_VERSION", "XDG_DATA_HOME",
+                "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES", "XDG_CONFIG_HOME", "FORNAX_TEST_ROOT")) e.remove(v);
         e.put("HOME", home.toString());
         e.put("JAVA_HOME", Path.of(LauncherTest.java()).getParent().getParent().toString());
         e.put("FORNAX_DIST_URL", "file://" + dist);
@@ -436,19 +440,35 @@ class InstallScriptTest {
         return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
     }
 
-    /** What a Linux machine with this GPU's vendor id, Vulkan driver files and libraries would be told. */
+    /**
+     * What a Linux machine with these GPUs' vendor ids (several have a space between them), Vulkan driver files (a name
+     * in /usr/share/vulkan/icd.d, or a path) and libraries would be told.
+     */
     String gpuAdvice(String vendor, List<String> icds, String libraries) throws Exception {
+        return gpuAdvice(vendor, icds, libraries, Map.of());
+    }
+
+    String gpuAdvice(String vendor, List<String> icds, String libraries, Map<String, String> env) throws Exception {
         Path root = Files.createTempDirectory(tmp, "root");
         if (vendor != null) {
-            Files.writeString(Files.createDirectories(root.resolve("sys/class/drm/card1/device")).resolve("vendor"), vendor + "\n");
+            int card = 1;
+            for (String v : vendor.split(" ")) {
+                Files.writeString(Files.createDirectories(root.resolve("sys/class/drm/card" + card++ + "/device")).resolve("vendor"), v + "\n");
+            }
             Files.createDirectories(root.resolve("sys/class/drm/card1-DP-1"));   // a connector, which is no card
         }
         Path dir = Files.createDirectories(root.resolve("usr/share/vulkan/icd.d"));
-        for (String icd : icds) Files.writeString(dir.resolve(icd), "{}");
+        for (String icd : icds) {
+            Path file = icd.startsWith("/") ? root.resolve(icd.substring(1)) : dir.resolve(icd);
+            Files.createDirectories(file.getParent());
+            Files.writeString(file, "{}");
+        }
         Path fake = Files.createTempDirectory(tmp, "bin");
         script(fake.resolve("uname"), "case $1 in -s) echo Linux ;; *) echo x86_64 ;; esac\n");
         script(fake.resolve("ldconfig"), "echo '" + libraries + "'\n");
-        Run r = install(Map.of("PATH", fake + ":" + System.getenv("PATH"), "FORNAX_TEST_ROOT", root.toString()));
+        Map<String, String> e = new HashMap<>(Map.of("PATH", fake + ":" + System.getenv("PATH"), "FORNAX_TEST_ROOT", root.toString()));
+        e.putAll(env);
+        Run r = install(e);
         assertEquals(0, r.code(), r.output());
         return r.output();
     }
@@ -491,5 +511,59 @@ class InstallScriptTest {
         assertTrue(out.contains("No Vulkan loader (libvulkan.so.1) found"), out);
         assertTrue(out.contains("https://fornax4j.org/docs/gpu-drivers/"), out);
         assertFalse(out.contains("ROCm"), out);
+    }
+
+    @Test
+    void doesntSayItRunsOnAVulkanDriverThatIsMissing() throws Exception {
+        for (String libraries : List.of(VULKAN, VULKAN + " libamdhip64.so.7")) {
+            String out = gpuAdvice("0x1002", List.of(), libraries);
+            assertTrue(out.contains("No Vulkan driver for the AMD GPU found"), out);
+            assertFalse(out.contains("runs on Vulkan"), out);
+        }
+    }
+
+    @Test
+    void knowsEveryGpusDriver() throws Exception {
+        for (String icd : List.of("0x1002 amd_icd64.json", "0x1002 amd_pro_icd64.json", "0x10de nvidia_icd.x86_64.json",
+                "0x10de nouveau_icd.x86_64.json", "0x8086 intel_hasvk_icd.x86_64.json")) {
+            String[] vendorAndFile = icd.split(" ");
+            String out = gpuAdvice(vendorAndFile[0], List.of(vendorAndFile[1]), VULKAN);
+            assertTrue(out.contains("GPU:     "), out);
+            assertFalse(out.contains("No Vulkan driver"), icd + ": " + out);
+        }
+        String hybrid = gpuAdvice("0x8086 0x10de 0x8086", List.of("intel_icd.x86_64.json"), VULKAN);
+        assertTrue(hybrid.contains("GPU:     Intel, NVIDIA\n"), hybrid);
+        assertTrue(hybrid.contains("No Vulkan driver for the NVIDIA GPU"), hybrid);
+        assertFalse(hybrid.contains("No Vulkan driver for the Intel GPU"), hybrid);
+    }
+
+    @Test
+    void findsADriverWhereverTheVulkanLoaderLooks() throws Exception {
+        for (String dir : List.of("/etc", "/usr/local/share", "/usr/local/etc", "/etc/xdg", "/run/opengl-driver/share",
+                "/usr/lib/x86_64-linux-gnu/GL", home + "/.local/share", home + "/.config", "/data dir/share", "/conf")) {
+            String out = gpuAdvice("0x10de", List.of(dir + "/vulkan/icd.d/nvidia_icd.json"), VULKAN,
+                    Map.of("XDG_DATA_DIRS", "/usr/share:/data dir/share", "XDG_CONFIG_DIRS", "/conf"));
+            assertFalse(out.contains("No Vulkan driver"), dir + ": " + out);
+        }
+        for (String name : List.of("VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES")) {
+            String out = gpuAdvice("0x10de", List.of(), VULKAN, Map.of(name, "/opt/my.json"));
+            assertFalse(out.contains("No Vulkan driver"), name + ": " + out);
+        }
+    }
+
+    @Test
+    void saysNothingOfTheLoaderWhenLdconfigCantSay() throws Exception {
+        String out = gpuAdvice("0x1002", List.of("radeon_icd.x86_64.json"), "");   // musl's has no -p and lists nothing
+        assertTrue(out.contains("GPU:     AMD"), out);
+        assertFalse(out.contains("No Vulkan"), out);
+        // and no ldconfig at all; the script's /sbin/ldconfig and /usr/sbin/ldconfig are out of a test's reach
+        Path script = Path.of(System.getProperty("fornax.install.script", "../website/public/install.sh"));
+        Path bare = Files.writeString(tmp.resolve("bare.sh"), Files.readString(script)
+                .replace("/sbin/ldconfig", "/nowhere/ldconfig").replace("/usr/nowhere/ldconfig", "/nowhere/ldconfig"));
+        String path = pathWithout("no-ldconfig", "ldconfig", "uname").toString();
+        script(Path.of(path, "uname"), "case $1 in -s) echo Linux ;; *) echo x86_64 ;; esac\n");
+        Run none = install(bare, Map.of("PATH", path, "FORNAX_TEST_ROOT", tmp.resolve("empty").toString()));
+        assertEquals(0, none.code(), none.output());
+        assertFalse(none.output().contains("No Vulkan"), none.output());
     }
 }
