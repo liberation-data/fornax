@@ -91,6 +91,21 @@ class StudioServerTest {
         return found;
     }
 
+    @Test void healthSaysWhichGpuRuntimeTheLibrariesAreBuiltFor(@TempDir Path dir) throws Exception {
+        assertTrue(Json.object(call("GET", "/api/health", null).body()).containsKey("gpuBackend"));
+        String before = System.getProperty("fornax.library.path");
+        try {
+            Files.writeString(dir.resolve(System.mapLibraryName("fornax_llama")), "\0libvulkan.so.1\0");
+            System.setProperty("fornax.library.path", dir.toString());
+            assertEquals("Vulkan", StudioServer.gpuBackend(List.of("fornax_llama", "stable-diffusion")));
+            Files.writeString(dir.resolve(System.mapLibraryName("stable-diffusion")), "\0libamdhip64.so.7\0");
+            assertEquals("HIP (ROCm), Vulkan", StudioServer.gpuBackend(List.of("fornax_llama", "stable-diffusion")));
+        } finally {
+            if (before == null) System.clearProperty("fornax.library.path");
+            else System.setProperty("fornax.library.path", before);
+        }
+    }
+
     @Test void healthAndCatalogue() throws Exception {
         assertEquals(true, Json.object(call("GET", "/api/health", null).body()).get("ok"));
         var qwen = model("chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf");

@@ -195,11 +195,33 @@ public final class StudioServer {
 
     // ---- routes ----
 
+    /** Read once: the app asks for its health while it starts, and a library is a hundred megabytes. */
+    private volatile java.util.Optional<String> gpuBackend;
+
     private void health(HttpExchange ex) throws IOException {
         json(ex, 200, Json.obj("ok", true, "name", "fornax-studio-server", "java", Runtime.version().toString(),
                 "fornaxLibraryPath", System.getProperty("fornax.library.path", System.getenv("FORNAX_LIBRARY_PATH")),
                 "cacheRoot", studio.catalog().root().toString(), "stubs", studio.stubs().stream().map(Enum::name).sorted().toList(),
-                "ffmpeg", ffmpeg));
+                "ffmpeg", ffmpeg, "fornaxVersion", StudioServer.class.getPackage().getImplementationVersion(),
+                "gpuBackend", gpuBackend()));
+    }
+
+    /** The GPU runtimes the engines' libraries are built for ("Vulkan", or "HIP (ROCm)"), or null when that can't be told. */
+    private String gpuBackend() {
+        if (gpuBackend == null) gpuBackend = java.util.Optional.ofNullable(gpuBackend(List.of("fornax_llama", "stable-diffusion")));
+        return gpuBackend.orElse(null);
+    }
+
+    static String gpuBackend(List<String> libraries) {
+        var found = new java.util.TreeSet<String>();
+        for (String name : libraries) {
+            try {
+                org.liberationdata.fornax.NativeLibrary.locate(name).flatMap(org.liberationdata.fornax.NativeLibrary::gpuRuntime).ifPresent(found::add);
+            } catch (UnsatisfiedLinkError e) {
+                // A relative path, which loading refuses too: what it is built for isn't known.
+            }
+        }
+        return found.isEmpty() ? null : String.join(", ", found);
     }
 
     private void load(HttpExchange ex) throws IOException {

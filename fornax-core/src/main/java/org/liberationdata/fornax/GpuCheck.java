@@ -43,7 +43,7 @@ final class GpuCheck {
     /** The GPU runtime a library links, found by the runtime's library name in the library's file. */
     enum Gpu {
         VULKAN("Vulkan", "libvulkan.so.1", "vulkan-1.dll"), HIP("HIP (ROCm)", "libamdhip64.so", null),
-        CUDA("CUDA", "libcuda", null), NONE("", null, null);
+        CUDA("CUDA", "libcuda", null), METAL("Metal", "MTLCreateSystemDefaultDevice", null), NONE("", null, null);
 
         final String label;
         final String soname;
@@ -55,6 +55,8 @@ final class GpuCheck {
             this.soname = soname;
             this.dll = dll;
         }
+
+        // Metal's "library" is the function a Metal build imports: the framework's own name is in other libraries too.
 
         /** The runtime's library, as this system names it. */
         String library(boolean windows) {
@@ -68,12 +70,12 @@ final class GpuCheck {
 
     /**
      * The GPU runtime the library at {@code lib} links, or NONE (a CPU build, or a file Fornax can't read): an ELF
-     * library names its runtime's soname, and a Windows DLL its runtime's DLL, in either case.
+     * library names its runtime's soname, a Windows DLL its runtime's DLL, in either case, and a Mac library imports Metal.
      */
     static Gpu linksTo(Path lib) {
         List<Gpu> gpus = new ArrayList<>();
         List<byte[]> names = new ArrayList<>();
-        for (Gpu g : List.of(Gpu.VULKAN, Gpu.HIP, Gpu.CUDA)) {
+        for (Gpu g : List.of(Gpu.VULKAN, Gpu.HIP, Gpu.CUDA, Gpu.METAL)) {
             gpus.add(g);
             names.add(g.soname.getBytes(StandardCharsets.US_ASCII));
             if (g.dll != null) {
@@ -130,7 +132,7 @@ final class GpuCheck {
 
     /** Whether Fornax checks this runtime here: every one on Linux, Vulkan on Windows, none elsewhere (macOS has Metal). */
     static boolean checked(Gpu gpu, boolean windows) {
-        return windows ? gpu.dll != null : isLinux();
+        return windows ? gpu.dll != null : isLinux() && gpu != Gpu.METAL;
     }
 
     /** After the library at {@code lib} loads: refuses (or, if allowed, warns) when it is a GPU build with no GPU. */
@@ -193,7 +195,7 @@ final class GpuCheck {
                     Install NVIDIA's driver for your GPU.
                     Then check that your GPU is listed:  nvidia-smi
                     """ + guide();
-            case NONE -> guide();
+            case METAL, NONE -> guide();
         };
     }
 
@@ -213,7 +215,7 @@ final class GpuCheck {
                 case VULKAN -> vulkanGpus();
                 case HIP -> hipGpus();
                 case CUDA -> cudaGpus();
-                case NONE -> OptionalInt.empty();
+                case METAL, NONE -> OptionalInt.empty();
             };
         } catch (Throwable t) {
             return OptionalInt.empty();

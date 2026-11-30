@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.OptionalInt;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -36,6 +37,21 @@ class GpuCheckTest {
         assertEquals(GpuCheck.Gpu.CUDA, GpuCheck.linksTo(lib("c.so", ascii("\0libcudart.so.12\0"))));
         assertEquals(GpuCheck.Gpu.NONE, GpuCheck.linksTo(lib("d.so", ascii("\0libm.so.6\0libgomp.so.1\0"))));
         assertEquals(GpuCheck.Gpu.NONE, GpuCheck.linksTo(dir.resolve("missing.so")));
+    }
+
+    @Test
+    void saysTheRuntimeALibraryIsBuiltForInWords() throws IOException {
+        assertEquals(Optional.of("Vulkan"), NativeLibrary.gpuRuntime(lib("v.so", ascii("\0libvulkan.so.1\0"))));
+        assertEquals(Optional.of("HIP (ROCm)"), NativeLibrary.gpuRuntime(lib("h.so", ascii("\0libamdhip64.so.7\0"))));
+        assertEquals(Optional.of("Metal"), NativeLibrary.gpuRuntime(lib("m.dylib", ascii("\0_MTLCreateSystemDefaultDevice\0"))));
+        assertEquals(Optional.empty(), NativeLibrary.gpuRuntime(lib("c.so", ascii("\0libm.so.6\0"))));
+        assertEquals(Optional.empty(), NativeLibrary.gpuRuntime(dir.resolve("missing.so")));
+    }
+
+    @Test
+    void neverChecksForMetal() {
+        assertEquals(false, GpuCheck.checked(GpuCheck.Gpu.METAL, false));
+        assertEquals(false, GpuCheck.checked(GpuCheck.Gpu.METAL, true));
     }
 
     @Test

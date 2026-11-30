@@ -66,6 +66,14 @@ public final class NativeLibrary {
                 System.getProperty("os.arch"))));
     }
 
+    /**
+     * The GPU runtime the library file at {@code path} is built for: "Vulkan", "HIP (ROCm)", "CUDA" or "Metal". Read from
+     * the file, without loading it. Empty for a CPU build, or a file that can't be read.
+     */
+    public static Optional<String> gpuRuntime(Path path) {
+        return Optional.of(GpuCheck.linksTo(path)).filter(g -> g != GpuCheck.Gpu.NONE).map(g -> g.label);
+    }
+
     /** The message when no copy of library {@code name} was found; on an Intel Mac, says there are no natives for one. */
     static String notFound(String name, String file, List<String> dirs, String platform) {
         String m = "Fornax could not find " + file + " (searched " + dirs + " and the classpath for a "
