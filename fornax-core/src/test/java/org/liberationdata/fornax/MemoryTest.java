@@ -1,0 +1,206 @@
+package org.liberationdata.fornax;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+class MemoryTest {
+    @TempDir Path root;
+    static final long GB = 1L << 30;
+
+    void put(String file, Object text) throws IOException {
+        Path p = root.resolve(file);
+        Files.createDirectories(p.getParent());
+        Files.writeString(p, text.toString());
+    }
+
+    void system(long available, long total) throws IOException {
+        put("proc/meminfo", "MemTotal:       " + total * GB / 1024 + " kB\nMemFree:  1 kB\nMemAvailable:   " + available * GB / 1024 + " kB\n");
+    }
+
+    void card(int n, int format, long vramUsed, long vram, long gttUsed, long gtt) throws IOException {
+        String d = "sys/class/drm/card" + n + "/device/";
+        put(d + "mem_info_vram_used", vramUsed * GB + "\n");
+        put(d + "mem_info_vram_total", vram * GB + "\n");
+        put(d + "mem_info_gtt_used", gttUsed * GB + "\n");
+        put(d + "mem_info_gtt_total", gtt * GB + "\n");
+        if (format >= 0) Files.write(root.resolve(d + "gpu_metrics"), new byte[] {8, 1, (byte) format, 0, 99});
+    }
+
+    void room(long free, long total, boolean gpu) { assertEquals(Optional.of(new Memory.Room(free * GB, total * GB)), Memory.room(root, gpu)); }
+
+    static Memory.Answer answer(long atLeast, long likely, long free, long total) {
+        return Memory.answer(new Memory.Need(atLeast * GB, likely * GB), Optional.of(new Memory.Room(free * GB, total * GB)));
+    }
+
+    @Test void eachAnswerAtItsEdge() {
+        assertEquals(Memory.Answer.NEVER, answer(65, 65, 60, 64));
+        assertEquals(Memory.Answer.NOT_NOW, answer(64, 64, 60, 64));
+        assertEquals(Memory.Answer.NOT_NOW, answer(61, 61, 60, 64));
+        assertEquals(Memory.Answer.JUST, answer(60, 60, 60, 64));
+        assertEquals(Memory.Answer.JUST, answer(1, 53, 60, 64));   // 8 GB are kept
+        assertEquals(Memory.Answer.FITS, answer(1, 52, 60, 64));
+        assertEquals(Memory.Answer.UNKNOWN, Memory.answer(new Memory.Need(Long.MAX_VALUE, Long.MAX_VALUE), Optional.empty()));
+    }
+
+    @Test void aGuessNeverRefuses() { assertEquals(Memory.Answer.JUST, answer(0, 1000, 60, 64)); }
+
+    @Test void lessFreeThanTheReserveIsJust() { assertEquals(Memory.Answer.JUST, answer(0, 0, 1, 64)); }
+
+    @Test void theReserveIsAnEighthFromTwoToSixteen() {
+        assertEquals(2 * GB, new Memory.Room(0, 8 * GB).reserve());
+        assertEquals(8 * GB, new Memory.Room(0, 64 * GB).reserve());
+        assertEquals(16 * GB, new Memory.Room(0, 256 * GB).reserve());
+    }
+
+    @Test void aNeedMakesSense() {
+        assertThrows(IllegalArgumentException.class, () -> new Memory.Need(2, 1));
+        assertThrows(IllegalArgumentException.class, () -> new Memory.Need(-1, 1));
+    }
+
+    @Test void withoutAGpuItIsTheSystems() throws IOException {
+        system(40, 64);
+        room(40, 64, false);
+    }
+
+    @Test void anApuIsHeldToTheDriversLimit() throws IOException {
+        for (int format : new int[] {2, 3}) {
+            system(110, 121);
+            card(1, format, 3, 4, 10, 60);
+            room(1 + 50, 4 + 60, true);
+            room(110, 121, false);
+        }
+    }
+
+    @Test void anApuIsHeldToTheSystemsMemory() throws IOException {
+        system(30, 50);
+        card(1, 3, 3, 4, 10, 60);
+        room(1 + 30, 4 + 50, true);
+    }
+
+    @Test void aCardHasItsOwnAndTheSystems() throws IOException {
+        system(30, 64);
+        card(0, 1, 4, 16, 1, 32);
+        room(12 + 30, 16 + 64, true);
+    }
+
+    @Test void aCardOfAnUnreadKindIsGivenTheLargerRoom() throws IOException {
+        system(30, 64);
+        card(0, -1, 4, 16, 30, 32);
+        room(12 + 30, 16 + 64, true);
+        Files.write(root.resolve("sys/class/drm/card0/device/gpu_metrics"), new byte[] {8, 1, 3});   // cut short
+        room(12 + 30, 16 + 64, true);
+    }
+
+    @Test void twoGpus() throws IOException {
+        system(30, 64);
+        card(0, 1, 4, 16, 1, 32);
+        card(1, 3, 3, 4, 10, 60);
+        room(12 + 1 + 30, 16 + 4 + 64, true);
+        card(0, 3, 0, 2, 0, 20);
+        room(2 + 1 + 30, 2 + 4 + 60, true);   // the system's is there once
+        system(100, 121);
+        room(2 + 1 + 50, 2 + 4 + 60, true);   // and so is what may be mapped, the larger limit
+    }
+
+    @Test void aGpuThatCantBeReadIsUnknown() throws IOException {
+        system(30, 64);
+        assertEquals(Optional.empty(), Memory.room(root, true));   // no drm at all
+        put("sys/class/drm/card0-HDMI-A-1/status", "connected");
+        assertEquals(Optional.empty(), Memory.room(root, true));   // a connector is no card
+        card(0, 3, 0, 4, 0, 60);
+        put("sys/class/drm/card1/device/vendor", "0x10de");
+        assertEquals(Optional.empty(), Memory.room(root, true));   // NVIDIA beside it
+        Files.delete(root.resolve("sys/class/drm/card1/device/vendor"));
+        for (String f : new String[] {"vram_used", "vram_total", "gtt_used", "gtt_total"}) {
+            card(1, 3, 0, 4, 0, 60);
+            put("sys/class/drm/card1/device/mem_info_" + f, "what");
+            assertEquals(Optional.empty(), Memory.room(root, true), f);
+        }
+        room(30, 64, false);
+    }
+
+    @Test void moreUsedThanThereIsIsNoneFree() throws IOException {
+        system(30, 64);
+        card(0, 3, 5, 4, 61, 60);
+        room(0, 4 + 60, true);
+        card(0, 3, 1, 4, 61, 60);
+        room(3, 4 + 60, true);
+    }
+
+    @Test void aConnectorIsNoCard() throws IOException {
+        system(110, 121);
+        card(1, 3, 3, 4, 10, 60);
+        put("sys/class/drm/card1-HDMI-A-1/status", "connected");
+        room(1 + 50, 4 + 60, true);
+    }
+
+    @Test void noMeminfoIsUnknown() throws IOException {
+        assertEquals(Optional.empty(), Memory.room(root, false));
+        put("proc/meminfo", "MemTotal: 64 kB\n");   // no MemAvailable
+        assertEquals(Optional.empty(), Memory.room(root, false));
+        put("proc/meminfo", "MemTotal: x kB\nMemAvailable: 3 kB\n");
+        assertEquals(Optional.empty(), Memory.room(root, false));
+    }
+
+    @Test void aCgroupsLimitHoldsAndTheOnesAboveIt() throws IOException {
+        system(60, 64);
+        put("proc/self/cgroup", "0::/a/b\n");
+        put("sys/fs/cgroup/a/b/memory.max", "max\n");
+        room(60, 64, false);
+        put("sys/fs/cgroup/a/memory.max", 20 * GB);
+        room(20, 20, false);   // its use unread: only the limit
+        put("sys/fs/cgroup/a/memory.current", 15 * GB);
+        room(5, 20, false);
+        put("sys/fs/cgroup/a/memory.stat", "anon 1\ninactive_file " + 4 * GB + "\nactive_file " + 2 * GB + "\n");
+        room(11, 20, false);
+        put("sys/fs/cgroup/a/b/memory.max", 8 * GB);
+        put("sys/fs/cgroup/a/b/memory.current", 1 * GB);
+        room(7, 8, false);
+        put("sys/fs/cgroup/a/b/memory.current", 9 * GB);
+        room(0, 8, false);
+    }
+
+    @Test void aContainersOwnRootIsItsCgroup() throws IOException {
+        system(60, 64);
+        put("sys/fs/cgroup/memory.max", 10 * GB);
+        put("sys/fs/cgroup/memory.current", 2 * GB);
+        for (String own : new String[] {"0::/\n", "0::/../../other\n"}) {
+            put("proc/self/cgroup", own);
+            room(8, 10, false);
+        }
+        put("proc/self/cgroup", "4:memory:/v1\n");   // v1 isn't read
+        room(60, 64, false);
+    }
+
+    @Test void aCgroupHoldsAnApuToo() throws IOException {
+        system(60, 64);
+        card(0, 3, 0, 4, 0, 60);
+        put("proc/self/cgroup", "0::/\n");
+        put("sys/fs/cgroup/memory.max", 10 * GB);
+        put("sys/fs/cgroup/memory.current", 0);
+        room(4 + 10, 4 + 10, true);
+    }
+
+    /** An unload that gives back less than it took, or nothing yet, isn't room: each answer reads the system again. */
+    @Test void whatAnUnloadFreedIsWhatTheSystemSays() throws IOException {
+        var need = new Memory.Need(40 * GB, 40 * GB);
+        system(100, 121);
+        card(1, 3, 0, 4, 44, 60);
+        assertEquals(Memory.Answer.NOT_NOW, Memory.answer(need, Memory.room(root, true)));
+        card(1, 3, 0, 4, 44, 60);   // unloaded 40 GB: the device's free hasn't grown
+        assertEquals(Memory.Answer.NOT_NOW, Memory.answer(need, Memory.room(root, true)));
+        card(1, 3, 0, 4, 4, 60);    // the device's has, and the system's hasn't
+        system(20, 121);
+        assertEquals(Memory.Answer.NOT_NOW, Memory.answer(need, Memory.room(root, true)));
+        system(100, 121);
+        assertEquals(Memory.Answer.FITS, Memory.answer(need, Memory.room(root, true)));
+    }
+}
