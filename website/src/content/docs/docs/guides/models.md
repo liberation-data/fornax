@@ -166,7 +166,8 @@ source when none of them is on disk.
 
 A machine that has run ComfyUI already has many of these weights in `ComfyUI/models/`. List such folders in the system
 property `fornax.modelDirs` or the environment variable `FORNAX_MODEL_DIRS`, separated by `:` (`;` on Windows). Fornax
-Studio's earlier setting, `FORNAX_STUDIO_MODEL_DIRS`, is still read.
+Studio's earlier names for it, `fornax.studio.modelDirs` and `FORNAX_STUDIO_MODEL_DIRS`, are still read. When several
+are set, all their folders are searched, in the order named here.
 
 ```sh
 export FORNAX_MODEL_DIRS=~/ComfyUI/models:/mnt/models
