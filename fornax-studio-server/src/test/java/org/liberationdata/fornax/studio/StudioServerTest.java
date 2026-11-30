@@ -379,6 +379,20 @@ class StudioServerTest {
         }
     }
 
+    @Test void aFirstFrameOfAnySizeIsMadeTheClips() throws Exception {
+        var square = new java.awt.image.BufferedImage(1024, 1024, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        var one = server.keyframe(square, 672, 448, false);
+        assertEquals("672x448", one.getWidth() + "x" + one.getHeight());
+        var two = server.keyframe(square, 672, 448, true);
+        assertEquals("1344x896", two.getWidth() + "x" + two.getHeight(), "the refine's, which is twice the draft's");
+        var out = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(500, 60, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", out);
+        var r = call("POST", "/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"x\", \"image\": \""
+                + java.util.Base64.getEncoder().encodeToString(out.toByteArray()) + "\"}");
+        assertEquals(400, r.statusCode());
+        assertTrue(r.body().contains("too small"), r.body());
+    }
+
     @Test void videoWithoutAudioIsAModelOfItsOwn() throws Exception {
         assumeTrue(hasFfmpeg(), "no ffmpeg on the PATH");
         String s = call("POST", "/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"rain\", \"width\": 128,"

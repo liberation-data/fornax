@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Studio's backend: a clip's first frame of any size is cropped about its centre to the clip's shape and scaled with Lanczos
+  before the engine has it, which scaled it by nearest neighbour, and a phone's picture is turned the right way up (EXIF),
+  for the vision models too. One with a side under 64 pixels, or longer than 2.4 times its width, is refused.
 - Fornax Studio's model list reads `FORNAX_MODEL_DIRS` and `fornax.modelDirs`, the documented model-folder settings; it
   read only Studio's earlier names. Folders set by several names are now all searched, in the documented order.
 - `NativeLibrary.gpuRuntime(Path)` says which GPU runtime a library file is built for (Vulkan, HIP, CUDA or Metal), without

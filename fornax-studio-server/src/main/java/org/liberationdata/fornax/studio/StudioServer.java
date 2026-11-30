@@ -490,7 +490,7 @@ public final class StudioServer {
     private static final float[] REFINE_SIGMAS = {0.85f, 0.725f, 0.4219f, 0.0f};
 
     /**
-     * {"model", "prompt", "image" (the first frame: a data: URL or base64 of a PNG or JPEG), "width", "height", "frames",
+     * {"model", "prompt", "image" (the first frame: a data: URL or base64 of a PNG or JPEG, of any size: it is cropped about its centre to the clip's shape), "width", "height", "frames",
      * "fps", "steps", "cfg", "seed", "audio" (true), "twoStage" (true), "strength"}: the preset's defaults for those left
      * out. Two-stage drafts at width x height with manual sigmas, upscales the latent x2 with the learned upscaler and
      * refines, so the clip is twice the size; otherwise one pass at width x height in steps. Without audio, the model is
@@ -530,8 +530,7 @@ public final class StudioServer {
             extra.put("vae_tiling.enabled", true);
         }
         var request = new DiffusionModel.VideoRequest(prompt, width, height, frames, fps, steps, cfg, seed).withExtra(extra);
-        // LTX was trained on compressed frames: the keyframe goes through H.264 at CRF 18 first, as LTXVPreprocess does.
-        if (first != null) request = request.withInitImage(twoStage ? Mp4.preprocess(first, 18, ffmpeg) : first);
+        if (first != null) request = request.withInitImage(keyframe(first, width, height, twoStage));
         var model = audio ? m : studio.silent(m);
 
         try (var sse = new Sse(ex)) {
@@ -783,6 +782,16 @@ public final class StudioServer {
     /** The most pixels an image sent in a request may have (a 64 MP photo is 8000 × 8000). */
     static final long MAX_IMAGE_PIXELS = 64_000_000L;
 
+    /**
+     * The first frame as the engine gets it: at the clip's size, so that the engine scales nothing. Two-stage's is the
+     * refine's size, which the engine halves for the draft.
+     */
+    BufferedImage keyframe(BufferedImage first, int width, int height, boolean twoStage) throws IOException {
+        if (!twoStage) return Keyframe.cover(first, width, height);
+        // LTX was trained on compressed frames: the keyframe goes through H.264 at CRF 18 first, as LTXVPreprocess does.
+        return Mp4.preprocess(Keyframe.cover(first, width * 2, height * 2), 18, ffmpeg);
+    }
+
     /** An image sent in a request, as a data: URL or bare base64 (null for none). */
     private static BufferedImage image(String data) throws IOException {
         if (data.isBlank()) return null;
@@ -803,7 +812,7 @@ public final class StudioServer {
         }
         BufferedImage img = ImageIO.read(new java.io.ByteArrayInputStream(bytes));
         if (img == null) throw new IllegalArgumentException("the image is not a PNG or JPEG");
-        return img;
+        return Keyframe.upright(img, Keyframe.orientation(bytes));
     }
 
     private void output(HttpExchange ex) throws IOException {

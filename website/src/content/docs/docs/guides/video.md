@@ -114,6 +114,9 @@ audio VAE (close to the original, not bit for bit: lay the original over the fin
 audio VAE (`audio_vae_path`) and works with first and last frames and with the two-stage recipe. Endless Country drove
 its lip-sync shots with a vocals-only stem (split from the mix) and laid the full mix over the cut.
 
+Give a keyframe at the clip's size (for two-stage, the refine's, which is twice the draft's). stable-diffusion.cpp takes any
+other, but crops it about its centre to the clip's shape, and scales it by nearest neighbour, which aliases fine patterns.
+
 LTX was trained on compressed frames. ComfyUI's LTX workflow passes each keyframe through H.264 at CRF 18 first, and
 Fornax's example can do the same (`-Ppreprocess=18`), though in tests it made no visible difference.
 
