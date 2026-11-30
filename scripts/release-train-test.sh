@@ -10,7 +10,7 @@ ago() { jq -rn --argjson h "$1" '(now - $h * 3600) | floor | todateiso8601'; }
 release() { jq -n --arg t "$1" --arg at "$(ago "$2")" --args '{tag_name: $t, published_at: $at, assets: [$ARGS.positional[] | {name: ., state: "uploaded"}]}' -- "${@:3}"; }
 all=(a.deb a.rpm a.dmg a.zip)
 catalog() { jq -n --args '{aliases: ($ARGS.positional | to_entries | map({key: "a\(.key)", value: {"script-ref": .value}}) | from_entries)}' -- "$@" > "$C/jbang-catalog.json"; }
-set_up() { release v1.2.3 "${1:-25}" > "$F/latest"; release v1.2.3 1 "${all[@]}" > "$S/latest"; catalog org.fornax4j:fornax-cli:1.2.3; }
+set_up() { release v1.2.3 "${1:-25}" > "$F/latest"; release v1.2.3 1 "${all[@]}" > "$S/latest"; catalog org.fornax4j:fornax-cli:1.2.3{,}; }
 expect() {
   local want=$1 text=$2 got=0 out
   out=$(RELEASE_TRAIN_API=file://$d RELEASE_TRAIN_RAW=file://$d "$here/release-train.sh" 2>&1) || got=$?
