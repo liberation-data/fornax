@@ -193,10 +193,12 @@ enough). Give the token to Fornax in one of these ways:
 - set `HF_TOKEN` (or `HUGGING_FACE_HUB_TOKEN`, its older name, which Fornax reads after it, as `hf` does);
 - run `hf auth login`, which saves it where Fornax looks for it (`HF_TOKEN_PATH`, else `$HF_HOME/token`, else
   `$XDG_CACHE_HOME/huggingface/token`, else `~/.cache/huggingface/token`);
-- pass it to the builder: `FornaxHub.builder().token("hf_...").build()`.
+- pass it to the builder: `FornaxHub.builder().token("hf_...").build()`, or `.token("hf_...", "the app's settings")` to name
+  where it came from.
 
 Without a token, or with a token that has not accepted the terms, the pull fails with `HubException` (reason
-`ACCESS_DENIED`). The message names the repo and the page where you accept its terms. `ModelSet.gated()` tells an app
+`ACCESS_DENIED`). The message names the repo and the page where you accept its terms, and where the token came
+from, if one was sent. `ModelSet.gated()` tells an app
 in advance which models need a token.
 
 The token is sent to the Hub's own host only. It is not sent to the CDN that the Hub redirects downloads to.

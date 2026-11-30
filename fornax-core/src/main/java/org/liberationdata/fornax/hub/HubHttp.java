@@ -199,6 +199,9 @@ final class HubHttp {
         return b;
     }
 
+    /** The token, named by where it came from when that is known. */
+    static String theToken(String from) { return from == null ? "The token" : "The token from " + from; }
+
     /**
      * Whether a request to {@code uri} may carry the token: only to the endpoint's own scheme, host and port, so a
      * redirect to the CDN, or from https to http on the same host, never sends it elsewhere or in the clear.

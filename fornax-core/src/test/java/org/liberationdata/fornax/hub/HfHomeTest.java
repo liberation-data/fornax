@@ -30,6 +30,8 @@ class HfHomeTest {
             if (args.length == 0) return;
             try { FornaxHub.builder().endpoint(URI.create(args[0])).build().plan(ModelSet.of("m", ModelSet.Kind.SONG, "M", "e", ModelSet.Part.of("model", "o/m", "m.gguf"))); }
             catch (HubException e) { System.out.println("refused=/" + e.getMessage()); }
+            try { FornaxHub.builder().endpoint(URI.create(args[0])).build().resolve(ModelRef.parse("o/m:m.gguf")); }
+            catch (HubException e) { System.out.println("listing=/" + e.getMessage().replace('\n', ' ')); }
         }
     }
 
@@ -94,6 +96,8 @@ class HfHomeTest {
                 String from = env.containsKey("HF_TOKEN") ? "HF_TOKEN" : env.containsKey("HUGGING_FACE_HUB_TOKEN") ? "HUGGING_FACE_HUB_TOKEN" : file.toString();
                 String refused = m.get("refused").toString();
                 assertTrue(refused.contains("The token from " + from + " was sent"), refused);
+                assertTrue(m.get("listing").toString().contains("The token from " + from + " was sent"), m.toString());
+                assertFalse(m.get("listing").toString().contains("hf_secret"), m.toString());
                 assertFalse(refused.contains("hf_secret") || m.get("shown").toString().contains("hf_secret"), m.toString());
             }
             String none = run(Map.of(), endpoint).get("refused").toString();

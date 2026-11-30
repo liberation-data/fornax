@@ -406,4 +406,30 @@ class PullsTest {
         assertTrue(e.getMessage().contains("The token from Fornax Studio was sent"), e.getMessage());
         assertFalse(e.getMessage().contains("hf_cannot_read_it"), e.getMessage());
     }
+
+    /** Plans the gated set with the app's token, then with it forgotten; in a JVM of its own, to set hf's login. */
+    static final class KeptThenForgotten {
+        public static void main(String[] a) throws Exception {
+            URI endpoint = URI.create(a[0]);
+            Pulls p = new Pulls(SETS, Pulls.hubs(new Catalog(Path.of(a[1]), List.of()), endpoint), endpoint);
+            p.token("hf_cannot_read_it");
+            try { System.out.println("kept " + p.plan("locked", null)); }
+            catch (HubException e) { System.out.println("kept " + e.getMessage()); }
+            p.token(null);
+            System.out.println("forgotten " + p.plan("locked", null).get("bytesToDownload"));
+        }
+    }
+
+    @Test void aKeptTokenTheHubRefusesIsForgottenForHfsLogin() throws Exception {
+        var pb = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-cp", System.getProperty("java.class.path"),
+                KeptThenForgotten.class.getName(), "http://127.0.0.1:" + hub.getAddress().getPort(), dir.resolve("hub").toString()).redirectErrorStream(true);
+        for (String k : List.of("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HF_HUB_OFFLINE")) pb.environment().remove(k);
+        pb.environment().put("HF_TOKEN_PATH", Files.writeString(dir.resolve("login"), TOKEN).toString());
+        Process p = pb.start();
+        String out = new String(p.getInputStream().readAllBytes());
+        assertEquals(0, p.waitFor(), out);
+        assertTrue(out.contains("The token from Fornax Studio was sent"), out);
+        assertTrue(out.contains("forgotten 50000"), out);
+        assertFalse(out.contains(TOKEN) || out.contains("hf_cannot_read_it"), out);
+    }
 }

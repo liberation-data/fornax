@@ -92,7 +92,7 @@ public final class FornaxHub {
         this.reserveBytes = b.reserveBytes;
         this.offline = b.offline != null ? b.offline : envFlag("HF_HUB_OFFLINE");
         this.catalogue = b.catalogue != null ? List.copyOf(b.catalogue) : ModelCatalog.all();
-        this.index = new RepoIndex(endpoint, token, offline, client);   // one client: the builder's, if given
+        this.index = new RepoIndex(endpoint, token, tokenFrom, offline, client);   // one client: the builder's, if given
     }
 
     /**
