@@ -136,7 +136,7 @@ The rest of the options decide what Whisper does when a 30 s window goes wrong. 
 |---|---|---|
 | `vad` | none | a `Vad`: transcribe only the speech that voice activity detection finds |
 | `conditionOnPreviousText` | `true` | prompt each 30 s window with the text before it, which keeps spelling, punctuation and casing consistent |
-| `temperatureIncrement` | `0.2` | when a window fails one of the two checks below, decode it again this much hotter, up to 1.0 (0 never retries) |
+| `temperatureIncrement` | `0.2` | when a window fails one of the two checks below, decode it again this much hotter, up to 1.0 (0 never retries; more than 0 and under 0.001 is refused) |
 | `entropyThreshold` | `2.4` | fail a window whose last 32 tokens have less entropy than this: repetitive text (the most is ln 32, about 3.47) |
 | `logProbThreshold` | `-1` | fail a window whose average token log-probability is below this |
 | `noSpeechThreshold` | `0.6` | drop a window more likely than this to be silence that also fails the log-probability check |
@@ -317,7 +317,7 @@ on the `PATH` and the models downloaded:
 ```sh
 native/build.sh vulkan llama whisper
 ./gradlew :fornax-core:jar :fornax-llama:jar :fornax-whisper:jar
-V=0.3.2-SNAPSHOT
+V=0.3.3-SNAPSHOT
 CP=fornax-core/build/libs/fornax-core-$V.jar:fornax-llama/build/libs/fornax-llama-$V.jar:fornax-whisper/build/libs/fornax-whisper-$V.jar
 J="java --enable-native-access=ALL-UNNAMED -Dfornax.library.path=$PWD/build/native/linux-x86_64-vulkan -cp $CP scripts/AsrEval.java"
 $J whisper large-v3-turbo        # beam 5; add 1 for greedy
