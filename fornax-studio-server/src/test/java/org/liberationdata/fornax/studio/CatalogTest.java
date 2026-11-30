@@ -2,11 +2,16 @@ package org.liberationdata.fornax.studio;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.liberationdata.fornax.llama.LlamaModel;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -171,6 +176,38 @@ class CatalogTest {
         assertTrue(ltx.available());
         assertEquals(folder.resolve("text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors"), ltx.path("llm"));
         assertTrue(ltx.path("vae").startsWith(root.resolve("models--Lightricks--LTX-2.5")));
+    }
+
+    private static final String FLUX = "flux-2-klein-base-4b-fp8.safetensors";
+
+    /** Each documented name sets the folders, for the model list and the downloads alike; in a Java of its own, for the environment's. */
+    @ParameterizedTest
+    @ValueSource(strings = {"fornax.modelDirs", "FORNAX_MODEL_DIRS", "fornax.studio.modelDirs", "FORNAX_STUDIO_MODEL_DIRS"})
+    void everyNameOfTheModelFolderSettingIsRead(String name) throws Exception {
+        Path folder = Files.createDirectories(root.resolve("folder"));
+        Files.write(folder.resolve(FLUX), new byte[1]);
+        var b = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-cp", System.getProperty("java.class.path"));
+        b.environment().keySet().removeAll(Set.of("FORNAX_MODEL_DIRS", "FORNAX_STUDIO_MODEL_DIRS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS"));
+        b.environment().put("HF_HUB_CACHE", root.resolve("hub").toString());
+        if (name.startsWith("FORNAX")) b.environment().put(name, folder.toString());
+        else b.command().add("-D" + name + "=" + folder);
+        b.command().add(FolderMain.class.getName());
+        Process p = b.redirectErrorStream(true).start();
+        String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(0, p.waitFor(), out);
+        assertEquals(List.of(folder.resolve(FLUX).toString(), "PRESENT"), out.lines().toList());
+    }
+
+    static final class FolderMain {
+        public static void main(String[] args) {
+            var catalog = new Catalog();
+            System.out.println(catalog.find("image:flux2-klein").orElseThrow().path("diffusion_model"));
+            for (Object m : Pulls.standard(catalog).catalogue()) {
+                if (!"flux2-klein".equals(((Map<?, ?>) m).get("id"))) continue;
+                for (Object part : (List<?>) ((Map<?, ?>) m).get("parts"))
+                    if ("diffusion_model".equals(((Map<?, ?>) part).get("role"))) System.out.println(((Map<?, ?>) part).get("state"));
+            }
+        }
     }
 
     @Test void anEmptyCacheHasNoChatModels() {

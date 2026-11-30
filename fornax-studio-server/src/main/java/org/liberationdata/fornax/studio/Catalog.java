@@ -2,6 +2,7 @@ package org.liberationdata.fornax.studio;
 
 import org.liberationdata.fornax.HfCache;
 import org.liberationdata.fornax.hub.GgufFiles;
+import org.liberationdata.fornax.hub.ModelFolders;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.llama.LlamaModel;
@@ -105,14 +106,8 @@ final class Catalog {
      */
     Catalog(Path root, List<Path> folders) { this.root = root; this.folders = List.copyOf(folders); }
 
-    /** The Hugging Face cache, then the folders in fornax.studio.modelDirs or FORNAX_STUDIO_MODEL_DIRS (path-separated). */
-    Catalog() { this(HfCache.root(), modelFolders()); }
-
-    static List<Path> modelFolders() {
-        String v = System.getProperty("fornax.studio.modelDirs", System.getenv("FORNAX_STUDIO_MODEL_DIRS"));
-        if (v == null || v.isBlank()) return List.of();
-        return java.util.Arrays.stream(v.split(java.io.File.pathSeparator)).filter(d -> !d.isBlank()).map(Path::of).toList();
-    }
+    /** The Hugging Face cache, then the model folders that are set, by any of the names {@link ModelFolders#configured} reads. */
+    Catalog() { this(HfCache.root(), ModelFolders.configured().dirs()); }
 
     Path root() { return root; }
 

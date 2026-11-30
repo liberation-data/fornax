@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Fornax Studio's model list reads `FORNAX_MODEL_DIRS` and `fornax.modelDirs`, the documented model-folder settings; it
+  read only Studio's earlier names. Folders set by several names are now all searched, in the documented order.
+
 ## 0.3.2 (2026-11-30)
 
 - An image in a chat must be PNG, JPEG, GIF or BMP, and audio WAV, MP3 or FLAC: the engine reads those itself. WebP, HEIC
