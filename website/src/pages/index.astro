@@ -22,13 +22,13 @@ import { createHash } from 'node:crypto';
 import { STUDIO, repoStars, studioInstalls, studioRelease, studioRepoPublic, studioUrl } from '../lib/github';
 import Share from '../components/Share.astro';
 
-const REPO = 'https://github.com/liberation-data/fornax';
+const REPO = 'https://github.com/liberation-data/fornax4j';
 
 // Fornax Studio's latest release and the installers it attached, for the download buttons in the Studio section. None
 // (the repository still private, no release yet, or GitHub out of reach): the section says they are on their way.
 const [studio, studioPublic] = await Promise.all([studioRelease(), studioRepoPublic()]);
 /* The nav's GitHub menu, as on drivine.org: each repo with its stars (left out when GitHub can't say). */
-const [fornaxStars, studioStars] = await Promise.all([repoStars('liberation-data/fornax'), studioPublic ? repoStars(STUDIO.repo) : Promise.resolve(undefined)]);
+const [fornaxStars, studioStars] = await Promise.all([repoStars('liberation-data/fornax4j'), studioPublic ? repoStars(STUDIO.repo) : Promise.resolve(undefined)]);
 const stars = (n?: number) => (!n ? '' : `★ ${n.toLocaleString('en')}`);
 // Download Fornax Studio (the hero, the closing call) goes to the buttons, or to the section that says they are coming.
 const studioHref = studio ? '#get-studio' : '#studio';
@@ -1098,7 +1098,7 @@ const theme = 'vitesse-dark';
                                 <div class="shell" data-qs-pane="gradle"><Code code={qsRunGradle} lang="sh" theme={theme} /></div>
                                 <div class="shell" data-qs-pane="maven" hidden><Code code={qsRunMaven} lang="sh" theme={theme} /></div>
                                 <pre class="qs-out" aria-label="What it prints" set:html={qsOutput} />
-                                <p class="qs-note">A real run on a Radeon 8060S: loaded in 0.7 s, then 58 tokens a second, printed as they come. The JVM needs <code>--enable-native-access=ALL-UNNAMED</code>: Gradle’s <code>application</code> block passes it, and Maven’s <code>exec:java</code> runs the app inside Maven’s own JVM, so it goes in <code>MAVEN_OPTS</code>. <a href="https://github.com/liberation-data/fornax/tree/main/samples/hello-fornax">samples/hello-fornax</a> is this app, ready to copy.</p>
+                                <p class="qs-note">A real run on a Radeon 8060S: loaded in 0.7 s, then 58 tokens a second, printed as they come. The JVM needs <code>--enable-native-access=ALL-UNNAMED</code>: Gradle’s <code>application</code> block passes it, and Maven’s <code>exec:java</code> runs the app inside Maven’s own JVM, so it goes in <code>MAVEN_OPTS</code>. <a href="https://github.com/liberation-data/fornax4j/tree/main/samples/hello-fornax">samples/hello-fornax</a> is this app, ready to copy.</p>
                             </div>
                             <div class="qs-frame" id="qs-more" hidden>
                                 <h3 class="qs-title">4. Add another engine</h3>

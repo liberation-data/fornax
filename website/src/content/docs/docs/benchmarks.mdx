@@ -16,7 +16,7 @@ backends compare:
 - **Across backends:** the same workloads on Vulkan, HIP and Metal, for speed and for how close the outputs are.
 
 Every figure has the command that produced it under its table. The harness is
-[`fornax-bench`](https://github.com/liberation-data/fornax/tree/main/fornax-bench), and one side runs at a time, so the
+[`fornax-bench`](https://github.com/liberation-data/fornax4j/tree/main/fornax-bench), and one side runs at a time, so the
 two never share the GPU.
 
 **Machine** ({data.date}): {data.machine.cpu}, with {Math.round(data.machine.memoryBytes / 2 ** 30)} GB of memory
@@ -68,7 +68,7 @@ say which part of the difference comes from where.
 
 The same four workloads on each GPU backend, with the same model files, quantizations, seeds and prompts, for speed,
 peak memory, and how close each backend's output is to {xbackends.reference === 'vulkan' ? 'Vulkan' : xbackends.reference}'s,
-the reference. Speed alone can't say a backend is right: [#112](https://github.com/liberation-data/fornax/issues/112) was
+the reference. Speed alone can't say a backend is right: [#112](https://github.com/liberation-data/fornax4j/issues/112) was
 a Vulkan build that was fast and gave haze. Each workload runs in its own JVM, so cold is a cold process.
 
 <ul>
@@ -119,7 +119,7 @@ compares sample by sample (1 is the same signal), and the spectrum figure compar
 Every backend repeats its song, in one process and from one process to the next. Vulkan's second song once parted from
 its first at code 3 (HIP's could too, with another request): acestep.cpp left the last song in the LM's cache, and
 flash attention on the GPU rounds differently over it, masked though it is. Fornax now clears the cache between songs
-([#171](https://github.com/liberation-data/fornax/issues/171)).
+([#171](https://github.com/liberation-data/fornax4j/issues/171)).
 
 ### Video
 
@@ -146,7 +146,7 @@ shows haze: different, not broken, by eye. The middle frame, Vulkan then HIP:
 - **Metal (M2 Max, 32 GB):** it processes prompts at 44% of Vulkan's rate on the 8060S, and makes the image 5 times
   slower than HIP. LTX-2.5 doesn't fit in its memory.
 - **CUDA:** not run yet. It needs an NVIDIA machine and CUDA natives
-  ([#115](https://github.com/liberation-data/fornax/issues/115)).
+  ([#115](https://github.com/liberation-data/fornax4j/issues/115)).
 
 No backend's output is identical to Vulkan's. Floating-point sums that run in a different order give slightly different
 numbers, and greedy text, sampling and 12 diffusion steps carry those differences on. The figures above give the scale,

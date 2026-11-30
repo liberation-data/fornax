@@ -22,12 +22,12 @@ fornax image flux2-klein "a brick kiln at dusk"      # like chat, downloads the 
   ```
 
   `jbang app install fornax@fornax4j` puts it on your `PATH` as `fornax`. The aliases are in
-  [jbang-catalog.json](https://github.com/liberation-data/fornax/blob/main/jbang-catalog.json), and run
+  [jbang-catalog.json](https://github.com/liberation-data/fornax4j/blob/main/jbang-catalog.json), and run
   `org.fornax4j:fornax-cli`, which JBang can also run by those coordinates: `jbang org.fornax4j:fornax-cli:0.3.2 chat qwen3-4b`
   (add `--java 22+ -R--enable-native-access=ALL-UNNAMED`, as the aliases do).
 - **With install.sh**, on Linux x86_64 or an Apple-silicon Mac, for a machine with no JBang, such
   as a server. It downloads the `fornax-cli` zip for your platform from the
-  [GitHub release](https://github.com/liberation-data/fornax/releases), checks it against the release's `SHA256SUMS`,
+  [GitHub release](https://github.com/liberation-data/fornax4j/releases), checks it against the release's `SHA256SUMS`,
   unpacks it into `~/.local/share/fornax` and links `~/.local/bin/fornax` to it. It needs no root and edits no shell
   startup file: if `~/.local/bin` isn't on your `PATH`, it prints the line to add. In one line:
 
@@ -58,7 +58,7 @@ fornax image flux2-klein "a brick kiln at dusk"      # like chat, downloads the 
   run (`JAVA_HOME`, or `java` on `PATH`):
 
   ```sh
-  git clone https://github.com/liberation-data/fornax.git && cd fornax
+  git clone https://github.com/liberation-data/fornax4j.git && cd fornax4j
   native/build.sh vulkan               # the engines, or skip this and add -Pfornax.cli.nativesVersion=0.3.2 below
   ./gradlew :fornax-cli:installDist      # -> fornax-cli/build/install/fornax-cli/bin/fornax and lib/
   export PATH="$PWD/fornax-cli/build/install/fornax-cli/bin:$PATH"

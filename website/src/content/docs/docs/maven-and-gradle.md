@@ -7,7 +7,7 @@ From the first release, Fornax is on Maven Central under the group **`org.fornax
 engine module, and the **natives jar** for your platform, which holds the engines' native libraries. Your app then
 needs no native build of its own.
 
-For a complete app to copy, see [`samples/hello-fornax`](https://github.com/liberation-data/fornax/tree/main/samples/hello-fornax):
+For a complete app to copy, see [`samples/hello-fornax`](https://github.com/liberation-data/fornax4j/tree/main/samples/hello-fornax):
 a standalone Gradle and Maven project that streams a chat reply from Qwen3 4B. Fetch the model, then run
 `./gradlew run` or `mvn -q compile exec:java`. To try it against a Fornax you built, `./gradlew publishToMavenLocal`
 in the Fornax repository and run the sample with `-PfornaxLocal=true -PfornaxVersion=0.3.3-SNAPSHOT` (Gradle) or

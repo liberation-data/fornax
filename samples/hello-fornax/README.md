@@ -33,5 +33,5 @@ mvn -q compile exec:java -Dfornax.version=0.3.3-SNAPSHOT       # Maven always lo
 
 ## Did it work?
 
-If hello-fornax ran for you, a ⭐ on [Fornax on GitHub](https://github.com/liberation-data/fornax) helps other Java
-developers find it. If it didn't, [open an issue](https://github.com/liberation-data/fornax/issues/new) and tell us what broke.
+If hello-fornax ran for you, a ⭐ on [Fornax on GitHub](https://github.com/liberation-data/fornax4j) helps other Java
+developers find it. If it didn't, [open an issue](https://github.com/liberation-data/fornax4j/issues/new) and tell us what broke.

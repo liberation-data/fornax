@@ -1,13 +1,13 @@
-<a href="https://fornax4j.org/"><img src="https://raw.githubusercontent.com/liberation-data/fornax/main/website/public/images/splash.jpg" alt="fornax4j: open generative models for the JVM"></a>
+<a href="https://fornax4j.org/"><img src="https://raw.githubusercontent.com/liberation-data/fornax4j/main/website/public/images/splash.jpg" alt="fornax4j: open generative models for the JVM"></a>
 
-# Fornax
+# Fornax4j
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://www.apache.org/licenses/LICENSE-2.0)
-[![GitHub stars](https://img.shields.io/github/stars/liberation-data/fornax?style=social)](https://github.com/liberation-data/fornax/stargazers)
+[![GitHub stars](https://img.shields.io/github/stars/liberation-data/fornax4j?style=social)](https://github.com/liberation-data/fornax4j/stargazers)
 
 <p align="center">
   <a href="https://fornax4j.org/#video" target="_blank">
-    <img src="https://raw.githubusercontent.com/liberation-data/fornax/main/website/public/video/explainer-poster.jpg" alt="Watch: Fornax in two minutes (2:31)" width="700">
+    <img src="https://raw.githubusercontent.com/liberation-data/fornax4j/main/website/public/video/explainer-poster.jpg" alt="Watch: Fornax in two minutes (2:31)" width="700">
   </a>
   <br>
   <a href="https://fornax4j.org/#video" target="_blank">▶ Watch Fornax in two minutes</a> (2:31, with captions)
@@ -131,7 +131,7 @@ The natives jars:
 | `fornax-natives-macos-aarch64-metal` | macOS 13.3+ on Apple silicon | Metal |
 
 No Windows natives jar yet: `native/build.sh` builds the engines in MSYS2's UCRT64 shell, experimentally
-([#121](https://github.com/liberation-data/fornax/issues/121)).
+([#121](https://github.com/liberation-data/fornax4j/issues/121)).
 
 On Linux, the GPU's Vulkan driver must be installed (it usually is; if not, see
 [Installing GPU drivers](https://fornax4j.org/docs/gpu-drivers/)). With no GPU, Fornax stops rather than run on the CPU

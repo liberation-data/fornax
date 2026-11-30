@@ -3,7 +3,7 @@
 ## Reporting a vulnerability
 
 Report it privately through GitHub:
-[**Report a vulnerability**](https://github.com/liberation-data/fornax/security/advisories/new) (the Security tab, then
+[**Report a vulnerability**](https://github.com/liberation-data/fornax4j/security/advisories/new) (the Security tab, then
 "Report a vulnerability"). Please don't open a public issue, discussion or pull request for it.
 
 Include what you found, the version or commit, and how to reproduce it: a crafted file, a command, or a test. We'll

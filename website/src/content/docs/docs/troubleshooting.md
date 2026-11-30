@@ -5,7 +5,7 @@ description: How to debug a model whose output looks wrong, and what the engines
 
 Fornax runs the engines' own code, so most surprises are the engines'. This page collects what was learned getting
 them to behave, so you don't have to learn it again. The notes these come from are in the repository's
-[`docs/engine-notes.md`](https://github.com/liberation-data/fornax/blob/main/docs/engine-notes.md); add to them when an
+[`docs/engine-notes.md`](https://github.com/liberation-data/fornax4j/blob/main/docs/engine-notes.md); add to them when an
 engine surprises you.
 
 ## First steps
@@ -163,4 +163,4 @@ If you build on llama.cpp's TTS code yourself: `common_init_from_params()` expec
 run first, because the parser fills in the thread counts afterwards (`postprocess_cpu_params`). Without that, the
 thread pool is sized from -1 and ggml tries to allocate 2^64 bytes. Fornax's layer calls `postprocess_cpu_params`
 itself, so `fornax-tts` doesn't hit this. The research behind `fornax-tts` (which models run, their voices and licences)
-is in [`docs/tts-notes.md`](https://github.com/liberation-data/fornax/blob/main/docs/tts-notes.md).
+is in [`docs/tts-notes.md`](https://github.com/liberation-data/fornax4j/blob/main/docs/tts-notes.md).

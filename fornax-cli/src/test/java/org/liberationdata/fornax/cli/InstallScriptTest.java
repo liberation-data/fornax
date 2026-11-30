@@ -335,7 +335,7 @@ class InstallScriptTest {
 
         Run latest = install(env);
         assertEquals(1, latest.code(), latest.output());
-        String repo = "https://github.com/liberation-data/fornax/releases/";
+        String repo = "https://github.com/liberation-data/fornax4j/releases/";
         assertTrue(Files.readAllLines(log).contains(repo + "latest/download/SHA256SUMS"), Files.readString(log));
         assertTrue(latest.output().contains("Releases before 0.3.0"), latest.output());
 
