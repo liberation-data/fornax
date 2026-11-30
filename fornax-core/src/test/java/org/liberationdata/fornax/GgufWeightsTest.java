@@ -104,6 +104,27 @@ class GgufWeightsTest {
         assertEquals(0, GgufWeights.onGpu(first));
     }
 
+    @Test void theNamesOfASplitModelsFilesAreInPlainDigits() {
+        var before = java.util.Locale.getDefault();
+        java.util.Locale.setDefault(java.util.Locale.forLanguageTag("ar-EG-u-nu-arab"));
+        try {
+            assertEquals(List.of(dir.resolve("m-00001-of-00002.gguf"), dir.resolve("m-00002-of-00002.gguf")),
+                    GgufWeights.files(dir.resolve("m-00001-of-00002.gguf")));
+        } finally {
+            java.util.Locale.setDefault(before);
+        }
+    }
+
+    /** A decision head's layers are counted apart from the model's. */
+    @Test void onlyTheModelsOwnLayerCountIsRead() throws IOException {
+        number("lfm2.block_count", 1);
+        number("lfm2.decision.block_count", 2);
+        assertEquals(64, GgufWeights.onGpu(file("m.gguf", 32, 128, new T("blk.0.a", 0), new T("blk.1.a", 64))));
+        number("lfm2.block_count", 2);
+        number("lfm2.decision.block_count", 1);
+        assertEquals(128, GgufWeights.onGpu(file("m.gguf", 32, 128, new T("blk.0.a", 0), new T("blk.1.a", 64))));
+    }
+
     @Test void nothingIsKnownOfAFileThatIsNotOneOrIsCut() throws IOException {
         assertEquals(0, GgufWeights.onGpu(dir.resolve("absent.gguf")));
         assertEquals(0, GgufWeights.onGpu(Files.writeString(dir.resolve("text.gguf"), "not a GGUF at all")));

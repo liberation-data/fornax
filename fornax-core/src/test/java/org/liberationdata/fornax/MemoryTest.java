@@ -129,6 +129,16 @@ class MemoryTest {
         room(30, 64, false);
     }
 
+    /** NVIDIA's driver without its display part (nvidia-drm), as on a server, has no card in /sys. */
+    @Test void besideNvidiasDriverItIsUnknown() throws IOException {
+        system(30, 64);
+        card(0, 3, 0, 1, 0, 30);
+        room(1 + 30, 1 + 30, true);
+        put("proc/driver/nvidia/version", "NVRM version");
+        assertEquals(Optional.empty(), Memory.room(root, true));
+        room(30, 64, false);
+    }
+
     @Test void moreUsedThanThereIsIsNoneFree() throws IOException {
         system(30, 64);
         card(0, 3, 5, 4, 61, 60);

@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collection;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
@@ -94,9 +95,13 @@ public final class MemoryCheck {
         return gpu && (GpuCheck.allowCpu() || mayHideGpu(System.getenv())) ? Optional.empty() : Optional.of(gpu);
     }
 
-    /** Whether ggml's own settings may leave a Vulkan build without its GPU, which GpuCheck lets load, on the CPU. */
+    /** ggml's own settings that may leave a build without its GPU, which GpuCheck lets load, or keep large tensors off it. */
+    private static final List<String> MAY_HIDE_GPU = List.of("GGML_VK_VISIBLE_DEVICES", "GGML_DISABLE_VULKAN", "GGML_METAL_DEVICES", "GGML_METAL_BF16_DISABLE",
+            "GGML_VK_FORCE_MAX_BUFFER_SIZE", "GGML_VK_FORCE_MAX_ALLOCATION_SIZE");
+
+    /** Whether one of those is set. */
     static boolean mayHideGpu(Map<String, String> env) {
-        return env.containsKey("GGML_VK_VISIBLE_DEVICES") || env.containsKey("GGML_DISABLE_VULKAN");
+        return MAY_HIDE_GPU.stream().anyMatch(env::containsKey);
     }
 
     /** A file that isn't there counts for nothing: its load says so. */

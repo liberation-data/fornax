@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import org.liberationdata.fornax.ModelTooLargeException;
 import org.liberationdata.fornax.NotEnoughMemoryException;
 import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.PullProgress;
 
 import java.io.ByteArrayOutputStream;
@@ -64,6 +65,22 @@ class FitTest {
         Args args = new Args(List.of(), java.util.Map.of(), java.util.Set.of(), java.util.Map.of());
         Fit.files(args, "fornax_no_such", "x", List.of(), to);   // no library: what it runs on isn't known
         assertTrue(err.toString().startsWith("[fornax] couldn't check whether x fits in memory"), err.toString());
+    }
+
+    /** The library each set is loaded with, seen by which library's setting is read: a relative path is an error. */
+    @Test void aSetsLibraryIsTheOneItsEngineLoads() {
+        Args args = new Args(List.of(), java.util.Map.of(), java.util.Set.of(), java.util.Map.of());
+        var libraries = java.util.Map.of("stable-diffusion.cpp", "stable-diffusion", "acestep.cpp", "fornax_acestep", "yue2.cpp", "fornax_yue2");
+        for (var kind : List.of(ModelSet.Kind.IMAGE, ModelSet.Kind.SONG)) for (ModelSet m : ModelCatalog.of(kind)) {
+            String setting = "fornax." + libraries.get(m.engine()) + ".lib", before = System.getProperty(setting);
+            System.setProperty(setting, "relative");
+            try {
+                var e = assertThrows(LinkageError.class, () -> Fit.set(args, m, List.of(), to), m.id());
+                assertTrue(e.getMessage().contains(setting), e.getMessage());
+            } finally {
+                if (before == null) System.clearProperty(setting); else System.setProperty(setting, before);
+            }
+        }
     }
 
     @Test void aDownloadLargerThanTheMachineIsNotedOnce() {

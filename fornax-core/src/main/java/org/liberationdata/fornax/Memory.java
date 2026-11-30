@@ -124,7 +124,8 @@ final class Memory {
         Room system = new Room(most, total, Math.min(most, available)), limited = inCgroup(root, system);
         if (!gpu) return Optional.of(limited);   // what a GPU maps needn't be charged to the cgroup: there it only makes a notice
         List<Card> cards = cards(root);
-        if (cards.isEmpty() || cards.contains(null)) return Optional.empty();
+        // NVIDIA's driver needn't have a card in /sys (without nvidia-drm, as on a server)
+        if (Files.exists(root.resolve("proc/driver/nvidia")) || cards.isEmpty() || cards.contains(null)) return Optional.empty();
         if (cards.stream().allMatch(c -> c.sharing)) {   // its own small part of memory, and system memory up to the driver's limit
             long own = 0, ownTotal = 0, mapped = 0, mappedTotal = 0;
             for (Card c : cards) {

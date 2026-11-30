@@ -40,7 +40,7 @@ final class Fit {
         files(a, switch (m.engine()) {
             case "acestep.cpp" -> "fornax_acestep";
             case "yue2.cpp" -> "fornax_yue2";
-            default -> "fornax_sd";
+            default -> "stable-diffusion";
         }, m.id(), files, err);
     }
 

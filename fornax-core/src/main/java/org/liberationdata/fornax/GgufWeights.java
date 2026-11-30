@@ -1,5 +1,7 @@
 package org.liberationdata.fornax;
 
+import org.liberationdata.fornax.hub.GgufFiles;
+
 import java.io.BufferedInputStream;
 import java.io.DataInputStream;
 import java.io.EOFException;
@@ -33,14 +35,11 @@ final class GgufWeights {
     private static final int STRING = 8, ARRAY = 9;
     private static final int[] SIZE = {1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8};
     private static final long MAX_STRING = 1 << 20, MAX_TENSORS = 1 << 20, LARGEST = 1L << 30;
-    private static final Pattern LAYER = Pattern.compile("blk\\.(\\d{1,9})\\..*"), SPLIT = Pattern.compile("(.*-)(\\d{5})(-of-(\\d{5})\\.gguf)");
+    private static final Pattern LAYER = Pattern.compile("blk\\.(\\d{1,9})\\..*");
 
     /** Every file of the model gguf is, or is the first of. */
     static List<Path> files(Path gguf) {
-        Matcher m = SPLIT.matcher(gguf.getFileName().toString());
-        if (!m.matches()) return List.of(gguf);
-        List<Path> out = new ArrayList<>();
-        for (int i = 1, n = Integer.parseInt(m.group(4)); i <= n; i++) out.add(gguf.resolveSibling(m.group(1) + "%05d".formatted(i) + m.group(3)));
+        List<Path> out = GgufFiles.allParts(List.of(gguf.getFileName().toString())).stream().map(gguf::resolveSibling).toList();
         return out.isEmpty() ? List.of(gguf) : out;
     }
 
@@ -76,8 +75,8 @@ final class GgufWeights {
                 if (type == 4 || type == 5) {
                     long v = in.u32();
                     if (key.equals("general.alignment")) align = v;
-                    else if (key.endsWith(".block_count")) layers[0] = v;
-                    else if (key.endsWith(".nextn_predict_layers")) layers[1] = v;
+                    else if (ofModel(key, ".block_count")) layers[0] = v;
+                    else if (ofModel(key, ".nextn_predict_layers")) layers[1] = v;
                 } else in.skipValue(type);
             }
             List<String> names = new ArrayList<>();
@@ -99,6 +98,9 @@ final class GgufWeights {
             }
         }
     }
+
+    /** Whether the key is the architecture's own, and not a part's ({@code lfm2.decision.block_count}). */
+    private static boolean ofModel(String key, String name) { return key.endsWith(name) && key.indexOf('.') == key.length() - name.length(); }
 
     /** The header's values, and how far into the file they are. */
     private static final class Counted implements AutoCloseable {

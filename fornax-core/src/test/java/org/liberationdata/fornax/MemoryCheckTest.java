@@ -72,7 +72,8 @@ class MemoryCheckTest {
     }
 
     @Test void aGpuThatMayBeHiddenIsNotCertain() {
-        for (String s : List.of("GGML_VK_VISIBLE_DEVICES", "GGML_DISABLE_VULKAN"))
+        for (String s : List.of("GGML_VK_VISIBLE_DEVICES", "GGML_DISABLE_VULKAN", "GGML_METAL_DEVICES", "GGML_METAL_BF16_DISABLE", "GGML_VK_FORCE_MAX_BUFFER_SIZE",
+                "GGML_VK_FORCE_MAX_ALLOCATION_SIZE"))
             assertTrue(MemoryCheck.mayHideGpu(java.util.Map.of(s, "")), s);
         assertFalse(MemoryCheck.mayHideGpu(java.util.Map.of("PATH", "/bin")));
     }
