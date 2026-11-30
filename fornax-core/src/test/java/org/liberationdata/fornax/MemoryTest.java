@@ -6,10 +6,12 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MemoryTest {
     @TempDir Path root;
@@ -202,5 +204,64 @@ class MemoryTest {
         assertEquals(Memory.Answer.NOT_NOW, Memory.answer(need, Memory.room(root, true)));
         system(100, 121);
         assertEquals(Memory.Answer.FITS, Memory.answer(need, Memory.room(root, true)));
+    }
+
+    /** moon's, 2026-11-30: 16 GB, nearly none of it unused, and 58% that could be. */
+    private static java.util.Map<String, Long> moon() {
+        return new java.util.HashMap<>(java.util.Map.of("hw.memsize", 17179869184L, "kern.memorystatus_level", 58L, "hw.pagesize", 16384L,
+                "vm.page_free_count", 3878L, "vm.page_pageable_external_count", 220619L, "vm.page_purgeable_count", 13L));
+    }
+
+    @Test void aMacsSqueezedMemoryIsFreeButNotEasily() {
+        long easily = (3878L + 220619 + 13) * 16384, free = 17179869184L / 100 * 58;
+        var room = Memory.mac(moon()::get);
+        assertEquals(new Memory.Room(free, 17179869184L, easily), room.orElseThrow());
+        long least = easily - (2L << 30);   // an eighth of 16 GB
+        assertEquals(Memory.Answer.FITS, Memory.answer(new Memory.Need(least, least), room));
+        assertEquals(Memory.Answer.JUST, Memory.answer(new Memory.Need(least + 1, least + 1), room));
+        assertEquals(Memory.Answer.JUST, Memory.answer(new Memory.Need(free, free), room));
+        assertEquals(Memory.Answer.NOT_NOW, Memory.answer(new Memory.Need(free + 1, free + 1), room));
+        assertEquals(Memory.Answer.NEVER, Memory.answer(new Memory.Need(17179869185L, 17179869185L), room));
+    }
+
+    @Test void noMoreOfAMacsIsEasyThanFree() {
+        var m = moon();
+        m.put("vm.page_free_count", 1L << 20);
+        var room = Memory.mac(m::get).orElseThrow();
+        assertEquals(room.free(), room.easily());
+    }
+
+    @Test void aMacWithoutTheCountsHasWhatIsFree() {
+        for (String name : List.of("hw.pagesize", "vm.page_free_count", "vm.page_pageable_external_count", "vm.page_purgeable_count")) {
+            var m = moon();
+            m.remove(name);
+            var room = Memory.mac(m::get).orElseThrow();
+            assertEquals(room.free(), room.easily(), name);
+        }
+    }
+
+    @Test void aMacThatCantBeReadIsUnknown() {
+        for (String name : List.of("hw.memsize", "kern.memorystatus_level")) {
+            var m = moon();
+            m.remove(name);
+            assertTrue(Memory.mac(m::get).isEmpty(), name);
+        }
+        var none = moon();
+        none.put("hw.memsize", 0L);
+        assertTrue(Memory.mac(none::get).isEmpty());
+        for (long level : new long[]{-1, 101}) {
+            var m = moon();
+            m.put("kern.memorystatus_level", level);
+            assertTrue(Memory.mac(m::get).isEmpty());
+        }
+    }
+
+    /** On a Mac, its own sysctls; on Linux, its /proc. */
+    @Test void thisMachines() {
+        String os = System.getProperty("os.name");
+        if (os.startsWith("Windows")) return;
+        var room = Memory.room(false).orElseThrow();
+        assertTrue(room.total() >= 1L << 30 && room.free() <= room.total() && room.easily() <= room.free(), room.toString());
+        assertTrue(room.free() > 0 && room.easily() > 0, room.toString());
     }
 }

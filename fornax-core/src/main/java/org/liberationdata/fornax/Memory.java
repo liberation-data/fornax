@@ -1,12 +1,22 @@
 package org.liberationdata.fornax;
 
 import java.io.IOException;
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemorySegment;
+import java.lang.invoke.MethodHandle;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Function;
 import java.util.stream.Stream;
+
+import static java.lang.foreign.ValueLayout.ADDRESS;
+import static java.lang.foreign.ValueLayout.JAVA_INT;
+import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
 /**
  * Whether a model fits in the memory there is, asked before its weights are read. It is an estimate of what will be
@@ -38,8 +48,13 @@ final class Memory {
         }
     }
 
-    /** What an engine could use: free now, and if nothing else ran. */
-    record Room(long free, long total) {
+    /**
+     * What an engine could use: free now, and if nothing else ran; and, of what is free, what is had without squeezing
+     * other programs. A Mac compresses theirs, so there much more is free than is free easily.
+     */
+    record Room(long free, long total, long easily) {
+        Room(long free, long total) { this(free, total, free); }
+
         /** Kept free for the rest of the machine: an eighth, at least 2 GB and at most 16. */
         long reserve() { return Math.clamp(total / 8, 2L << 30, 16L << 30); }
     }
@@ -49,14 +64,56 @@ final class Memory {
         Room r = room.get();
         if (need.atLeast > r.total) return Answer.NEVER;
         if (need.atLeast > r.free) return Answer.NOT_NOW;
-        return need.likely > r.free - r.reserve() ? Answer.JUST : Answer.FITS;
+        return need.likely > r.easily - r.reserve() ? Answer.JUST : Answer.FITS;
     }
 
     /** The room on this machine for an engine, on its GPU or not. Read each time: what was freed is what the system says was. */
-    static Optional<Room> room(boolean gpu) { return room(Path.of("/"), gpu); }
+    static Optional<Room> room(boolean gpu) {
+        return System.getProperty("os.name").startsWith("Mac") ? mac(Sysctl::read) : room(Path.of("/"), gpu);
+    }
 
     /**
-     * The same under {@code root}. Linux only so far (no {@code /proc/meminfo} elsewhere), and GPU memory only
+     * A Mac's, whose GPU has the system's memory. What Metal recommends a program keeps to (two thirds or three quarters
+     * of it) isn't counted: it is advice, and a model may load past it.
+     * @param sysctl a value by its name, or null when it can't be read
+     */
+    static Optional<Room> mac(Function<String, Long> sysctl) {
+        Long total = sysctl.apply("hw.memsize"), level = sysctl.apply("kern.memorystatus_level"), page = sysctl.apply("hw.pagesize");
+        Long unused = sysctl.apply("vm.page_free_count"), files = sysctl.apply("vm.page_pageable_external_count"),
+                purgeable = sysctl.apply("vm.page_purgeable_count");
+        // the level: the percentage that isn't wired down or holding what has been compressed
+        if (total == null || total <= 0 || level == null || level < 0 || level > 100) return Optional.empty();
+        long free = total / 100 * level;
+        if (page == null || unused == null || files == null || purgeable == null) return Optional.of(new Room(free, total));
+        return Optional.of(new Room(free, total, Math.min(free, (unused + files + purgeable) * page)));
+    }
+
+    /** macOS's sysctlbyname. Not java.management, which the desktop app's runtime needn't have. */
+    private static final class Sysctl {
+        private static final MethodHandle BY_NAME = Linker.nativeLinker().defaultLookup().find("sysctlbyname")
+                .map(f -> Linker.nativeLinker().downcallHandle(f, FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG)))
+                .orElse(null);
+
+        static Long read(String name) {
+            if (BY_NAME == null) return null;
+            try (Arena a = Arena.ofConfined()) {
+                MemorySegment value = a.allocate(JAVA_LONG), size = a.allocate(JAVA_LONG);
+                size.set(JAVA_LONG, 0, 8);
+                int rc = (int) BY_NAME.invokeExact(NativeLibrary.cString(a, name), value, size, MemorySegment.NULL, 0L);
+                if (rc != 0) return null;
+                return switch ((int) size.get(JAVA_LONG, 0)) {
+                    case 4 -> (long) value.get(JAVA_INT, 0);
+                    case 8 -> value.get(JAVA_LONG, 0);
+                    default -> null;
+                };
+            } catch (Throwable e) {
+                return null;
+            }
+        }
+    }
+
+    /**
+     * The same under {@code root}, as Linux has it (there is no {@code /proc/meminfo} elsewhere), and GPU memory only
      * amdgpu's: beside a GPU whose memory can't be read there is no telling.
      */
     static Optional<Room> room(Path root, boolean gpu) {
