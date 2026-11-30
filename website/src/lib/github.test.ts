@@ -119,13 +119,13 @@ test('with GitHub out of reach the page gets no release, no Studio link and no s
     const { repoStars, studioRelease, studioRepoPublic } = await load();
     assert.equal(await studioRepoPublic(), false);
     assert.equal(await studioRelease(), undefined);
-    assert.equal(await repoStars('liberation-data/fornax'), undefined);
+    assert.equal(await repoStars('liberation-data/fornax4j'), undefined);
 });
 
 test('star counts are what GitHub says, and none when it answers with an error', async () => {
-    github({ 'repos/liberation-data/fornax': PUBLIC });
+    github({ 'repos/liberation-data/fornax4j': PUBLIC });
     const { repoStars } = await load();
-    assert.equal(await repoStars('liberation-data/fornax'), 42);
+    assert.equal(await repoStars('liberation-data/fornax4j'), 42);
     assert.equal(await repoStars('liberation-data/missing'), undefined);
 });
 

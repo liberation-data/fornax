@@ -12,8 +12,8 @@ export default defineConfig({
             description: 'How to call open models from Java with Fornax: language models, vision, speech, images, video and songs, in-process on your GPU.',
             logo: { src: './src/assets/logo.png', alt: 'Fornax' },
             favicon: '/favicon-64.png',
-            social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/liberation-data/fornax' }],
-            editLink: { baseUrl: 'https://github.com/liberation-data/fornax/edit/main/website/' },
+            social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/liberation-data/fornax4j' }],
+            editLink: { baseUrl: 'https://github.com/liberation-data/fornax4j/edit/main/website/' },
             head: [
                 { tag: 'link', attrs: { rel: 'icon', href: '/favicon.ico', sizes: '32x32' } },
                 { tag: 'link', attrs: { rel: 'apple-touch-icon', href: '/apple-touch-icon.png' } },

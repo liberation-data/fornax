@@ -10,7 +10,7 @@
 #
 #   1. picks this machine's natives: linux-x86_64-vulkan or macos-aarch64-metal;
 #   2. downloads SHA256SUMS and fornax-cli-<version>-<platform>.zip from a Fornax release on GitHub
-#      (https://github.com/liberation-data/fornax/releases): the latest, or the one FORNAX_VERSION names;
+#      (https://github.com/liberation-data/fornax4j/releases): the latest, or the one FORNAX_VERSION names;
 #   3. checks the zip's SHA-256 against SHA256SUMS, and stops if they differ;
 #   4. unpacks it into ~/.local/share/fornax/fornax-cli-<version>, points ~/.local/share/fornax/current at it,
 #      deletes the versions it installed there before, and links ~/.local/bin/fornax to current/bin/fornax;
@@ -31,7 +31,7 @@
 
 set -eu
 
-REPO=https://github.com/liberation-data/fornax
+REPO=https://github.com/liberation-data/fornax4j
 ROCM=https://fornax4j.org/docs/platforms/#linux-amd-with-rocm
 ROOT=${FORNAX_TEST_ROOT:-}
 

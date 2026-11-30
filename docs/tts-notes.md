@@ -1,6 +1,6 @@
 # Text to speech: what runs, and why fornax-tts looks the way it does
 
-Research for [issue #12](https://github.com/liberation-data/fornax/issues/12), against llama.cpp at the commit pinned in
+Research for [issue #12](https://github.com/liberation-data/fornax4j/issues/12), against llama.cpp at the commit pinned in
 `native/engines.properties` (22b99122, 2026-11-24).
 
 ## The short version

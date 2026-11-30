@@ -7,7 +7,7 @@ arrives so that nobody finds out about them in review.
 
 - **Open an issue first for anything bigger than a bug fix.** A new engine, model family, public API or option is a
   design conversation before it is code. A bug fix with a test can go straight to a pull request.
-- Look at the [open issues](https://github.com/liberation-data/fornax/issues) and the [roadmap](README.md#roadmap)
+- Look at the [open issues](https://github.com/liberation-data/fornax4j/issues) and the [roadmap](README.md#roadmap)
   to see whether someone is already on it.
 
 ## Building and testing

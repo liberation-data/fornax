@@ -232,7 +232,7 @@ Metal). `.set("lora_apply_mode", "at_runtime")` (or `"immediately"`) on the `Con
 The Lightning LoRAs cut Qwen-Image and Qwen-Image-Edit from 20 or more steps to 4, at CFG 1. Fornax compiles the same
 program as sd-cli for this recipe, but hasn't rendered it on the Radeon 8060S: the bf16 Qwen-Image-Edit 2511 and
 its text encoder take about 51 GB of the 64 GB the Vulkan driver lets the GPU use, which leaves too little to
-compute with (see [engine notes](https://github.com/liberation-data/fornax/blob/main/docs/engine-notes.md)). A
+compute with (see [engine notes](https://github.com/liberation-data/fornax4j/blob/main/docs/engine-notes.md)). A
 smaller (fp8 or GGUF) file should fit. These are the
 settings ComfyUI's Qwen-Image-Edit 2511 workflow uses:
 

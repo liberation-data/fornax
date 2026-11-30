@@ -82,7 +82,7 @@ HIP_ARCH=gfx1100 native/build.sh hip
 The test suite passes on HIP on the 8060S (ROCm 7, `gfx1151`) every night, with the models downloaded for
 embeddings, reranking and Demucs. A borderline rerank score (near 0.5) moves by up to about 0.06 between scoring a
 document alone and in a batch, on HIP as in llama.cpp's own `llama-embedding`; decided scores and the ranking hold
-([#80](https://github.com/liberation-data/fornax/issues/80)).
+([#80](https://github.com/liberation-data/fornax4j/issues/80)).
 
 What Fornax has learned on HIP so far, with LTX-2.5 video on the 8060S:
 
