@@ -19,14 +19,14 @@ import logo from '../assets/logo.png';
 import studioDesktop from '../assets/studio-desktop.png';
 import { existsSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { STUDIO, repoStars, studioInstalls, studioRelease, studioRepoPublic, studioUrl } from '../lib/github';
+import { STUDIO, cliRelease, repoStars, studioInstalls, studioRelease, studioRepoPublic, studioUrl } from '../lib/github';
 import Share from '../components/Share.astro';
 
 const REPO = 'https://github.com/liberation-data/fornax4j';
 
 // Fornax Studio's latest release and the installers it attached, for the download buttons in the Studio section. None
 // (the repository still private, no release yet, or GitHub out of reach): the section says they are on their way.
-const [studio, studioPublic] = await Promise.all([studioRelease(), studioRepoPublic()]);
+const [studio, studioPublic, cli] = await Promise.all([studioRelease(), studioRepoPublic(), cliRelease()]);
 /* The nav's GitHub menu, as on drivine.org: each repo with its stars (left out when GitHub can't say). */
 const [fornaxStars, studioStars] = await Promise.all([repoStars('liberation-data/fornax4j'), studioPublic ? repoStars(STUDIO.repo) : Promise.resolve(undefined)]);
 const stars = (n?: number) => (!n ? '' : `★ ${n.toLocaleString('en')}`);
@@ -500,6 +500,8 @@ const theme = 'vitesse-dark';
             .star-button { display: inline-flex; align-items: baseline; gap: 8px; padding: 10px 16px; border-radius: 10px; background: var(--accent); color: var(--abyss); font-weight: 700; font-size: 15px; text-decoration: none; white-space: nowrap; }
             .star-button:hover { color: var(--abyss); filter: brightness(1.07); }
             .star-button .dl-meta { color: #5a2a0e; }
+            .version { display: inline-block; padding: 2px 9px; border: 1px solid var(--line); border-radius: 999px; font-size: 14px; font-weight: 500; line-height: 1.4; vertical-align: middle; white-space: nowrap; color: var(--muted); text-decoration: none; }
+            .version:hover, .version:focus-visible { color: inherit; border-color: currentColor; }
             .install-hint { margin: 0; max-width: 560px; font-size: 14px; line-height: 1.5; color: var(--muted); }
             .install-hint code { overflow-wrap: anywhere; }
             /* Linux: choose the system and get its command to copy; the file itself is the second way. Radios, so it's a
@@ -961,8 +963,8 @@ const theme = 'vitesse-dark';
                     {studio ? (
                         <div class="get-studio" id="get-studio">
                             <p class="get-studio-head">
-                                <strong>Download Fornax Studio.</strong>
-                                <span class="get-studio-sub">Alpha {studio.version}. Models are not included: fetch them with <code>fornax pull</code> or the Hugging Face CLI, as in Getting started.</span>
+                                <strong>Download Fornax Studio. <a class="version" href={studio.url} aria-label={`Fornax Studio alpha ${studio.version}: release notes`}>alpha {studio.version}</a></strong>
+                                <span class="get-studio-sub">Models are not included: fetch them with <code>fornax pull</code> or the Hugging Face CLI, as in Getting started.</span>
                             </p>
                             <div class="downloads">
                                 {studio.mac.appleSilicon && (
@@ -1124,7 +1126,7 @@ const theme = 'vitesse-dark';
                         </div>
                     </div>
                     <div class="cli" id="command">
-                        <h3>Or start from the command line.</h3>
+                        <h3>Or start from the command line. {cli && <a class="version" href={cli.url} aria-label={`The fornax command ${cli.version}: release notes`}>{cli.version}</a>}</h3>
                         <p>The <code>fornax</code> command chats, makes images and songs, speaks, transcribes and serves models, with no project to set up. <a href="/docs/guides/cli/#installing-it">More about installing it</a>. Claude Code can run it for you too, with the <a href="/docs/guides/claude-code/">Fornax4j skills</a>.</p>
                         <div class="cli-ways">
                             {CLI.map((way) => (
