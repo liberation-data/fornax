@@ -490,8 +490,9 @@ public final class StudioServer {
     private static final float[] REFINE_SIGMAS = {0.85f, 0.725f, 0.4219f, 0.0f};
 
     /**
-     * {"model", "prompt", "image" (the first frame: a data: URL or base64 of a PNG or JPEG, of any size: it is cropped about its centre to the clip's shape), "width", "height", "frames",
-     * "fps", "steps", "cfg", "seed", "audio" (true), "twoStage" (true), "strength"}: the preset's defaults for those left
+     * {"model", "prompt", "image" (the first frame: a data: URL or base64 of a PNG or JPEG, of any size: it is cropped about
+     * its centre to the clip's shape. Not one with a side under 64, or over 2.4 times the other), "width", "height",
+     * "frames", "fps", "steps", "cfg", "seed", "audio" (true), "twoStage" (true), "strength"}: the preset's defaults for those left
      * out. Two-stage drafts at width x height with manual sigmas, upscales the latent x2 with the learned upscaler and
      * refines, so the clip is twice the size; otherwise one pass at width x height in steps. Without audio, the model is
      * loaded without its audio VAE.
@@ -784,9 +785,12 @@ public final class StudioServer {
 
     /**
      * The first frame as the engine gets it: at the clip's size, so that the engine scales nothing. Two-stage's is the
-     * refine's size, which the engine halves for the draft.
+     * refine's size, which the engine halves for the draft. LTX's sizes are multiples of 32, and the engine rounds others
+     * to them (halves up), so this does too.
      */
     BufferedImage keyframe(BufferedImage first, int width, int height, boolean twoStage) throws IOException {
+        width = (width + 16) / 32 * 32;
+        height = (height + 16) / 32 * 32;
         if (!twoStage) return Keyframe.cover(first, width, height);
         // LTX was trained on compressed frames: the keyframe goes through H.264 at CRF 18 first, as LTXVPreprocess does.
         return Mp4.preprocess(Keyframe.cover(first, width * 2, height * 2), 18, ffmpeg);

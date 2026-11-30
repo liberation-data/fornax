@@ -2,7 +2,6 @@ package org.liberationdata.fornax.studio;
 
 import org.junit.jupiter.api.Test;
 
-import java.awt.Color;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 
@@ -63,6 +62,38 @@ class KeyframeTest {
         assertEquals(127, grey(Keyframe.cover(img, 64, 64), 30, 30), 1);
     }
 
+    /** Grey is its stored levels, as the engine takes them: getRGB would read them as linear light, and 128 as 188. */
+    @Test void greyKeepsItsLevels() {
+        var grey = java.awt.color.ColorSpace.getInstance(java.awt.color.ColorSpace.CS_GRAY);
+        for (int type : new int[]{java.awt.image.DataBuffer.TYPE_BYTE, java.awt.image.DataBuffer.TYPE_USHORT}) for (boolean alpha : new boolean[]{false, true}) {
+            var cm = new java.awt.image.ComponentColorModel(grey, alpha, false, alpha ? 3 : 1, type);
+            var img = new BufferedImage(cm, cm.createCompatibleWritableRaster(128, 128), false, null);
+            int k = type == java.awt.image.DataBuffer.TYPE_BYTE ? 1 : 257;
+            for (int y = 0; y < 128; y++) for (int x = 0; x < 128; x++) {
+                img.getRaster().setSample(x, y, 0, 100 * k);
+                if (alpha) img.getRaster().setSample(x, y, 1, (x < 64 ? 255 : 0) * k);
+            }
+            var out = Keyframe.cover(img, 64, 64);
+            assertEquals(0x646464, out.getRGB(10, 30) & 0xFFFFFF, type + " " + alpha);
+            assertEquals(alpha ? 0xFFFFFF : 0x646464, out.getRGB(54, 30) & 0xFFFFFF, type + " " + alpha);
+        }
+    }
+
+    /** A palette's colours, and its clear one, and 16-bit colour. */
+    @Test void indexedAnd16BitPicturesAreRead() {
+        byte[] r = {0x40, 0}, g = {0x60, 0}, b = {(byte) 0x80, 0};
+        var img = new BufferedImage(128, 128, BufferedImage.TYPE_BYTE_INDEXED, new java.awt.image.IndexColorModel(8, 2, r, g, b, 1));
+        for (int y = 0; y < 128; y++) for (int x = 64; x < 128; x++) img.getRaster().setSample(x, y, 0, 1);
+        var out = Keyframe.cover(img, 64, 64);
+        assertEquals(0x406080, out.getRGB(10, 30) & 0xFFFFFF);
+        assertEquals(0xFFFFFF, out.getRGB(54, 30) & 0xFFFFFF);
+        var cm = new java.awt.image.ComponentColorModel(java.awt.color.ColorSpace.getInstance(java.awt.color.ColorSpace.CS_sRGB),
+                false, false, 1, java.awt.image.DataBuffer.TYPE_USHORT);
+        var deep = new BufferedImage(cm, cm.createCompatibleWritableRaster(64, 64), false, null);
+        for (int y = 0; y < 64; y++) for (int x = 0; x < 64; x++) deep.getRaster().setPixel(x, y, new int[]{0x4040, 0x6060, 0x8080});
+        assertEquals(0x406080, Keyframe.cover(deep, 64, 64).getRGB(30, 30) & 0xFFFFFF);
+    }
+
     @Test void aPictureTooSmallOrTooLongIsRefused() {
         var small = assertThrows(IllegalArgumentException.class, () -> Keyframe.cover(of(200, 63, (x, y) -> 0), 672, 448));
         assertTrue(small.getMessage().contains("too small"), small.getMessage());
@@ -92,7 +123,7 @@ class KeyframeTest {
         }
     }
 
-    private static byte[] jpeg(boolean le, int orientation, int... ifdOffset) {
+    static byte[] jpeg(boolean le, int orientation, int... ifdOffset) {
         var b = new ByteArrayOutputStream();
         b.writeBytes(new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 0, 4, 1, 2});   // another segment first
         b.writeBytes(new byte[]{(byte) 0xFF, (byte) 0xE1, 0, 2 + 6 + 8 + 2 + 12, 'E', 'x', 'i', 'f', 0, 0});
@@ -112,6 +143,28 @@ class KeyframeTest {
         assertEquals(1, Keyframe.orientation(new byte[]{(byte) 0x89, 'P', 'N', 'G'}));
         assertEquals(1, Keyframe.orientation(jpeg(true, 6, 0x7F000010)), "an offset past the end");
         assertEquals(1, Keyframe.orientation(jpeg(true, 6, 0xF0000010)), "an offset past 2 GB");
+    }
+
+    /** A marker may have any number of fill bytes before it. */
+    @Test void fillBytesBeforeAMarkerAreSkipped() {
+        byte[] b = jpeg(false, 6), filled = new byte[b.length + 2];
+        System.arraycopy(b, 0, filled, 0, 8);
+        filled[8] = filled[9] = (byte) 0xFF;
+        System.arraycopy(b, 8, filled, 10, b.length - 8);
+        assertEquals(6, Keyframe.orientation(filled));
+        byte[] all = new byte[4096];
+        java.util.Arrays.fill(all, (byte) 0xFF);
+        all[1] = (byte) 0xD8;
+        assertEquals(1, Keyframe.orientation(all));
+    }
+
+    /** XMP is an APP1 segment too, and may come first; nothing after the start of the scan is a header. */
+    @Test void onlyAnExifSegmentBeforeTheScanIsRead() {
+        byte[] b = jpeg(false, 6), xmp = b.clone(), scan = b.clone();
+        xmp[3] = (byte) 0xE1;
+        assertEquals(6, Keyframe.orientation(xmp));
+        scan[3] = (byte) 0xDA;
+        assertEquals(1, Keyframe.orientation(scan));
     }
 
     /** Cut anywhere, or any byte of it changed, it is an orientation or 1, and never an exception. */

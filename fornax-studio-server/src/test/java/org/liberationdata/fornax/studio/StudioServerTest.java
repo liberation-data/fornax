@@ -385,12 +385,32 @@ class StudioServerTest {
         assertEquals("672x448", one.getWidth() + "x" + one.getHeight());
         var two = server.keyframe(square, 672, 448, true);
         assertEquals("1344x896", two.getWidth() + "x" + two.getHeight(), "the refine's, which is twice the draft's");
+        // LTX's sizes are multiples of 32: the engine rounds others, halves up, and would scale a frame that isn't.
+        var odd = server.keyframe(square, 144, 272, false);
+        assertEquals("160x288", odd.getWidth() + "x" + odd.getHeight());
+        odd = server.keyframe(square, 144, 272, true);
+        assertEquals("320x576", odd.getWidth() + "x" + odd.getHeight());
         var out = new java.io.ByteArrayOutputStream();
         javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(500, 60, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", out);
         var r = call("POST", "/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"x\", \"image\": \""
                 + java.util.Base64.getEncoder().encodeToString(out.toByteArray()) + "\"}");
         assertEquals(400, r.statusCode());
         assertTrue(r.body().contains("too small"), r.body());
+    }
+
+    /** A phone's picture is turned before its size is looked at: 500x60 stored, 60x500 as it is seen. */
+    @Test void aPicturesExifOrientationIsApplied() throws Exception {
+        var out = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(500, 60, java.awt.image.BufferedImage.TYPE_INT_RGB), "jpg", out);
+        byte[] plain = out.toByteArray(), exif = KeyframeTest.jpeg(false, 6);
+        var turned = new java.io.ByteArrayOutputStream();
+        turned.write(plain, 0, 2);
+        turned.write(exif, 8, exif.length - 8);   // its EXIF segment alone
+        turned.write(plain, 2, plain.length - 2);
+        var r = call("POST", "/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"x\", \"image\": \""
+                + Base64.getEncoder().encodeToString(turned.toByteArray()) + "\"}");
+        assertEquals(400, r.statusCode());
+        assertTrue(r.body().contains("60x500"), r.body());
     }
 
     @Test void videoWithoutAudioIsAModelOfItsOwn() throws Exception {
@@ -424,7 +444,7 @@ class StudioServerTest {
     }
 
     private Path stillPng() throws Exception {
-        var img = new java.awt.image.BufferedImage(64, 48, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        var img = new java.awt.image.BufferedImage(96, 64, java.awt.image.BufferedImage.TYPE_INT_RGB);
         Path p = dir.resolve("still.png");
         javax.imageio.ImageIO.write(img, "png", p.toFile());
         return p;

@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.studio;
 
 import java.awt.Color;
+import java.awt.color.ColorSpace;
 import java.awt.image.BufferedImage;
 import java.nio.charset.StandardCharsets;
 
@@ -26,7 +27,7 @@ final class Keyframe {
         double cw = Math.min(w, (double) h * width / height), ch = Math.min(h, (double) w * height / width);
         double[][] xs = weights((w - cw) / 2, cw, w, width), ys = weights((h - ch) / 2, ch, h, height);
 
-        // Along x first, only for the rows that y needs; then along y. One channel's row at a time: a picture may be 40 megapixels.
+        // Along x first, only for the rows that y needs; then along y. A row at a time: a picture may be 64 megapixels.
         float[][] rows = new float[h][];
         var out = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
         int done = 0;
@@ -50,7 +51,7 @@ final class Keyframe {
     /** A row of the picture, scaled along x: red, green and blue of each. */
     private static float[] row(BufferedImage img, int y, double[][] xs, int width) {
         int w = img.getWidth();
-        int[] px = img.getRGB(0, y, w, 1, null, 0, w);
+        int[] px = pixels(img, y);
         float[] out = new float[width * 3];
         for (int x = 0; x < width; x++) {
             int from = (int) xs[x][0];
@@ -63,6 +64,24 @@ final class Keyframe {
             }
         }
         return out;
+    }
+
+    /**
+     * A row as ARGB. A grey one's levels as they are stored, as the engine takes them (DiffusionModel.greyLevels):
+     * getRGB takes them for linear light, and would make the picture lighter.
+     */
+    private static int[] pixels(BufferedImage img, int y) {
+        int w = img.getWidth();
+        var cm = img.getColorModel();
+        if (cm.getColorSpace().getType() != ColorSpace.TYPE_GRAY) return img.getRGB(0, y, w, 1, null, 0, w);
+        int[] px = img.getRaster().getSamples(0, y, w, 1, 0, (int[]) null);
+        int[] alpha = cm.hasAlpha() ? img.getRaster().getSamples(0, y, w, 1, 1, (int[]) null) : null;
+        int max = (1 << cm.getComponentSize(0)) - 1;
+        for (int x = 0; x < w; x++) {
+            int v = px[x] * 255 / max, a = alpha == null ? 255 : alpha[x] * 255 / max;
+            px[x] = a << 24 | v * 0x010101;
+        }
+        return px;
     }
 
     /**
@@ -96,6 +115,7 @@ final class Keyframe {
     static int orientation(byte[] b) {
         if (b.length < 4 || (b[0] & 255) != 0xFF || (b[1] & 255) != 0xD8) return 1;
         for (int at = 2; at + 4 <= b.length && (b[at] & 255) == 0xFF; ) {
+            if ((b[at + 1] & 255) == 0xFF) { at++; continue; }   // a fill byte
             int marker = b[at + 1] & 255, length = be(b, at + 2, 2);
             if (marker == 0xDA || length < 2) return 1;   // the picture itself
             if (marker == 0xE1 && at + 10 <= b.length && new String(b, at + 4, 4, StandardCharsets.ISO_8859_1).equals("Exif"))
