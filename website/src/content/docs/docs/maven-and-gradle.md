@@ -29,7 +29,7 @@ The Java modules, each with sources and javadoc jars:
 | `fornax-server` | an OpenAI-compatible HTTP server over the engines (JDK only) |
 | `fornax-jitllm` | language and embedding models in Java on the GPU, through TornadoVM ([jitllm](/docs/guides/jitllm/)) |
 | `fornax-core` | what they share; each engine module brings it in |
-| `fornax-cli` | the [`fornax` command](/docs/guides/cli/), with `Main-Class` set, for `jbang org.fornax4j:fornax-cli:0.3.1`. Its POM takes the natives through `fornax-natives` (below), so Maven and JBang pick the host's jar; a Gradle build adds one itself |
+| `fornax-cli` | the [`fornax` command](/docs/guides/cli/), with `Main-Class` set, for `jbang org.fornax4j:fornax-cli:0.3.2`. Its POM takes the natives through `fornax-natives` (below), so Maven and JBang pick the host's jar; a Gradle build adds one itself |
 | `fornax-bom` | the versions of all of these and the natives below, to import once |
 
 The natives, one jar per platform and GPU backend, each with all seven engines' libraries:
@@ -54,7 +54,7 @@ val fornaxNatives =
     if (System.getProperty("os.name").startsWith("Mac")) "macos-aarch64-metal" else "linux-x86_64-vulkan"
 
 dependencies {
-    implementation(platform("org.fornax4j:fornax-bom:0.3.1"))  // versions for everything below
+    implementation(platform("org.fornax4j:fornax-bom:0.3.2"))  // versions for everything below
     implementation("org.fornax4j:fornax-llama")
     runtimeOnly("org.fornax4j:fornax-natives-$fornaxNatives")
 }
@@ -74,7 +74,7 @@ that builds: Maven activates its profiles by the OS and arch, so your POM needs 
         <dependency>
             <groupId>org.fornax4j</groupId>
             <artifactId>fornax-bom</artifactId>
-            <version>0.3.1</version>
+            <version>0.3.2</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>

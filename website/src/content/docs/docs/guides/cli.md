@@ -23,7 +23,7 @@ fornax image flux2-klein "a brick kiln at dusk"      # like chat, downloads the 
 
   `jbang app install fornax@fornax4j` puts it on your `PATH` as `fornax`. The aliases are in
   [jbang-catalog.json](https://github.com/liberation-data/fornax/blob/main/jbang-catalog.json), and run
-  `org.fornax4j:fornax-cli`, which JBang can also run by those coordinates: `jbang org.fornax4j:fornax-cli:0.3.1 chat qwen3-4b`
+  `org.fornax4j:fornax-cli`, which JBang can also run by those coordinates: `jbang org.fornax4j:fornax-cli:0.3.2 chat qwen3-4b`
   (add `--java 22+ -R--enable-native-access=ALL-UNNAMED`, as the aliases do).
 - **With install.sh**, on Linux x86_64 or an Apple-silicon Mac, for a machine with no JBang, such
   as a server. It downloads the `fornax-cli` zip for your platform from the
@@ -47,7 +47,7 @@ fornax image flux2-klein "a brick kiln at dusk"      # like chat, downloads the 
   it checks for one, and if there is none it says how to get one (`sdk install java` with
   [SDKMAN](https://sdkman.io), `jbang jdk install 25`, or your package manager). On Linux the engines need the Vulkan
   loader and your GPU's Vulkan driver ([Installing GPU drivers](/docs/gpu-drivers/)). Run it again to update;
-  `FORNAX_VERSION=0.3.1` installs that release, and `FORNAX_HOME` and `FORNAX_BIN_DIR` move the two folders
+  `FORNAX_VERSION=0.3.2` installs that release, and `FORNAX_HOME` and `FORNAX_BIN_DIR` move the two folders
   (`XDG_DATA_HOME`, if set, moves the first to `$XDG_DATA_HOME/fornax`). To uninstall, delete those two:
   `~/.local/share/fornax` and `~/.local/bin/fornax`.
 - **With Fornax Studio** (coming in the next Fornax Studio release): choose **Install fornax command** from Studio's menu.
@@ -58,13 +58,13 @@ fornax image flux2-klein "a brick kiln at dusk"      # like chat, downloads the 
 
   ```sh
   git clone https://github.com/liberation-data/fornax.git && cd fornax
-  native/build.sh vulkan               # the engines, or skip this and add -Pfornax.cli.nativesVersion=0.3.1 below
+  native/build.sh vulkan               # the engines, or skip this and add -Pfornax.cli.nativesVersion=0.3.2 below
   ./gradlew :fornax-cli:installDist      # -> fornax-cli/build/install/fornax-cli/bin/fornax and lib/
   export PATH="$PWD/fornax-cli/build/install/fornax-cli/bin:$PATH"
   ```
 
   The distribution's `lib/` holds the Fornax jars and the natives jar for each platform built in `build/native/`.
-  `-Pfornax.cli.nativesVersion=0.3.1` takes this platform's natives jar from Maven Central instead. Copy the
+  `-Pfornax.cli.nativesVersion=0.3.2` takes this platform's natives jar from Maven Central instead. Copy the
   `fornax-cli` folder anywhere; `bin/fornax` can also be reached through a symlink.
 
 `fornax info` shows which Java, engines and cache it uses.
