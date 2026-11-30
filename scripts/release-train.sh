@@ -16,13 +16,15 @@ tag=$(jq -er .tag_name <<< "$fornax") && age=$(jq -er '((now - (.published_at | 
 studio=$(github liberation-data/fornax-studio) || couldnt "GitHub didn't answer for Studio's latest release"
 has=$(jq -er .tag_name <<< "$studio") || couldnt "Studio's latest release isn't as expected"
 catalog=$(fetch "$raw/fornax4j/jbang-catalog/HEAD/jbang-catalog.json") || couldnt "the JBang catalog didn't download"
+# every alias's script-ref, as release.yml checks them
+names=$(jq -er '[.aliases[] | ."script-ref" // "nothing" | ltrimstr("org.fornax4j:fornax-cli:")] | unique | join(" ")' <<< "$catalog") \
+    || couldnt "the JBang catalog isn't as expected"
 
 behind=()
 [ "$has" = "$tag" ] || behind+=("Fornax Studio's latest release is $has")
 for kind in deb rpm dmg zip; do
-  jq -e --arg k ".$kind" 'any(.assets[]?.name; endswith($k))' <<< "$studio" > /dev/null || behind+=("Studio $has has no .$kind")
+  jq -e --arg k ".$kind" 'any(.assets[]?; .state == "uploaded" and (.name | endswith($k)))' <<< "$studio" > /dev/null || behind+=("Studio $has has no .$kind")
 done
-names=$(grep -oE 'org\.fornax4j:fornax-cli:[^"[:space:]]+' <<< "$catalog" | sort -u | sed 's/.*://' | paste -sd ' ' -)
 [ "v$names" = "$tag" ] || behind+=("the JBang catalog names ${names:-no version}")
 
 if [ ${#behind[@]} = 0 ]; then echo "Fornax $tag: Studio and the JBang catalog are on it."; exit 0; fi

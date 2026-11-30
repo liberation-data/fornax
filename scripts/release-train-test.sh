@@ -7,9 +7,10 @@ d=$(mktemp -d); trap 'rm -rf "${d:?}"' EXIT
 F=$d/repos/liberation-data/fornax4j/releases; S=$d/repos/liberation-data/fornax-studio/releases; C=$d/fornax4j/jbang-catalog/HEAD
 mkdir -p "$F" "$S" "$C"
 ago() { jq -rn --argjson h "$1" '(now - $h * 3600) | floor | todateiso8601'; }
-release() { jq -n --arg t "$1" --arg at "$(ago "$2")" --args '{tag_name: $t, published_at: $at, assets: [$ARGS.positional[] | {name: .}]}' -- "${@:3}"; }
+release() { jq -n --arg t "$1" --arg at "$(ago "$2")" --args '{tag_name: $t, published_at: $at, assets: [$ARGS.positional[] | {name: ., state: "uploaded"}]}' -- "${@:3}"; }
 all=(a.deb a.rpm a.dmg a.zip)
-set_up() { release v1.2.3 "${1:-25}" > "$F/latest"; release v1.2.3 1 "${all[@]}" > "$S/latest"; echo '{"x": "org.fornax4j:fornax-cli:1.2.3"}' > "$C/jbang-catalog.json"; }
+catalog() { jq -n --args '{aliases: ($ARGS.positional | to_entries | map({key: "a\(.key)", value: {"script-ref": .value}}) | from_entries)}' -- "$@" > "$C/jbang-catalog.json"; }
+set_up() { release v1.2.3 "${1:-25}" > "$F/latest"; release v1.2.3 1 "${all[@]}" > "$S/latest"; catalog org.fornax4j:fornax-cli:1.2.3; }
 expect() {
   local want=$1 text=$2 got=0 out
   out=$(RELEASE_TRAIN_API=file://$d RELEASE_TRAIN_RAW=file://$d "$here/release-train.sh" 2>&1) || got=$?
@@ -21,9 +22,23 @@ set_up 23; release v1.2.2 900 "${all[@]}" > "$S/latest"; expect 0 "still under w
 for k in 0 1 2 3; do set_up; some=("${all[@]}"); unset "some[$k]"; release v1.2.3 1 "${some[@]}" > "$S/latest"; expect 1 "has no .${all[$k]#a.}"; done
 set_up; release v1.2.3 1 > "$S/latest"; expect 1 "has no .deb"
 set_up; release v1.2.3 1 a.deb a.rpm a.dmg.blockmap a.zip > "$S/latest"; expect 1 "has no .dmg"
-set_up; echo '{"x": "org.fornax4j:fornax-cli:1.2.2"}' > "$C/jbang-catalog.json"; expect 1 "catalog names 1.2.2"
-echo '{"x": "org.fornax4j:fornax-cli:1.2.2", "y": "org.fornax4j:fornax-cli:1.2.3"}' > "$C/jbang-catalog.json"; expect 1 "catalog names 1.2.2 1.2.3"
-echo '{}' > "$C/jbang-catalog.json"; expect 1 "names no version"
+set_up; catalog org.fornax4j:fornax-cli:1.2.2; expect 1 "catalog names 1.2.2"
+catalog org.fornax4j:fornax-cli:1.2.{2,3}; expect 1 "catalog names 1.2.2 1.2.3"
+# an alias that doesn't run the release, beside one that does
+catalog org.fornax4j:fornax-cli{:1.2.3,}; expect 1 "catalog names 1.2.3 org.fornax4j:fornax-cli"
+echo '{"aliases": {"a": {"script-ref": "org.fornax4j:fornax-cli:1.2.3"}, "b": {}}}' > "$C/jbang-catalog.json"; expect 1 "catalog names 1.2.3 nothing"
+catalog; expect 1 "names no version"
+# in the day's grace too, what isn't a catalog couldn't be checked
+for c in '{}' '<html>' ''; do set_up 1; echo "$c" > "$C/jbang-catalog.json"; expect 2 "JBang catalog isn't as expected"; done
+# an upload that broke off: GitHub lists the asset, but can't serve it
+set_up; jq '(.assets[] | select(.name == "a.dmg")).state = "starter"' "$S/latest" > "$d/broken"; mv "$d/broken" "$S/latest"; expect 1 "has no .dmg"
+set_up 24; catalog org.fornax4j:fornax-cli:1.2.2; expect 1 "24 hours old"
+GRACE_HOURS=48 expect 0 "fails after 48 hours"
+# the token goes to the API, and to nothing else
+mkdir "$d/bin"; printf '#!/bin/sh\necho "$@" >> "%s"; exec "%s" "$@"\n' "$d/curls" "$(command -v curl)" > "$d/bin/curl"; chmod +x "$d/bin/curl"
+set_up; PATH=$d/bin:$PATH GITHUB_TOKEN=fake expect 0 "are on it"
+[ "$(grep 'Authorization: Bearer fake' "$d/curls" | grep -c '/releases/latest')" = 2 ] && [ "$(grep -c fake "$d/curls")" = 2 ] \
+    || { echo "FAILED: the token: $(cat "$d/curls")"; exit 1; }
 set_up; rm "$C/jbang-catalog.json"; expect 2 "Couldn't check"
 set_up; echo '{}' > "$F/latest"; expect 2 "isn't as expected"
 set_up; rm "$S/latest"; expect 2 "Couldn't check"
