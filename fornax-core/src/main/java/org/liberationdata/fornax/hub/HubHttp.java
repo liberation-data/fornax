@@ -44,12 +44,15 @@ final class HubHttp {
 
     private final URI endpoint;
     private final String token;
+    /** Where the token came from, in words, or null when nobody said. */
+    private final String tokenFrom;
     private final HttpClient http;
     private final Duration retryDelay;
 
-    HubHttp(URI endpoint, String token, HttpClient http, Duration retryDelay) {
+    HubHttp(URI endpoint, String token, String tokenFrom, HttpClient http, Duration retryDelay) {
         this.endpoint = endpoint;
         this.token = token;
+        this.tokenFrom = tokenFrom;
         this.http = http;
         this.retryDelay = retryDelay;
     }
@@ -196,6 +199,9 @@ final class HubHttp {
         return b;
     }
 
+    /** The token a refused request sent, named by where it came from when that is known. */
+    static String theToken(String from) { return from == null ? "A token" : "The token from " + from; }
+
     /**
      * Whether a request to {@code uri} may carry the token: only to the endpoint's own scheme, host and port, so a
      * redirect to the CDN, or from https to http on the same host, never sends it elsewhere or in the clear.
@@ -226,7 +232,7 @@ final class HubHttp {
                     + (token == null
                        ? repo + " is gated or private. Accept its terms on " + page + ", then set HF_TOKEN to a token from "
                          + endpoint + "/settings/tokens (or run `hf auth login`)."
-                       : "A token was sent. Check that you accepted " + repo + "'s terms on " + page + " and that the token can read it."));
+                       : theToken(tokenFrom) + " was sent. Check that you accepted " + repo + "'s terms on " + page + " and that the token can read it."));
             case 404 -> new HubException(Reason.NOT_FOUND, repo, what + ": not found on " + endpoint
                     + " (" + (errorCode.equals("RevisionNotFound") ? "no such revision" : "no such file at that revision") + ").");
             case 429 -> new HubException(Reason.RATE_LIMITED, repo, what + ": rate limited (HTTP 429). Try again later"

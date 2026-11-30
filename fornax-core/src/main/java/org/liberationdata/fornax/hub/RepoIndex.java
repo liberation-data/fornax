@@ -30,6 +30,8 @@ public final class RepoIndex {
 
     private final URI endpoint;
     private final String token;
+    /** Where the token came from, in words, or null when nobody said. */
+    private final String tokenFrom;
     private final boolean offline;
     // redirects are followed by hand, so the token goes to the endpoint only (Java 22's client forwards it anywhere)
     private final HttpClient http;
@@ -38,13 +40,14 @@ public final class RepoIndex {
     public RepoIndex(URI endpoint, String token) { this(endpoint, token, false); }
 
     /** {@code offline}: {@link #info} fails at once, as {@code FornaxHub} does for a missing file under HF_HUB_OFFLINE. */
-    public RepoIndex(URI endpoint, String token, boolean offline) { this(endpoint, token, offline, HubHttp.defaultClient()); }
+    public RepoIndex(URI endpoint, String token, boolean offline) { this(endpoint, token, null, offline, HubHttp.defaultClient()); }
 
     /** {@code http} must not follow redirects ({@link FornaxHub.Builder#httpClient}): they're followed by hand. */
-    RepoIndex(URI endpoint, String token, boolean offline, HttpClient http) {
+    RepoIndex(URI endpoint, String token, String tokenFrom, boolean offline, HttpClient http) {
         this.http = http;
         this.endpoint = URI.create(endpoint.toString().replaceAll("/+$", ""));
         this.token = token;
+        this.tokenFrom = tokenFrom;
         this.offline = offline;
     }
 
@@ -52,7 +55,8 @@ public final class RepoIndex {
     public static RepoIndex standard() {
         String off = System.getenv("HF_HUB_OFFLINE");
         boolean offline = off != null && java.util.Set.of("1", "true", "yes", "on").contains(off.trim().toLowerCase(java.util.Locale.ROOT));
-        return new RepoIndex(endpoint(), HubToken.find().orElse(null), offline);
+        HubToken.Found found = HubToken.found().orElse(null);
+        return new RepoIndex(endpoint(), found != null ? found.token() : null, found != null ? found.from() : null, offline, HubHttp.defaultClient());
     }
 
     /** {@code HF_ENDPOINT}, else https://huggingface.co. */
@@ -100,7 +104,7 @@ public final class RepoIndex {
             case 401, 403 -> new HubException(Reason.ACCESS_DENIED, repo, repo + ": access denied (HTTP " + code + "). "
                     + (token == null ? "It may be private or gated: accept its terms on " + page + ", then set HF_TOKEN "
                                        + "(or run `hf auth login`)."
-                                     : "Check that the token can read " + repo + " and that you accepted its terms on " + page + "."));
+                                     : (tokenFrom == null ? "" : HubHttp.theToken(tokenFrom) + " was sent. ") + "Check that the token can read " + repo + " and that you accepted its terms on " + page + "."));
             case 404 -> new HubException(Reason.NOT_FOUND, repo, repo + (revision.equals("main") ? "" : " at " + revision)
                     + ": not found on " + endpoint + " (names are case-sensitive"
                     + (token == null ? "; a private repo needs HF_TOKEN)." : ")."));

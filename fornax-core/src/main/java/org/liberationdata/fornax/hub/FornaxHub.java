@@ -84,13 +84,15 @@ public final class FornaxHub {
         this.cache = new CacheLayout(b.cacheRoot != null ? b.cacheRoot : HfCache.root());
         this.folders = b.folders != null ? b.folders : ModelFolders.configured();
         URI endpoint = b.endpoint != null ? b.endpoint : defaultEndpoint();
-        String token = b.tokenSet ? b.token : HubToken.find().orElse(null);
+        HubToken.Found found = b.tokenSet ? null : HubToken.found().orElse(null);
+        String token = found != null ? found.token() : b.token;
+        String tokenFrom = found != null ? found.from() : b.tokenFrom;
         HttpClient client = b.httpClient != null ? b.httpClient : HubHttp.defaultClient();
-        this.http = new HubHttp(URI.create(endpoint.toString().replaceAll("/+$", "")), token, client, b.retryDelay);
+        this.http = new HubHttp(URI.create(endpoint.toString().replaceAll("/+$", "")), token, tokenFrom, client, b.retryDelay);
         this.reserveBytes = b.reserveBytes;
         this.offline = b.offline != null ? b.offline : envFlag("HF_HUB_OFFLINE");
         this.catalogue = b.catalogue != null ? List.copyOf(b.catalogue) : ModelCatalog.all();
-        this.index = new RepoIndex(endpoint, token, offline, client);   // one client: the builder's, if given
+        this.index = new RepoIndex(endpoint, token, tokenFrom, offline, client);   // one client: the builder's, if given
     }
 
     /**
@@ -605,6 +607,7 @@ public final class FornaxHub {
         private ModelFolders folders;
         private URI endpoint;
         private String token;
+        private String tokenFrom;
         private boolean tokenSet;
         private HttpClient httpClient;
         private long reserveBytes = 1_000_000_000L;
@@ -624,7 +627,13 @@ public final class FornaxHub {
         public Builder endpoint(URI endpoint) { this.endpoint = endpoint; return this; }
 
         /** The access token for gated or private repos; null for none. Default: {@link HubToken#find()}. */
-        public Builder token(String token) { this.token = token == null || token.isBlank() ? null : token.trim(); this.tokenSet = true; return this; }
+        public Builder token(String token) { return token(token, null); }
+
+        /**
+         * {@link #token(String)}, with where it came from in words, such as "the app's settings": the message of a refusal
+         * names it, so that the user knows which token to replace. Null or blank for nowhere worth naming.
+         */
+        public Builder token(String token, String from) { this.tokenFrom = from == null || from.isBlank() ? null : from.trim(); this.token = token == null || token.isBlank() ? null : token.trim(); this.tokenSet = true; return this; }
 
         /** The HTTP client; it must not follow redirects itself, since the token must not follow the Hub's to the CDN. */
         public Builder httpClient(HttpClient client) {

@@ -258,6 +258,9 @@ class FornaxServerTest {
         assertEquals("model.gguf", ApiError.withoutPaths("/a/b/model.gguf"));
         assertEquals("open model.gguf failed", ApiError.withoutPaths("open C:\\Users\\x\\model.gguf failed"));
         assertEquals("'mmproj.gguf' (No such file)", ApiError.withoutPaths("'/tmp/m/mmproj.gguf' (No such file)"));
+        // a refused token's file, as the hub quotes it
+        assertEquals("The token from 'token' was sent. Check that you accepted o/m's terms on https://huggingface.co/o/m",
+                ApiError.withoutPaths("The token from '/home/u/.cache/huggingface/token' was sent. Check that you accepted o/m's terms on https://huggingface.co/o/m"));
         for (String keep : List.of("see https://fornax4j.org/docs/guides/x", "models/not-there.gguf", "a / b", "rc=1: n/a",
                 "unsloth/Qwen3-4B-GGUF:Q4_K_M", "no such model qwen3-4b"))
             assertEquals(keep, ApiError.withoutPaths(keep));
