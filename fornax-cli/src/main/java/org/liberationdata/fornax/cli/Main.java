@@ -142,6 +142,9 @@ public final class Main {
     private static Set<String> flags(String cmd) {
         return switch (cmd) {
             case "chat" -> Chat.FLAGS;
+            case "image" -> Image.FLAGS;
+            case "song" -> Song.FLAGS;
+            case "test" -> SmokeTest.FLAGS;
             case "speak" -> Speak.FLAGS;
             case "transcribe" -> Transcribe.FLAGS;
             case "see" -> See.FLAGS;

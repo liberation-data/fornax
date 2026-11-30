@@ -1,0 +1,73 @@
+package org.liberationdata.fornax.cli;
+
+import org.junit.jupiter.api.Test;
+import org.liberationdata.fornax.ModelTooLargeException;
+import org.liberationdata.fornax.NotEnoughMemoryException;
+import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.PullProgress;
+
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.OptionalLong;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class FitTest {
+    private final ByteArrayOutputStream err = new ByteArrayOutputStream();
+    private final PrintStream to = new PrintStream(err, true);
+
+    @Test void everyCommandThatLoadsAModelTakesForce() {
+        for (var flags : List.of(Chat.FLAGS, See.FLAGS, Speak.FLAGS, Transcribe.FLAGS, Image.FLAGS, Song.FLAGS, SmokeTest.FLAGS))
+            assertTrue(flags.contains("force"));
+        for (String usage : List.of(Chat.USAGE, See.USAGE, Speak.USAGE, Transcribe.USAGE, Image.USAGE, Song.USAGE, SmokeTest.USAGE))
+            assertTrue(usage.contains("--force "), usage);
+        assertFalse(Server.FLAGS.contains("force"));
+    }
+
+    @Test void mainPassesItOn() {
+        // what each refuses without a model, rather than the option
+        for (String c : List.of("chat", "see", "image", "song", "test", "transcribe")) {
+            err.reset();
+            assertEquals(2, Main.run(new String[]{c, "--force"}, to, to), c);
+            assertFalse(err.toString().contains("unknown option"), c + ": " + err);
+        }
+    }
+
+    @Test void aRefusalSaysHowToGoOn() {
+        var never = assertThrows(Main.Failure.class, () -> Fit.refusals(() -> { throw new ModelTooLargeException("too large"); }));
+        assertEquals("too large (--force loads it anyway).", never.getMessage());
+        var now = assertThrows(Main.Failure.class, () -> Fit.refusals(() -> { throw new NotEnoughMemoryException("not now"); }));
+        assertEquals("not now, or --force to load it anyway.", now.getMessage());
+    }
+
+    @Test void withForceNothingIsAsked() {
+        Args force = new Args(List.of(), java.util.Map.of(), java.util.Set.of("force"), java.util.Map.of());
+        Path none = Path.of("/no/such.gguf");
+        Fit.llama(force, none, null, -1, 8192, to);   // would read the file's header, with the engine's library
+        Fit.tts(force, none, none, to);
+        Fit.files(force, "fornax_no_such", "x", List.of(none), to);
+        assertEquals("", err.toString());
+    }
+
+    @Test void aModelThatMayNotFitIsNoticed() {
+        Args args = new Args(List.of(), java.util.Map.of(), java.util.Set.of(), java.util.Map.of());
+        Fit.files(args, "fornax_no_such", "x", List.of(), to);   // no library: what it runs on isn't known
+        assertTrue(err.toString().startsWith("[fornax] couldn't check whether x fits in memory"), err.toString());
+    }
+
+    @Test void aDownloadLargerThanTheMachineIsNotedOnce() {
+        var m = ModelCatalog.byName("qwen3-4b").orElseThrow();
+        var p = new PullProgress(m, m.parts().get(0), 0, 1, PullProgress.Phase.CHECKING, 0, 10, 0, 33_000_000_000L, 0);
+        var line = new PullLine(to, false, OptionalLong.of(32_000_000_000L));
+        line.progress(p);
+        line.progress(p);
+        assertEquals(1, err.toString().lines().filter(l -> l.startsWith("  Note: the files are ")).count(), err.toString());
+        for (OptionalLong machine : List.of(OptionalLong.of(33_000_000_000L), OptionalLong.empty())) {
+            err.reset();
+            new PullLine(to, false, machine).progress(p);
+            assertEquals("", err.toString());
+        }
+    }
+}

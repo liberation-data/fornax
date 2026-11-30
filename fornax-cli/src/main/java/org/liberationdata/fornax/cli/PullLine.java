@@ -1,10 +1,12 @@
 package org.liberationdata.fornax.cli;
 
+import org.liberationdata.fornax.MemoryCheck;
 import org.liberationdata.fornax.hub.PullListener;
 import org.liberationdata.fornax.hub.PullProgress;
 
 import java.io.PrintStream;
 import java.util.Locale;
+import java.util.OptionalLong;
 
 /**
  * {@code fornax pull}'s progress, drawn from {@link PullProgress}: a line per part, redrawn in place on a terminal (and
@@ -16,13 +18,24 @@ final class PullLine implements PullListener {
     private long lastDraw;
     private boolean drawn;   // a progress line is on screen, not yet ended
 
-    PullLine(PrintStream out, boolean terminal) {
+    private final OptionalLong machine;   // the memory a model could have here, if known
+    private boolean warned;
+
+    PullLine(PrintStream out, boolean terminal) { this(out, terminal, MemoryCheck.most()); }
+
+    PullLine(PrintStream out, boolean terminal, OptionalLong machine) {
+        this.machine = machine;
         this.out = out;
         this.terminal = terminal;
         this.lastDraw = System.nanoTime();   // off a terminal: the first line after a few seconds, not one at 0%
     }
 
     @Override public void progress(PullProgress p) {
+        if (!warned && machine.isPresent() && p.setBytesTotal() > machine.getAsLong()) {
+            warned = true;
+            end("  Note: the files are " + Fmt.bytes(p.setBytesTotal()) + ", and this machine has " + Fmt.bytes(machine.getAsLong())
+                    + " of memory for a model.");
+        }
         switch (p.phase()) {
             case CHECKING -> {}
             case PRESENT -> end("  " + label(p) + "  " + Fmt.bytes(p.bytesTotal()) + "  (already downloaded)");

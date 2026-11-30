@@ -42,7 +42,8 @@ final class See {
               --ctx N              context size in tokens, the image's included (default 8192; 0 = the model's own)
               --gpu-layers N       layers to offload (default -1 = all)
               --think              show the model's reasoning, between <think> tags
-              --no-think           answer without reasoning (Qwen3.5, Qwen3's hybrids; others ignore it)""".formatted(QUESTION, TRANSCRIBE,
+              --no-think           answer without reasoning (Qwen3.5, Qwen3's hybrids; others ignore it)
+              --force              load it even if it looks too big for the memory there is""".formatted(QUESTION, TRANSCRIBE,
             Models.ids(Kind.VISION));
 
     static int run(Args a, FornaxHub hub, PrintStream out, PrintStream err) throws IOException {
@@ -61,6 +62,7 @@ final class See {
         Path mmproj = mmprojSpec != null ? Models.fetch(mmprojSpec, Kind.VISION, "see --mmproj", true, hub, err, Main.terminal()).file("gguf")
                 : m.file("mmproj");
 
+        Fit.llama(a, m.file("gguf"), mmproj, a.intOption("gpu-layers", -1), a.intOption("ctx", 8192), err);
         err.println("[fornax] loading " + m.file("gguf"));
         long t0 = System.nanoTime();
         try (var model = new LlamaModel(m.file("gguf").toString(), mmproj.toString(), a.intOption("gpu-layers", -1), a.intOption("ctx", 8192))) {

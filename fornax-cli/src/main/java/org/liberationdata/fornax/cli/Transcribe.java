@@ -17,6 +17,7 @@ import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -27,7 +28,7 @@ import java.util.stream.Collectors;
  */
 final class Transcribe {
     static final Set<String> OPTIONS = Set.of("model", "language");
-    static final Set<String> FLAGS = Set.of("words");
+    static final Set<String> FLAGS = Set.of("words", Fit.FLAG);
     static final String MODEL = "whisper-base.en";
 
     static final String USAGE = """
@@ -40,7 +41,8 @@ final class Transcribe {
                                    languages), org/name:file.bin or a path to a whisper.cpp model; or, for text only,
                                    qwen3-asr-0.6b (30 languages, about twice large-v3-turbo's speed) or qwen3-asr-1.7b
               --language xx        the language spoken (default: detected; an .en model hears English only). Whisper only
-              --words              a line per word instead: start and end in seconds, then the word. Whisper only""";
+              --words              a line per word instead: start and end in seconds, then the word. Whisper only
+              --force              load it even if it looks too big for the memory there is""";
 
     static int run(Args a, FornaxHub hub, PrintStream out, PrintStream err) throws IOException {
         String wav = a.positional(0);
@@ -69,12 +71,13 @@ final class Transcribe {
             return 0;
         }
         var m = Models.fetch(spec, Kind.TRANSCRIPTION, "transcribe", true, hub, err, Main.terminal());
-        return textOnly ? qwen3Asr(m, audio, out, err) : whisper(m, audio, a, out, err);
+        return textOnly ? qwen3Asr(m, audio, a, out, err) : whisper(m, audio, a, out, err);
     }
 
     private static int whisper(Models.Fetched m, Audio audio, Args a, PrintStream out, PrintStream err) {
         Options o = a.option("language", null) == null ? Options.DEFAULT : Options.DEFAULT.withLanguage(a.option("language", null));
         Path model = m.file("model");
+        Fit.files(a, "fornax_whisper", m.name(), List.of(model), err);
         err.println("[fornax] loading " + m.name());
         long t0 = System.nanoTime();
         try (var stt = new WhisperModel(model.toString(), alignment(model), true)) {
@@ -91,8 +94,9 @@ final class Transcribe {
     }
 
     /** Qwen3-ASR, as {@link SpeechRecognition} runs it: each piece of the audio in a chat of its own, the transcripts joined. */
-    private static int qwen3Asr(Models.Fetched m, Audio audio, PrintStream out, PrintStream err) {
+    private static int qwen3Asr(Models.Fetched m, Audio audio, Args a, PrintStream out, PrintStream err) {
         err.println("[fornax] loading " + m.name());
+        Fit.llama(a, m.file("gguf"), m.file("mmproj"), -1, SpeechRecognition.CONTEXT, err);
         long t0 = System.nanoTime();
         try (var asr = new LlamaModel(m.file("gguf").toString(), m.file("mmproj").toString(), -1, SpeechRecognition.CONTEXT)) {
             err.printf("[fornax] loaded in %s%n", Fmt.seconds(secs(t0)));

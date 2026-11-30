@@ -70,6 +70,21 @@ fornax image flux2-klein "a brick kiln at dusk"      # like chat, downloads the 
 
 `fornax info` shows which Java, engines and cache it uses.
 
+## When a model may not fit
+
+Before a command loads a model, it compares the model's size with the memory that is free.
+
+- **It can't fit:** a language model is refused when the layers it must put on the GPU are more than the machine has, or
+  more than is free now. `--force` loads it anyway, and `FORNAX_MEMORY_CHECK=off` turns the check off. With `--gpu-layers`
+  it isn't refused: layers on the CPU are read from the file as they're needed.
+- **It may not fit:** the command says so and goes on. Image, song and Whisper models only ever get this notice, as how much
+  of them is in memory at once isn't known beforehand. Nor is what a large image takes while it is made, so a model
+  that loads can still run out later.
+- **It can't tell:** free GPU memory is read on AMD GPUs on Linux, and on Macs. Elsewhere the command says that it couldn't
+  check, and goes on.
+
+A download larger than the machine's memory is noted, and goes on. `fornax server` doesn't check yet.
+
 ## Fetching models
 
 ```sh
