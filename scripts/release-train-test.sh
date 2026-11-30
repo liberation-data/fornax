@@ -4,7 +4,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 d=$(mktemp -d); trap 'rm -rf "${d:?}"' EXIT
-F=$d/repos/liberation-data/fornax/releases; S=$d/repos/liberation-data/fornax-studio/releases; C=$d/fornax4j/jbang-catalog/HEAD
+F=$d/repos/liberation-data/fornax4j/releases; S=$d/repos/liberation-data/fornax-studio/releases; C=$d/fornax4j/jbang-catalog/HEAD
 mkdir -p "$F" "$S" "$C"
 ago() { jq -rn --argjson h "$1" '(now - $h * 3600) | floor | todateiso8601'; }
 release() { jq -n --arg t "$1" --arg at "$(ago "$2")" --args '{tag_name: $t, published_at: $at, assets: [$ARGS.positional[] | {name: .}]}' -- "${@:3}"; }

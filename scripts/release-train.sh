@@ -10,7 +10,7 @@ couldnt() { echo "Couldn't check: $1"; exit 2; }
 fetch() { curl -sSfL --retry 3 --max-time 30 "$@"; }
 github() { fetch ${GITHUB_TOKEN:+-H "Authorization: Bearer $GITHUB_TOKEN"} "$api/repos/$1/releases/latest"; }
 
-fornax=$(github liberation-data/fornax) || couldnt "GitHub didn't answer for Fornax's latest release"
+fornax=$(github liberation-data/fornax4j) || couldnt "GitHub didn't answer for Fornax's latest release"
 tag=$(jq -er .tag_name <<< "$fornax") && age=$(jq -er '((now - (.published_at | fromdateiso8601)) / 3600) | floor' <<< "$fornax") \
     || couldnt "Fornax's latest release isn't as expected"
 studio=$(github liberation-data/fornax-studio) || couldnt "GitHub didn't answer for Studio's latest release"
