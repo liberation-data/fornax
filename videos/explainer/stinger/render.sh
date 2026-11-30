@@ -4,7 +4,6 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd); fornax=$(cd "$here/../../.." && pwd)
 W=${1:-352} H=${2:-192}
-export HF_HUB_CACHE=${HF_HUB_CACHE:-$HOME/projects/studio/.cache/hf}
 seg() {  # seg <name> <first> <last> <prompt>
     "$fornax/gradlew" -q -p "$fornax" video -Pfornax.backend=${FORNAX_BACKEND:-hip} --args="$here/out/$1-${W}x${H}.mp4 \"$4\" $here/$2 $here/$3" \
         -Pltx.dir=$HOME/projects/studio/models -Precipe=two-stage -Paudio=true -Pwidth=$W -Pheight=$H -Pframes=57 -Pfps=24 -Pseed=${SEED:-1}
