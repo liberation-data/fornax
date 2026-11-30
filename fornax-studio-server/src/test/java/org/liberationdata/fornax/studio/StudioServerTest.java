@@ -92,7 +92,7 @@ class StudioServerTest {
     }
 
     @Test void healthSaysWhichGpuRuntimeTheLibrariesAreBuiltFor(@TempDir Path dir) throws Exception {
-        assertTrue(Json.object(call("GET", "/api/health", null).body()).containsKey("gpuBackend"));
+        assertTrue(Json.object(call("GET", "/api/health", null).body()).keySet().containsAll(List.of("fornaxVersion", "gpuBackend")));
         String before = System.getProperty("fornax.library.path");
         try {
             Files.writeString(dir.resolve(System.mapLibraryName("fornax_llama")), "\0libvulkan.so.1\0");
@@ -100,6 +100,24 @@ class StudioServerTest {
             assertEquals("Vulkan", StudioServer.gpuBackend(List.of("fornax_llama", "stable-diffusion")));
             Files.writeString(dir.resolve(System.mapLibraryName("stable-diffusion")), "\0libamdhip64.so.7\0");
             assertEquals("HIP (ROCm), Vulkan", StudioServer.gpuBackend(List.of("fornax_llama", "stable-diffusion")));
+            // what isn't a full path, or a path at all, is refused when an engine loads; health answers all the same
+            System.setProperty("fornax.library.path", "natives");
+            assertNull(StudioServer.gpuBackend(List.of("fornax_llama")));
+            System.setProperty("fornax.library.path", "\0");
+            assertNull(StudioServer.gpuBackend(List.of("fornax_llama")));
+            assertEquals(200, call("GET", "/api/health", null).statusCode());
+            System.setProperty("fornax.library.path", dir.toString());
+            var fresh = new StudioServer(studio, 0);
+            fresh.start();
+            try {
+                var req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + fresh.port() + "/api/health")).timeout(Duration.ofSeconds(20)).build();
+                Object backend = null;
+                for (long end = System.nanoTime() + 20_000_000_000L; backend == null && System.nanoTime() < end; Thread.sleep(10))
+                    backend = Json.object(client.send(req, HttpResponse.BodyHandlers.ofString()).body()).get("gpuBackend");
+                assertEquals("HIP (ROCm), Vulkan", backend);
+            } finally {
+                fresh.stop();
+            }
         } finally {
             if (before == null) System.clearProperty("fornax.library.path");
             else System.setProperty("fornax.library.path", before);

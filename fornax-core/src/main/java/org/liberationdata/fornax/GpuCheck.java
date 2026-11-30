@@ -40,8 +40,9 @@ final class GpuCheck {
     static final String DOCS = "https://fornax4j.org/docs/gpu-drivers/";
     static final String ALLOW_CPU = "fornax.allowCpu";
 
-    /** The GPU runtime a library links, found by the runtime's library name in the library's file. */
+    /** The GPU runtime a library links, found in the library's file by the runtime's library name, or Metal's function. */
     enum Gpu {
+        // Metal's "library" is the function a Metal build imports: the framework's own name is in other libraries too.
         VULKAN("Vulkan", "libvulkan.so.1", "vulkan-1.dll"), HIP("HIP (ROCm)", "libamdhip64.so", null),
         CUDA("CUDA", "libcuda", null), METAL("Metal", "MTLCreateSystemDefaultDevice", null), NONE("", null, null);
 
@@ -56,8 +57,6 @@ final class GpuCheck {
             this.dll = dll;
         }
 
-        // Metal's "library" is the function a Metal build imports: the framework's own name is in other libraries too.
-
         /** The runtime's library, as this system names it. */
         String library(boolean windows) {
             return windows ? dll : soname;
@@ -70,7 +69,8 @@ final class GpuCheck {
 
     /**
      * The GPU runtime the library at {@code lib} links, or NONE (a CPU build, or a file Fornax can't read): an ELF
-     * library names its runtime's soname, a Windows DLL its runtime's DLL, in either case, and a Mac library imports Metal.
+     * library names its runtime's soname, a Windows DLL its runtime's DLL, in either case. Only a
+     * Mac library (Mach-O) is searched for Metal's function, so an ELF library or DLL that names it is never Metal.
      */
     static Gpu linksTo(Path lib) {
         List<Gpu> gpus = new ArrayList<>();
@@ -89,11 +89,13 @@ final class GpuCheck {
         int longest = 0;
         for (byte[] n : needles) longest = Math.max(longest, n.length);
         byte[] buf = new byte[1 << 20];
+        boolean mac = false;
         int kept = 0;                                  // the tail of the last chunk, for a name split across chunks
         try (var in = Files.newInputStream(lib)) {
             for (int n; (n = in.read(buf, kept, buf.length - kept)) > 0; ) {
                 int end = kept + n;
-                for (int g = 0; g < needles.length; g++) if (contains(buf, end, needles[g])) return gpus.get(g);
+                if (kept == 0) mac = machO(buf, end);
+                for (int g = 0; g < needles.length; g++) if ((mac || gpus.get(g) != Gpu.METAL) && contains(buf, end, needles[g])) return gpus.get(g);
                 kept = Math.min(longest - 1, end);
                 System.arraycopy(buf, end - kept, buf, 0, kept);
             }
@@ -101,6 +103,13 @@ final class GpuCheck {
             return Gpu.NONE;
         }
         return Gpu.NONE;
+    }
+
+    /** Whether these, a file's first bytes, are a 64-bit Mach-O library's, or a universal one's. */
+    private static boolean machO(byte[] buf, int end) {
+        if (end < 4) return false;
+        int magic = java.nio.ByteBuffer.wrap(buf).getInt();
+        return magic == 0xCFFAEDFE || magic == 0xCAFEBABE;
     }
 
     private static boolean contains(byte[] buf, int end, byte[] needle) {
@@ -130,7 +139,7 @@ final class GpuCheck {
         explainLoadFailure(lib, failure, GpuCheck::loadable, isWindows());
     }
 
-    /** Whether Fornax checks this runtime here: every one on Linux, Vulkan on Windows, none elsewhere (macOS has Metal). */
+    /** Whether Fornax checks this runtime here: every one but Metal on Linux, Vulkan on Windows, none on macOS. */
     static boolean checked(Gpu gpu, boolean windows) {
         return windows ? gpu.dll != null : isLinux() && gpu != Gpu.METAL;
     }

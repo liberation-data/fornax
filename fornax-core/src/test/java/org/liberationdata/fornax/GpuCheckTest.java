@@ -20,6 +20,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class GpuCheckTest {
+    /** How a Mac library begins. */
+    private static final byte[] MACH_O = {(byte) 0xCF, (byte) 0xFA, (byte) 0xED, (byte) 0xFE};
+
     @TempDir Path dir;
 
     private Path lib(String name, byte[]... parts) throws IOException {
@@ -43,9 +46,21 @@ class GpuCheckTest {
     void saysTheRuntimeALibraryIsBuiltForInWords() throws IOException {
         assertEquals(Optional.of("Vulkan"), NativeLibrary.gpuRuntime(lib("v.so", ascii("\0libvulkan.so.1\0"))));
         assertEquals(Optional.of("HIP (ROCm)"), NativeLibrary.gpuRuntime(lib("h.so", ascii("\0libamdhip64.so.7\0"))));
-        assertEquals(Optional.of("Metal"), NativeLibrary.gpuRuntime(lib("m.dylib", ascii("\0_MTLCreateSystemDefaultDevice\0"))));
+        assertEquals(Optional.of("Metal"), NativeLibrary.gpuRuntime(lib("m.dylib", MACH_O, ascii("\0_MTLCreateSystemDefaultDevice\0"))));
         assertEquals(Optional.empty(), NativeLibrary.gpuRuntime(lib("c.so", ascii("\0libm.so.6\0"))));
         assertEquals(Optional.empty(), NativeLibrary.gpuRuntime(dir.resolve("missing.so")));
+    }
+
+    @Test
+    void aLibraryThatNamesMetalsFunctionIsMetalOnlyOnAMac() throws IOException {
+        byte[] metal = ascii("\0_MTLCreateSystemDefaultDevice\0"), gap = new byte[(1 << 20) + 5];
+        assertEquals(GpuCheck.Gpu.NONE, GpuCheck.linksTo(lib("a.so", ascii("\177ELF"), metal)));
+        // a chunk or more before the runtime it does link, which would otherwise go unchecked
+        assertEquals(GpuCheck.Gpu.VULKAN, GpuCheck.linksTo(lib("b.so", ascii("\177ELF"), metal, gap, ascii("\0libvulkan.so.1\0"))));
+        assertEquals(GpuCheck.Gpu.VULKAN, GpuCheck.linksTo(lib("c.dll", ascii("MZ"), metal, gap, ascii("\0vulkan-1.dll\0"))));
+        assertEquals(GpuCheck.Gpu.METAL, GpuCheck.linksTo(lib("d.dylib", MACH_O, gap, metal)));
+        assertEquals(GpuCheck.Gpu.METAL, GpuCheck.linksTo(lib("e.dylib", MACH_O, new byte[(1 << 20) - 4 - 10], metal)));
+        assertEquals(GpuCheck.Gpu.METAL, GpuCheck.linksTo(lib("f.dylib", new byte[] {(byte) 0xCA, (byte) 0xFE, (byte) 0xBA, (byte) 0xBE}, metal)));
     }
 
     @Test

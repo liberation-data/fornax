@@ -3,6 +3,7 @@ package org.liberationdata.fornax.studio;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.NativeLibrary;
 import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.llama.SpeechRecognition;
@@ -17,6 +18,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -26,6 +28,7 @@ import java.util.Map;
 import java.util.TreeSet;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -35,7 +38,7 @@ import java.util.regex.Pattern;
  * The backend Fornax Studio (the desktop app) starts: Fornax's engines behind a small HTTP API on localhost, JDK only.
  *
  * <pre>
- * GET  /api/health                 {"ok": true, ...}
+ * GET  /api/health                 {"ok": true, "fornaxVersion", "gpuBackend", ...}; those two null when not known (yet)
  * GET  /api/models                 the catalogue, what is loaded, and the memory in use
  * POST /api/models/load   {id}     loads a model into the pool
  * POST /api/models/unload {id}     unloads it ({"id": "*"} unloads every model not in use)
@@ -81,6 +84,11 @@ public final class StudioServer {
     private final HttpServer http;
     private final String ffmpeg;
     private final Pulls pulls;
+    /**
+     * What health says the engines are built for. Read in the background, and null until then: the app waits for health
+     * at its start, and reading a hundred megabytes of libraries can take more than a second.
+     */
+    private final CompletableFuture<String> gpuBackend = new CompletableFuture<>();
     /** The secret every request but health must carry, or null for none ({@code FORNAX_STUDIO_SECRET}). */
     private final byte[] secret;
     static final String SECRET_HEADER = "X-Fornax-Studio-Secret";
@@ -146,7 +154,10 @@ public final class StudioServer {
 
     int port() { return http.getAddress().getPort(); }
 
-    void start() { http.start(); }
+    void start() {
+        gpuBackend.completeAsync(() -> gpuBackend(List.of("fornax_llama", "stable-diffusion")));
+        http.start();
+    }
 
     void stop() {
         http.stop(0);
@@ -195,30 +206,25 @@ public final class StudioServer {
 
     // ---- routes ----
 
-    /** Read once: the app asks for its health while it starts, and a library is a hundred megabytes. */
-    private volatile java.util.Optional<String> gpuBackend;
-
     private void health(HttpExchange ex) throws IOException {
         json(ex, 200, Json.obj("ok", true, "name", "fornax-studio-server", "java", Runtime.version().toString(),
                 "fornaxLibraryPath", System.getProperty("fornax.library.path", System.getenv("FORNAX_LIBRARY_PATH")),
                 "cacheRoot", studio.catalog().root().toString(), "stubs", studio.stubs().stream().map(Enum::name).sorted().toList(),
                 "ffmpeg", ffmpeg, "fornaxVersion", StudioServer.class.getPackage().getImplementationVersion(),
-                "gpuBackend", gpuBackend()));
+                "gpuBackend", gpuBackend.getNow(null)));
     }
 
-    /** The GPU runtimes the engines' libraries are built for ("Vulkan", or "HIP (ROCm)"), or null when that can't be told. */
-    private String gpuBackend() {
-        if (gpuBackend == null) gpuBackend = java.util.Optional.ofNullable(gpuBackend(List.of("fornax_llama", "stable-diffusion")));
-        return gpuBackend.orElse(null);
-    }
-
+    /**
+     * The GPU runtimes these libraries are built for ("Vulkan", or "HIP (ROCm), Vulkan"), or null when none is found: CPU
+     * builds, or libraries that can't be read, or that come from a natives jar ({@link NativeLibrary#locate}).
+     */
     static String gpuBackend(List<String> libraries) {
-        var found = new java.util.TreeSet<String>();
+        var found = new TreeSet<String>();
         for (String name : libraries) {
             try {
-                org.liberationdata.fornax.NativeLibrary.locate(name).flatMap(org.liberationdata.fornax.NativeLibrary::gpuRuntime).ifPresent(found::add);
-            } catch (UnsatisfiedLinkError e) {
-                // A relative path, which loading refuses too: what it is built for isn't known.
+                NativeLibrary.locate(name).flatMap(NativeLibrary::gpuRuntime).ifPresent(found::add);
+            } catch (UnsatisfiedLinkError | InvalidPathException e) {
+                // A relative path, or no path at all, which loading refuses too: what it is built for isn't known.
             }
         }
         return found.isEmpty() ? null : String.join(", ", found);
