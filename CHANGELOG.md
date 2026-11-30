@@ -7,6 +7,8 @@
 - `NativeLibrary.gpuRuntime(Path)` says which GPU runtime a library file is built for (Vulkan, HIP, CUDA or Metal), without
   loading it. Fornax Studio's `/api/health` gives those of its llama.cpp and stable-diffusion.cpp (`gpuBackend`, null until
   they are read, or if none is found), and Fornax's version (`fornaxVersion`).
+- When the Hub refuses a token, the message says where the token came from: `HF_TOKEN`, the file `hf auth login` writes,
+  or what an app names with the new `FornaxHub.Builder.token(token, from)`. Fornax Studio names itself.
 
 ## 0.3.2 (2026-11-30)
 

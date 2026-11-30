@@ -59,11 +59,16 @@ final class Pulls {
     /** Fornax's catalogue, into the catalog's cache and model folders, from HF_ENDPOINT (or huggingface.co). */
     static Pulls standard(Catalog catalog) {
         URI endpoint = RepoIndex.endpoint();
-        return new Pulls(ModelCatalog.all(), token -> {
+        return new Pulls(ModelCatalog.all(), hubs(catalog, endpoint), endpoint);
+    }
+
+    /** The studio's hub for a token from the app, or for none, the hub's own. */
+    static Function<String, FornaxHub> hubs(Catalog catalog, URI endpoint) {
+        return token -> {
             var b = FornaxHub.builder().cacheRoot(catalog.root()).modelFolders(new ModelFolders(catalog.folders())).endpoint(endpoint);
-            if (token != null && !token.isBlank()) b.token(token);
+            if (token != null && !token.isBlank()) b.token(token, "Fornax Studio");
             return b.build();
-        }, endpoint);
+        };
     }
 
     /**

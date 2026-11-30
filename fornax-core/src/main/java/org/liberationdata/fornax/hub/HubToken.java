@@ -19,12 +19,21 @@ public final class HubToken {
      * else the file {@code hf auth login} writes: {@code HF_TOKEN_PATH}, else {@code token} in
      * {@link HfCache#home()} ({@code $HF_HOME}, {@code $XDG_CACHE_HOME/huggingface} or {@code ~/.cache/huggingface}).
      */
-    public static Optional<String> find() {
+    public static Optional<String> find() { return found().map(Found::token); }
+
+    /** A token and where it came from, in words for a message: a variable's name or a file's path. */
+    record Found(String token, String from) {
+        @Override public String toString() { return "Found[" + from + "]"; }   // a record's own would print the token
+    }
+
+    /** {@link #find()}, with where it was. */
+    static Optional<Found> found() {
         for (String name : new String[] {"HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"}) {
             String env = System.getenv(name);
-            if (env != null && !env.isBlank()) return Optional.of(env.trim());
+            if (env != null && !env.isBlank()) return Optional.of(new Found(env.trim(), name));
         }
-        return fromFile(tokenFile());
+        Path file = tokenFile();
+        return fromFile(file).map(t -> new Found(t, file.toString()));
     }
 
     /** Where {@code hf auth login} keeps the token. */
