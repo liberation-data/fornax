@@ -32,6 +32,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
@@ -86,9 +87,10 @@ public final class StudioServer {
     private final Pulls pulls;
     /**
      * What health says the engines are built for. Read in the background, and null until then: the app waits for health
-     * at its start, and reading a hundred megabytes of libraries can take more than a second. If that fails, health answers all the same, with null.
+     * at its start, and reading a hundred megabytes of libraries can take more than a second.
+     * If that fails, health answers all the same, with null.
      */
-    final CompletableFuture<String> gpuBackend = new CompletableFuture<>();
+    private final CompletableFuture<String> gpuBackend = new CompletableFuture<>();
     /** The secret every request but health must carry, or null for none ({@code FORNAX_STUDIO_SECRET}). */
     private final byte[] secret;
     static final String SECRET_HEADER = "X-Fornax-Studio-Secret";
@@ -154,8 +156,11 @@ public final class StudioServer {
 
     int port() { return http.getAddress().getPort(); }
 
-    void start() {
-        gpuBackend.completeAsync(() -> gpuBackend(List.of("fornax_llama", "stable-diffusion")));
+    void start() { start(() -> gpuBackend(List.of("fornax_llama", "stable-diffusion"))); }
+
+    /** backend: what reads the {@code gpuBackend} health gives (a test's own). */
+    void start(Supplier<String> backend) {
+        gpuBackend.completeAsync(backend);
         http.start();
     }
 

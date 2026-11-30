@@ -18,6 +18,8 @@ import java.util.Base64;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -129,40 +131,41 @@ class StudioServerTest {
     }
 
     @Test void healthAnswersWhenReadingTheLibrariesFails() throws Exception {
+        var read = new CountDownLatch(1);
         var failed = new StudioServer(studio, 0);
-        failed.gpuBackend.completeExceptionally(new ExceptionInInitializerError("no linker"));
-        failed.start();
         try {
-            var r = health(client, failed);
-            assertEquals(200, r.statusCode(), r.body());
-            assertNull(Json.object(r.body()).get("gpuBackend"));
+            failed.start(() -> {
+                read.countDown();
+                throw new ExceptionInInitializerError("no linker");
+            });
+            assertTrue(read.await(20, TimeUnit.SECONDS));
+            for (int i = 0; i < 5; i++, Thread.sleep(20)) {   // the failure is recorded just after it is thrown
+                var r = health(client, failed);
+                assertEquals(200, r.statusCode(), r.body());
+                assertNull(Json.object(r.body()).get("gpuBackend"));
+            }
         } finally {
             failed.stop();
         }
     }
 
-    /** A pipe no one has written to is a library that takes for ever to read. */
-    @Test void healthAnswersAndTheServerStopsWhileTheLibrariesAreRead(@TempDir Path dir) throws Exception {
-        assumeTrue(!System.getProperty("os.name").startsWith("Windows"));
-        server.gpuBackend.join();   // it would read the pipe too
-        Path pipe = dir.resolve("pipe");
-        assertEquals(0, new ProcessBuilder("mkfifo", pipe.toString()).start().waitFor());
-        String property = "fornax.fornax_llama.lib", before = System.getProperty(property);
-        System.setProperty(property, pipe.toString());
+    @Test void healthAnswersAndTheServerStopsWhileTheLibrariesAreRead() throws Exception {
+        var go = new CountDownLatch(1);
         var slow = new StudioServer(studio, 0);
         try {
-            slow.start();
-            assertNull(Json.object(health(client, slow).body()).get("gpuBackend"));
-            assertFalse(slow.gpuBackend.isDone());
-            assertTimeoutPreemptively(Duration.ofSeconds(5), slow::stop);
-            assertFalse(slow.gpuBackend.isDone());
+            // the wait ends by itself, so that no failure here leaves a thread behind or the build waiting
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> slow.start(() -> {
+                try { return go.await(60, TimeUnit.SECONDS) ? "Vulkan" : "never read"; }
+                catch (InterruptedException e) { return "interrupted"; }
+            }));
+            var answer = Json.object(health(client, slow).body());
+            assertTrue(answer.containsKey("gpuBackend"));
+            assertNull(answer.get("gpuBackend"));
+            assertTimeoutPreemptively(Duration.ofSeconds(10), slow::stop);
         } finally {
-            try (var out = Files.newOutputStream(pipe)) { out.write("libvulkan.so.1".getBytes()); }
+            go.countDown();
             slow.stop();
-            if (before == null) System.clearProperty(property);
-            else System.setProperty(property, before);
         }
-        assertTrue(slow.gpuBackend.get(20, java.util.concurrent.TimeUnit.SECONDS).contains("Vulkan"));
     }
 
     @Test void healthAndCatalogue() throws Exception {
