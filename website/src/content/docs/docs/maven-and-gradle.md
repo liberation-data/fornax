@@ -10,8 +10,8 @@ needs no native build of its own.
 For a complete app to copy, see [`samples/hello-fornax`](https://github.com/liberation-data/fornax/tree/main/samples/hello-fornax):
 a standalone Gradle and Maven project that streams a chat reply from Qwen3 4B. Fetch the model, then run
 `./gradlew run` or `mvn -q compile exec:java`. To try it against a Fornax you built, `./gradlew publishToMavenLocal`
-in the Fornax repository and run the sample with `-PfornaxLocal=true -PfornaxVersion=0.3.2-SNAPSHOT` (Gradle) or
-`-Dfornax.version=0.3.2-SNAPSHOT` (Maven).
+in the Fornax repository and run the sample with `-PfornaxLocal=true -PfornaxVersion=0.3.3-SNAPSHOT` (Gradle) or
+`-Dfornax.version=0.3.3-SNAPSHOT` (Maven).
 
 ## The artifacts
 
@@ -110,7 +110,8 @@ from there:
 
 Move the cache with `-Dfornax.cache.dir` or `FORNAX_CACHE_DIR`. Each copy is written to a temporary file and moved into
 place, so several JVMs starting at once never load a half-written library, and a copy is reused for as long as it
-matches the jar's.
+matches the jar's. The directory is made yours alone (0700): one that belongs to someone else (other than root), or that
+others may write to and you can't change, is refused, so give each user a cache of their own.
 
 ## Choosing a backend
 
