@@ -1,0 +1,30 @@
+# Releasing Fornax
+
+A Fornax release includes Fornax Studio. It isn't done until Studio is out on that version, and the JBang catalog, the
+site and the docs name it.
+
+Each upload waits in the `release` environment for a maintainer's approval. Nobody else approves it, and an approval is
+for that release only. Security fixes are developed in private and stay out of public issues, pull requests and commit
+messages until the release that has them is on Maven Central and its advisory is out (see [SECURITY.md](SECURITY.md)).
+
+| # | Step | Done when | Who says go |
+|---|---|---|---|
+| 1 | **Freeze** a commit; the changelog has its heading and date | nothing is merged after it but fixes found below | maintainer |
+| 2 | **Test** it: the full suites on Vulkan, HIP and Metal, and the model-free build | the raw logs are read, the skips counted against the last release's, and the libraries' hashes are of this commit | |
+| 3 | **Dry run:** `gh workflow run release.yml --ref <branch> -f dry_run=true` | it passes, every job. Before tagging, every time: it runs tests without a GPU, which the suites don't | |
+| 4 | **Tag and publish** `v<version>` on GitHub, from that commit | the release workflow waits for approval | maintainer |
+| 5 | **Upload** to Maven Central | `verify-central` passes: the sample builds from repo1.maven.org | maintainer, in `release` |
+| 6 | **JBang catalog:** pull `fornax4j/jbang-catalog`, then copy the tag's `jbang-catalog.json` | its `check-drift.sh` passes, and `jbang fornax@fornax4j --version` says the version (GitHub caches the file for 5 minutes) | |
+| 7 | **Studio:** `fornax.ref` is the tag's commit, `package.json` has its version, `npm test`, and the install checks for rpm and deb | the packaging jobs pass on the pull request and, by hand, the signed Mac build on main | maintainer, to merge |
+| 8 | **Studio's release:** publish `v<version>` as a pre-release, so that it isn't the latest before its downloads are there | the .deb, .rpm, .dmg and .zip are attached | maintainer, in `release`, once per workflow |
+| 9 | **Check what was attached:** each file's hash is that of the one that was tested | then mark it the latest | |
+| 10 | **Site and docs:** the pull request that names the version in the README, guides and samples, then the Website workflow | the live Studio links give the files whose hashes were checked | maintainer, to merge |
+| 11 | **Main** goes to the next `-SNAPSHOT` (with step 10) | | |
+| 12 | **The train check:** `scripts/release-train.sh` | it says everything names the version. It also runs daily, and fails if Studio or the catalog is behind for more than a day | |
+
+Report what was run, what was only read, and what was neither. Hold the release on any of them that doesn't come out as
+written.
+
+**When a step fails after approval,** fix it on main and release the next patch version; a version on Maven Central
+can't be replaced. A run that failed on a download (Maven Central answers 429 to GitHub's runners now and then) can be
+run again on the same tag.
