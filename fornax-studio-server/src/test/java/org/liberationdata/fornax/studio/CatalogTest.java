@@ -196,12 +196,13 @@ class CatalogTest {
         Process p = b.redirectErrorStream(true).start();
         String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         assertEquals(0, p.waitFor(), out);
-        assertEquals(List.of(folder.resolve(FLUX).toString(), "PRESENT"), out.lines().toList());
+        assertEquals(List.of(root.resolve("hub").toString(), folder.resolve(FLUX).toString(), "PRESENT"), out.lines().toList());
     }
 
     static final class FolderMain {
         public static void main(String[] args) {
             var catalog = new Catalog();
+            System.out.println(catalog.root());
             System.out.println(catalog.find("image:flux2-klein").orElseThrow().path("diffusion_model"));
             for (Object m : Pulls.standard(catalog).catalogue()) {
                 if (!"flux2-klein".equals(((Map<?, ?>) m).get("id"))) continue;
