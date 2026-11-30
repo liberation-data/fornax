@@ -64,6 +64,11 @@ class GpuCheckTest {
     }
 
     @Test
+    void aFileTooShortToBeALibraryLinksNothing() throws IOException {
+        for (int n = 0; n < 4; n++) assertEquals(GpuCheck.Gpu.NONE, GpuCheck.linksTo(lib("s" + n, java.util.Arrays.copyOf(MACH_O, n))));
+    }
+
+    @Test
     void neverChecksForMetal() {
         assertEquals(false, GpuCheck.checked(GpuCheck.Gpu.METAL, false));
         assertEquals(false, GpuCheck.checked(GpuCheck.Gpu.METAL, true));

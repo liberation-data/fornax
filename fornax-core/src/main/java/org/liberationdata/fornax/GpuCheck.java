@@ -69,8 +69,8 @@ final class GpuCheck {
 
     /**
      * The GPU runtime the library at {@code lib} links, or NONE (a CPU build, or a file Fornax can't read): an ELF
-     * library names its runtime's soname, a Windows DLL its runtime's DLL, in either case. Only a
-     * Mac library (Mach-O) is searched for Metal's function, so an ELF library or DLL that names it is never Metal.
+     * library names its runtime's soname, and a Windows DLL its runtime's DLL, in upper or lower case. Only a Mac
+     * library (Mach-O) is searched for Metal's function, so an ELF library or DLL that names it is never Metal.
      */
     static Gpu linksTo(Path lib) {
         List<Gpu> gpus = new ArrayList<>();

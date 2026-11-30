@@ -86,9 +86,9 @@ public final class StudioServer {
     private final Pulls pulls;
     /**
      * What health says the engines are built for. Read in the background, and null until then: the app waits for health
-     * at its start, and reading a hundred megabytes of libraries can take more than a second.
+     * at its start, and reading a hundred megabytes of libraries can take more than a second. If that fails, health answers all the same, with null.
      */
-    private final CompletableFuture<String> gpuBackend = new CompletableFuture<>();
+    final CompletableFuture<String> gpuBackend = new CompletableFuture<>();
     /** The secret every request but health must carry, or null for none ({@code FORNAX_STUDIO_SECRET}). */
     private final byte[] secret;
     static final String SECRET_HEADER = "X-Fornax-Studio-Secret";
@@ -211,7 +211,7 @@ public final class StudioServer {
                 "fornaxLibraryPath", System.getProperty("fornax.library.path", System.getenv("FORNAX_LIBRARY_PATH")),
                 "cacheRoot", studio.catalog().root().toString(), "stubs", studio.stubs().stream().map(Enum::name).sorted().toList(),
                 "ffmpeg", ffmpeg, "fornaxVersion", StudioServer.class.getPackage().getImplementationVersion(),
-                "gpuBackend", gpuBackend.getNow(null)));
+                "gpuBackend", gpuBackend.exceptionally(e -> null).getNow(null)));
     }
 
     /**

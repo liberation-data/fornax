@@ -110,10 +110,9 @@ class StudioServerTest {
             var fresh = new StudioServer(studio, 0);
             fresh.start();
             try {
-                var req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + fresh.port() + "/api/health")).timeout(Duration.ofSeconds(20)).build();
                 Object backend = null;
                 for (long end = System.nanoTime() + 20_000_000_000L; backend == null && System.nanoTime() < end; Thread.sleep(10))
-                    backend = Json.object(client.send(req, HttpResponse.BodyHandlers.ofString()).body()).get("gpuBackend");
+                    backend = Json.object(health(client, fresh).body()).get("gpuBackend");
                 assertEquals("HIP (ROCm), Vulkan", backend);
             } finally {
                 fresh.stop();
@@ -122,6 +121,48 @@ class StudioServerTest {
             if (before == null) System.clearProperty("fornax.library.path");
             else System.setProperty("fornax.library.path", before);
         }
+    }
+
+    private static HttpResponse<String> health(HttpClient client, StudioServer s) throws Exception {
+        return client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + s.port() + "/api/health"))
+                .timeout(Duration.ofSeconds(5)).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    @Test void healthAnswersWhenReadingTheLibrariesFails() throws Exception {
+        var failed = new StudioServer(studio, 0);
+        failed.gpuBackend.completeExceptionally(new ExceptionInInitializerError("no linker"));
+        failed.start();
+        try {
+            var r = health(client, failed);
+            assertEquals(200, r.statusCode(), r.body());
+            assertNull(Json.object(r.body()).get("gpuBackend"));
+        } finally {
+            failed.stop();
+        }
+    }
+
+    /** A pipe no one has written to is a library that takes for ever to read. */
+    @Test void healthAnswersAndTheServerStopsWhileTheLibrariesAreRead(@TempDir Path dir) throws Exception {
+        assumeTrue(!System.getProperty("os.name").startsWith("Windows"));
+        server.gpuBackend.join();   // it would read the pipe too
+        Path pipe = dir.resolve("pipe");
+        assertEquals(0, new ProcessBuilder("mkfifo", pipe.toString()).start().waitFor());
+        String property = "fornax.fornax_llama.lib", before = System.getProperty(property);
+        System.setProperty(property, pipe.toString());
+        var slow = new StudioServer(studio, 0);
+        try {
+            slow.start();
+            assertNull(Json.object(health(client, slow).body()).get("gpuBackend"));
+            assertFalse(slow.gpuBackend.isDone());
+            assertTimeoutPreemptively(Duration.ofSeconds(5), slow::stop);
+            assertFalse(slow.gpuBackend.isDone());
+        } finally {
+            try (var out = Files.newOutputStream(pipe)) { out.write("libvulkan.so.1".getBytes()); }
+            slow.stop();
+            if (before == null) System.clearProperty(property);
+            else System.setProperty(property, before);
+        }
+        assertTrue(slow.gpuBackend.get(20, java.util.concurrent.TimeUnit.SECONDS).contains("Vulkan"));
     }
 
     @Test void healthAndCatalogue() throws Exception {
