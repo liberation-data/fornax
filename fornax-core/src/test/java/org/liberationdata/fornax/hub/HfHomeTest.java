@@ -32,6 +32,10 @@ class HfHomeTest {
             catch (HubException e) { System.out.println("refused=/" + e.getMessage()); }
             try { FornaxHub.builder().endpoint(URI.create(args[0])).build().resolve(ModelRef.parse("o/m:m.gguf")); }
             catch (HubException e) { System.out.println("listing=/" + e.getMessage().replace('\n', ' ')); }
+            try { RepoIndex.standard().info("o/m", "main"); }
+            catch (HubException e) { System.out.println("standard=/" + e.getMessage()); }
+            try { FornaxHub.builder().endpoint(URI.create(args[0])).token("hf_secret", " ").build().plan(ModelSet.of("m", ModelSet.Kind.SONG, "M", "e", ModelSet.Part.of("model", "o/m", "m.gguf"))); }
+            catch (HubException e) { System.out.println("unnamed=/" + e.getMessage()); }
         }
     }
 
@@ -42,6 +46,7 @@ class HfHomeTest {
         pb.redirectErrorStream(true);
         for (String k : List.of("HF_HUB_CACHE", "HF_HOME", "XDG_CACHE_HOME", "HF_TOKEN_PATH", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HF_HUB_OFFLINE")) pb.environment().remove(k);
         pb.environment().putAll(env);
+        if (args.length > 0) pb.environment().put("HF_ENDPOINT", args[0]);
         Process p = pb.start();
         String out = new String(p.getInputStream().readAllBytes());
         assertTrue(p.waitFor(60, TimeUnit.SECONDS));
@@ -93,10 +98,12 @@ class HfHomeTest {
             for (var env : List.of(Map.of("HF_TOKEN", "hf_secret", "HF_TOKEN_PATH", file.toString()),
                     Map.of("HUGGING_FACE_HUB_TOKEN", "hf_secret"), Map.of("HF_TOKEN_PATH", file.toString()))) {
                 var m = run(env, endpoint);
-                String from = env.containsKey("HF_TOKEN") ? "HF_TOKEN" : env.containsKey("HUGGING_FACE_HUB_TOKEN") ? "HUGGING_FACE_HUB_TOKEN" : file.toString();
+                String from = env.containsKey("HF_TOKEN") ? "HF_TOKEN" : env.containsKey("HUGGING_FACE_HUB_TOKEN") ? "HUGGING_FACE_HUB_TOKEN" : "'" + file + "'";
                 String refused = m.get("refused").toString();
                 assertTrue(refused.contains("The token from " + from + " was sent"), refused);
                 assertTrue(m.get("listing").toString().contains("The token from " + from + " was sent"), m.toString());
+                assertTrue(m.get("standard").toString().contains("The token from " + from + " was sent"), m.toString());
+                assertTrue(m.get("unnamed").toString().contains("A token was sent."), m.toString());
                 assertFalse(m.get("listing").toString().contains("hf_secret"), m.toString());
                 assertFalse(refused.contains("hf_secret") || m.get("shown").toString().contains("hf_secret"), m.toString());
             }

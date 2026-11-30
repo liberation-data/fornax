@@ -631,9 +631,9 @@ public final class FornaxHub {
 
         /**
          * {@link #token(String)}, with where it came from in words, such as "the app's settings": the message of a refusal
-         * names it, so that the user knows which token to replace. Null for nowhere worth naming.
+         * names it, so that the user knows which token to replace. Null or blank for nowhere worth naming.
          */
-        public Builder token(String token, String from) { this.tokenFrom = from; this.token = token == null || token.isBlank() ? null : token.trim(); this.tokenSet = true; return this; }
+        public Builder token(String token, String from) { this.tokenFrom = from == null || from.isBlank() ? null : from.trim(); this.token = token == null || token.isBlank() ? null : token.trim(); this.tokenSet = true; return this; }
 
         /** The HTTP client; it must not follow redirects itself, since the token must not follow the Hub's to the CDN. */
         public Builder httpClient(HttpClient client) {

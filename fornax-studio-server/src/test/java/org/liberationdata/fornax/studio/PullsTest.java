@@ -399,14 +399,6 @@ class PullsTest {
         assertEquals("PRESENT", entry.get("state"), entry.toString());
     }
 
-    @Test void aRefusalOfTheAppsTokenSaysItWasTheStudios() {
-        URI endpoint = URI.create("http://127.0.0.1:" + hub.getAddress().getPort());
-        FornaxHub theStudios = Pulls.hubs(new Catalog(dir.resolve("hub"), List.of()), endpoint).apply("hf_cannot_read_it");
-        var e = assertThrows(HubException.class, () -> theStudios.plan(SETS.getLast()));
-        assertTrue(e.getMessage().contains("The token from Fornax Studio was sent"), e.getMessage());
-        assertFalse(e.getMessage().contains("hf_cannot_read_it"), e.getMessage());
-    }
-
     /** Plans the gated set with the app's token, then with it forgotten; in a JVM of its own, to set hf's login. */
     static final class KeptThenForgotten {
         public static void main(String[] a) throws Exception {

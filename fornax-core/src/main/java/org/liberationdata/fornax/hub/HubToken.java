@@ -33,7 +33,7 @@ public final class HubToken {
             if (env != null && !env.isBlank()) return Optional.of(new Found(env.trim(), name));
         }
         Path file = tokenFile();
-        return fromFile(file).map(t -> new Found(t, file.toString()));
+        return fromFile(file).map(t -> new Found(t, "'" + file + "'"));   // quoted, so fornax-server can cut the path from the prose after it
     }
 
     /** Where {@code hf auth login} keeps the token. */

@@ -199,8 +199,8 @@ final class HubHttp {
         return b;
     }
 
-    /** The token, named by where it came from when that is known. */
-    static String theToken(String from) { return from == null ? "The token" : "The token from " + from; }
+    /** The token a refused request sent, named by where it came from when that is known. */
+    static String theToken(String from) { return from == null ? "A token" : "The token from " + from; }
 
     /**
      * Whether a request to {@code uri} may carry the token: only to the endpoint's own scheme, host and port, so a
@@ -232,7 +232,7 @@ final class HubHttp {
                     + (token == null
                        ? repo + " is gated or private. Accept its terms on " + page + ", then set HF_TOKEN to a token from "
                          + endpoint + "/settings/tokens (or run `hf auth login`)."
-                       : (tokenFrom == null ? "A token was sent." : "The token from " + tokenFrom + " was sent.") + " Check that you accepted " + repo + "'s terms on " + page + " and that the token can read it."));
+                       : theToken(tokenFrom) + " was sent. Check that you accepted " + repo + "'s terms on " + page + " and that the token can read it."));
             case 404 -> new HubException(Reason.NOT_FOUND, repo, what + ": not found on " + endpoint
                     + " (" + (errorCode.equals("RevisionNotFound") ? "no such revision" : "no such file at that revision") + ").");
             case 429 -> new HubException(Reason.RATE_LIMITED, repo, what + ": rate limited (HTTP 429). Try again later"
