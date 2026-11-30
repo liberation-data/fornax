@@ -69,7 +69,7 @@ public final class MemoryCheck {
                     + gb(room.orElseThrow().free()) + " is free now. Close something that uses a lot, or try a smaller model or quant");
             case JUST -> notice.accept(name + " may not fit: it needs about " + gb(need.likely()) + " of memory or more, and "
                     + gb(room.orElseThrow().easily()) + " is free");
-            case UNKNOWN -> notice.accept("couldn't check whether " + name + " fits in memory: what is free can't be read here");
+            case UNKNOWN -> notice.accept("couldn't check whether " + name + " fits in memory: what is free, or what it will run on, isn't known here");
             case FITS -> {}
         }
     }

@@ -19,7 +19,7 @@
   the GPU, whose layers can't fit is refused, with what it needs and what there is; `--force`, or `FORNAX_MEMORY_CHECK=off`,
   loads it anyway. Any other model that may not fit loads with a notice, and a download larger than the machine's memory is
   noted. Where free memory can't be read (NVIDIA, Intel, Windows), it says so and loads. In code: `MemoryCheck`. The server,
-  and models loaded from code, don't check yet.
+  `--engine jitllm` and models loaded from code don't check yet.
 - Fornax Studio's model list reads `FORNAX_MODEL_DIRS` and `fornax.modelDirs`, the documented model-folder settings; it
   read only Studio's earlier names. Folders set by several names are now all searched, in the documented order.
 - `NativeLibrary.gpuRuntime(Path)` says which GPU runtime a library file is built for (Vulkan, HIP, CUDA or Metal), without

@@ -80,10 +80,10 @@ Before a command loads a model, it compares the model's size with the memory tha
 - **It may not fit:** the command says so and goes on. Image, song and Whisper models only ever get this notice, as how much
   of them is in memory at once isn't known beforehand. Nor is what a large image takes while it is made, so a model
   that loads can still run out later.
-- **It can't tell:** free GPU memory is read on AMD GPUs on Linux, and on Macs. Elsewhere the command says that it couldn't
-  check, and goes on.
+- **It can't tell:** free GPU memory is read on AMD GPUs on Linux, and on Macs. Elsewhere, or where a
+  setting such as `FORNAX_ALLOW_CPU` may keep the model off the GPU, the command says that it couldn't check, and goes on.
 
-A download larger than the machine's memory is noted, and goes on. `fornax server` doesn't check yet.
+A download larger than the machine's memory is noted, and goes on. `fornax server` and `--engine jitllm` don't check yet.
 
 ## Fetching models
 

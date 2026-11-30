@@ -83,6 +83,33 @@ class FitTest {
         }
     }
 
+    @Test void aLanguageModelsLibraryIsTheOneThatLoadsIt() {
+        Args args = new Args(List.of(), java.util.Map.of(), java.util.Set.of(), java.util.Map.of());
+        Path none = Path.of("/no/such.gguf");
+        java.util.Map<String, Runnable> loads = java.util.Map.of("fornax_llama", () -> Fit.llama(args, none, null, -1, 8192, to),
+                "fornax_tts", () -> Fit.tts(args, none, none, to));
+        loads.forEach((library, load) -> {
+            String setting = "fornax." + library + ".lib", before = System.getProperty(setting);
+            System.setProperty(setting, "relative");
+            try {
+                var e = assertThrows(LinkageError.class, load::run, library);
+                assertTrue(e.getMessage().contains(setting), e.getMessage());
+            } finally {
+                if (before == null) System.clearProperty(setting); else System.setProperty(setting, before);
+            }
+        });
+    }
+
+    /** fornax server has one line for every pull it makes. */
+    @Test void eachSetTooLargeIsNoted() {
+        var line = new PullLine(to, false, OptionalLong.of(32_000_000_000L));
+        for (String id : List.of("qwen3-4b", "kokoro", "qwen3-4b")) {   // two pulls at once
+            var m = ModelCatalog.byName(id).orElseThrow();
+            line.progress(new PullProgress(m, m.parts().get(0), 0, 1, PullProgress.Phase.CHECKING, 0, 10, 0, 33_000_000_000L, 0));
+        }
+        assertEquals(2, err.toString().lines().filter(l -> l.startsWith("  Note: the files are ")).count(), err.toString());
+    }
+
     @Test void aDownloadLargerThanTheMachineIsNotedOnce() {
         var m = ModelCatalog.byName("qwen3-4b").orElseThrow();
         var p = new PullProgress(m, m.parts().get(0), 0, 1, PullProgress.Phase.CHECKING, 0, 10, 0, 33_000_000_000L, 0);

@@ -71,6 +71,46 @@ class MemoryCheckTest {
         assertEquals(2, said.size());
     }
 
+    /** With a library that is a CPU build's, and then one that names a GPU runtime but may run on the CPU. */
+    @Test void whatTheLibraryRunsOnDecides(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeFalse(System.getProperty("os.name").startsWith("Windows"));   // no memory to read
+        var lib = dir.resolve("fake.so");
+        var gguf = java.nio.file.Files.writeString(dir.resolve("m.gguf"), "not one");
+        String setting = "fornax.fornax_fake.lib", allow = System.getProperty(GpuCheck.ALLOW_CPU);
+        System.setProperty(setting, lib.toString());
+        try {
+            java.nio.file.Files.writeString(lib, "no runtime");
+            MemoryCheck.languageModel("fornax_fake", gguf, List.of(), -1, () -> 1L << 60, said::add);
+            assertEquals(1, said.size());
+            assertTrue(said.get(0).startsWith("m.gguf may not fit: it needs about 1152921504.6 GB"), said.get(0));
+            MemoryCheck.files("fornax_fake", "x", List.of(gguf), said::add);
+            assertTrue(said.stream().noneMatch(s -> s.startsWith("couldn't")), said.toString());
+            java.nio.file.Files.writeString(lib, "libvulkan.so.1");
+            System.setProperty(GpuCheck.ALLOW_CPU, "true");
+            said.clear();
+            MemoryCheck.languageModel("fornax_fake", gguf, List.of(), -1, () -> 1L << 60, said::add);
+            assertEquals(1, said.size());
+            assertTrue(said.get(0).startsWith("couldn't check whether m.gguf fits"), said.get(0));
+        } finally {
+            System.clearProperty(setting);
+            if (allow == null) System.clearProperty(GpuCheck.ALLOW_CPU); else System.setProperty(GpuCheck.ALLOW_CPU, allow);
+        }
+    }
+
+    @Test void whatIsLoadedWithItCounts(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeFalse(System.getProperty("os.name").startsWith("Windows"));
+        var lib = java.nio.file.Files.writeString(dir.resolve("fake.so"), "no runtime");
+        var gguf = java.nio.file.Files.write(dir.resolve("m.gguf"), new byte[100_000_000]);
+        var mmproj = java.nio.file.Files.write(dir.resolve("mmproj.gguf"), new byte[200_000_000]);
+        System.setProperty("fornax.fornax_fake.lib", lib.toString());
+        try {
+            MemoryCheck.languageModel("fornax_fake", gguf, List.of(mmproj), -1, () -> 1_000_000 * GB, said::add);
+            assertTrue(said.get(0).startsWith("m.gguf may not fit: it needs about 1000000.3 GB"), said.get(0));
+        } finally {
+            System.clearProperty("fornax.fornax_fake.lib");
+        }
+    }
+
     @Test void aGpuThatMayBeHiddenIsNotCertain() {
         for (String s : List.of("GGML_VK_VISIBLE_DEVICES", "GGML_DISABLE_VULKAN", "GGML_METAL_DEVICES", "GGML_METAL_BF16_DISABLE", "GGML_VK_FORCE_MAX_BUFFER_SIZE",
                 "GGML_VK_FORCE_MAX_ALLOCATION_SIZE"))

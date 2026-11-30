@@ -1,12 +1,15 @@
 package org.liberationdata.fornax.cli;
 
 import org.liberationdata.fornax.MemoryCheck;
+import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.PullListener;
 import org.liberationdata.fornax.hub.PullProgress;
 
 import java.io.PrintStream;
 import java.util.Locale;
 import java.util.OptionalLong;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * {@code fornax pull}'s progress, drawn from {@link PullProgress}: a line per part, redrawn in place on a terminal (and
@@ -19,7 +22,8 @@ final class PullLine implements PullListener {
     private boolean drawn;   // a progress line is on screen, not yet ended
 
     private final OptionalLong machine;   // the memory a model could have here, if known
-    private boolean warned;
+    /** The sets whose size was noted: the server has one line for all its pulls, which may run at once. */
+    private final Set<ModelSet> noted = ConcurrentHashMap.newKeySet();
 
     PullLine(PrintStream out, boolean terminal) { this(out, terminal, MemoryCheck.most()); }
 
@@ -31,8 +35,7 @@ final class PullLine implements PullListener {
     }
 
     @Override public void progress(PullProgress p) {
-        if (!warned && machine.isPresent() && p.setBytesTotal() > machine.getAsLong()) {
-            warned = true;
+        if (machine.isPresent() && p.setBytesTotal() > machine.getAsLong() && noted.add(p.set())) {
             end("  Note: the files are " + Fmt.bytes(p.setBytesTotal()) + ", and this machine has " + Fmt.bytes(machine.getAsLong())
                     + " of memory for a model.");
         }
