@@ -187,7 +187,8 @@ class CatalogTest {
         Path folder = Files.createDirectories(root.resolve("folder"));
         Files.write(folder.resolve(FLUX), new byte[1]);
         var b = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-cp", System.getProperty("java.class.path"));
-        b.environment().keySet().removeAll(Set.of("FORNAX_MODEL_DIRS", "FORNAX_STUDIO_MODEL_DIRS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS"));
+        b.environment().keySet().removeAll(Set.of("FORNAX_MODEL_DIRS", "FORNAX_STUDIO_MODEL_DIRS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS",
+                "_JAVA_OPTIONS"));
         b.environment().put("HF_HUB_CACHE", root.resolve("hub").toString());
         if (name.startsWith("FORNAX")) b.environment().put(name, folder.toString());
         else b.command().add("-D" + name + "=" + folder);
