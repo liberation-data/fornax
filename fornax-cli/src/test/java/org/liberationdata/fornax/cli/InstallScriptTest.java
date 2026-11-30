@@ -435,4 +435,61 @@ class InstallScriptTest {
     static String sha256(Path file) throws Exception {
         return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
     }
+
+    /** What a Linux machine with this GPU's vendor id, Vulkan driver files and libraries would be told. */
+    String gpuAdvice(String vendor, List<String> icds, String libraries) throws Exception {
+        Path root = Files.createTempDirectory(tmp, "root");
+        if (vendor != null) {
+            Files.writeString(Files.createDirectories(root.resolve("sys/class/drm/card1/device")).resolve("vendor"), vendor + "\n");
+            Files.createDirectories(root.resolve("sys/class/drm/card1-DP-1"));   // a connector, which is no card
+        }
+        Path dir = Files.createDirectories(root.resolve("usr/share/vulkan/icd.d"));
+        for (String icd : icds) Files.writeString(dir.resolve(icd), "{}");
+        Path fake = Files.createTempDirectory(tmp, "bin");
+        script(fake.resolve("uname"), "case $1 in -s) echo Linux ;; *) echo x86_64 ;; esac\n");
+        script(fake.resolve("ldconfig"), "echo '" + libraries + "'\n");
+        Run r = install(Map.of("PATH", fake + ":" + System.getenv("PATH"), "FORNAX_TEST_ROOT", root.toString()));
+        assertEquals(0, r.code(), r.output());
+        return r.output();
+    }
+
+    static final String VULKAN = "libvulkan.so.1", ROCM = "https://fornax4j.org/docs/platforms/#linux-amd-with-rocm";
+
+    @Test
+    void tellsAnAmdGpuAboutRocm() throws Exception {
+        String without = gpuAdvice("0x1002", List.of("radeon_icd.x86_64.json"), VULKAN);
+        assertTrue(without.contains("GPU:     AMD"), without);
+        assertTrue(without.contains("fornax runs on Vulkan here. ROCm is faster for long video, and you build its engines yourself: " + ROCM), without);
+        assertFalse(without.contains("No Vulkan driver"), without);
+        String with = gpuAdvice("0x1002", List.of("radeon_icd.x86_64.json"), VULKAN + " libamdhip64.so.7");
+        assertTrue(with.contains("ROCm is installed too."), with);
+        assertTrue(with.contains(ROCM), with);
+    }
+
+    @Test
+    void saysWhichVulkanDriverIsMissing() throws Exception {
+        String software = gpuAdvice("0x1002", List.of("lvp_icd.x86_64.json"), VULKAN);   // Mesa's software driver is no GPU's
+        assertTrue(software.contains("No Vulkan driver for the AMD GPU found"), software);
+        assertTrue(gpuAdvice("0x10de", List.of(), VULKAN).contains("No Vulkan driver for the NVIDIA GPU found: install NVIDIA's own"));
+        assertFalse(gpuAdvice("0x10de", List.of("nvidia_icd.json"), VULKAN).contains("No Vulkan driver"));
+        assertTrue(gpuAdvice("0x8086", List.of("radeon_icd.json"), VULKAN).contains("No Vulkan driver for the Intel GPU found"));
+        String intel = gpuAdvice("0x8086", List.of("intel_icd.x86_64.json"), VULKAN);
+        assertFalse(intel.contains("No Vulkan driver") || intel.contains("ROCm"), intel);
+    }
+
+    @Test
+    void saysNothingOfAGpuItCantSee() throws Exception {
+        for (String vendor : new String[]{null, "0x1af4"}) {   // none, and a virtual machine's
+            String out = gpuAdvice(vendor, List.of(), VULKAN);
+            assertFalse(out.contains("GPU:") || out.contains("ROCm") || out.contains("No Vulkan"), out);
+        }
+    }
+
+    @Test
+    void theLoaderComesBeforeTheDriver() throws Exception {
+        String out = gpuAdvice("0x1002", List.of(), "libm.so.6");
+        assertTrue(out.contains("No Vulkan loader (libvulkan.so.1) found"), out);
+        assertTrue(out.contains("https://fornax4j.org/docs/gpu-drivers/"), out);
+        assertFalse(out.contains("ROCm"), out);
+    }
 }
