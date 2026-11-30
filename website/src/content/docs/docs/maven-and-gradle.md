@@ -110,8 +110,10 @@ from there:
 
 Move the cache with `-Dfornax.cache.dir` or `FORNAX_CACHE_DIR`. Each copy is written to a temporary file and moved into
 place, so several JVMs starting at once never load a half-written library, and a copy is reused for as long as it
-matches the jar's. The directory is made yours alone (0700): one that belongs to someone else (other than root), or that
-others may write to and you can't change, is refused, so give each user a cache of their own.
+matches the jar's. A directory Fornax creates is yours alone (0700), and one of yours
+that others may write to has that taken away. One that belongs to someone else (other than root), that others may write
+to and you can't change, or that others could replace (a directory above it is theirs, or is writable by them and not
+sticky) is refused, so give each user a cache of their own, somewhere only they can write.
 
 ## Choosing a backend
 
