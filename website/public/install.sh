@@ -14,7 +14,8 @@
 #   3. checks the zip's SHA-256 against SHA256SUMS, and stops if they differ;
 #   4. unpacks it into ~/.local/share/fornax/fornax-cli-<version>, points ~/.local/share/fornax/current at it,
 #      deletes the versions it installed there before, and links ~/.local/bin/fornax to current/bin/fornax;
-#   5. looks for Java 22 or newer, which fornax runs on, and if there is none says how to get one. It installs no Java.
+#   5. looks for Java 22 or newer, which fornax runs on, and if there is none says how to get one. It installs no Java;
+#   6. on Linux, looks which GPU this is and whether its driver is there, and says what is missing. It installs no driver.
 #
 # It needs no root, writes only into those two folders and edits no shell startup file: when ~/.local/bin isn't on
 # PATH, it prints the line to add. Run it again to update fornax. To uninstall, delete ~/.local/share/fornax (or the
@@ -31,6 +32,8 @@
 set -eu
 
 REPO=https://github.com/liberation-data/fornax
+ROCM=https://fornax4j.org/docs/platforms/#linux-amd-with-rocm
+ROOT=${FORNAX_TEST_ROOT:-}
 
 say() { printf '%s\n' "$*"; }
 warn() { printf 'fornax install: %s\n' "$*" >&2; }
@@ -135,16 +138,75 @@ check_java() {
     say "fornax uses FORNAX_JAVA if set, else \$JAVA_HOME/bin/java, else java on PATH."
 }
 
-# The engines on Linux need the Vulkan loader; say so if it isn't there. Never fails the install.
-check_vulkan() {
+# Whether the system's linker finds a library: 0 for yes, 1 for no, 2 when there is no ldconfig that says (musl's lists
+# nothing).
+linked() {
     for ldconfig in ldconfig /sbin/ldconfig /usr/sbin/ldconfig; do
         if has "$ldconfig"; then
-            "$ldconfig" -p 2> /dev/null | grep -q 'libvulkan\.so\.1' && return 0
-            say
-            say "No Vulkan loader (libvulkan.so.1) found. fornax's engines need it, and a Vulkan driver for your GPU:"
-            say "  Fedora: vulkan-loader and mesa-vulkan-drivers; Debian and Ubuntu: libvulkan1 and mesa-vulkan-drivers"
-            return 0
+            libraries=$("$ldconfig" -p 2> /dev/null || true)
+            [ -n "$libraries" ] || return 2
+            case "$libraries" in *"$1"*) return 0 ;; *) return 1 ;; esac
         fi
+    done
+    return 2
+}
+
+# Whether there is a Vulkan driver whose file's name has $1 in it, where the Vulkan loader looks (or NixOS or Flatpak
+# puts them), or the user names the drivers, whatever they're called. Mesa's software one (lvp) is no GPU's.
+icd() (
+    [ -z "${VK_DRIVER_FILES:-}${VK_ICD_FILENAMES:-}${VK_ADD_DRIVER_FILES:-}" ] || exit 0
+    IFS=:
+    for dir in ${XDG_CONFIG_HOME:-${HOME:-}/.config} ${XDG_CONFIG_DIRS:-} /etc/xdg /etc /usr/local/etc \
+        ${XDG_DATA_HOME:-${HOME:-}/.local/share} ${XDG_DATA_DIRS:-} /usr/local/share /usr/share \
+        /run/opengl-driver/share /usr/lib/x86_64-linux-gnu/GL; do
+        for f in "$ROOT$dir"/vulkan/icd.d/*"$1"*.json; do if [ -f "$f" ]; then exit 0; fi; done
+    done
+    exit 1
+)
+
+# Says which GPU this machine has and what fornax runs on it, and what is missing. It looks at files only, installs
+# nothing, and never fails the install. ROOT is / except in a test.
+check_gpu() {
+    gpus=
+    for f in "$ROOT"/sys/class/drm/card[0-9]*/device/vendor; do
+        [ -r "$f" ] || continue
+        case "$(cat "$f" 2> /dev/null)" in
+            0x1002) name=AMD ;; 0x10de) name=NVIDIA ;; 0x8086) name=Intel ;; *) continue ;;
+        esac
+        case " $gpus " in *" $name "*) ;; *) gpus="${gpus:+$gpus }$name" ;; esac
+    done
+    if linked libvulkan.so.1; then loader=yes; elif [ $? -eq 1 ]; then loader=no; else loader=unknown; fi
+
+    if [ -n "$gpus" ]; then say "GPU:     $(echo "$gpus" | sed 's/ /, /g')"; fi
+    if [ "$loader" = no ]; then
+        say
+        say "No Vulkan loader (libvulkan.so.1) found. fornax's engines need it, and a Vulkan driver for your GPU:"
+        say "  Fedora: vulkan-loader and mesa-vulkan-drivers; Debian and Ubuntu: libvulkan1 and mesa-vulkan-drivers"
+        say "  Step by step: https://fornax4j.org/docs/gpu-drivers/"
+        return 0
+    fi
+    for gpu in $gpus; do
+        case "$gpu" in
+            AMD)
+                if ! icd radeon && ! icd amd; then
+                    say "No Vulkan driver for the AMD GPU found (Fedora and Debian: mesa-vulkan-drivers). See https://fornax4j.org/docs/gpu-drivers/"
+                elif linked libamdhip64.so; then
+                    say "ROCm is installed too. fornax runs on Vulkan; engines built for ROCm are faster for long video: $ROCM"
+                else
+                    say "fornax runs on Vulkan here. ROCm is faster for long video, and you build its engines yourself: $ROCM"
+                fi
+                ;;
+            NVIDIA)
+                if ! icd nvidia && ! icd nouveau; then
+                    say "No Vulkan driver for the NVIDIA GPU found: install NVIDIA's own. See https://fornax4j.org/docs/gpu-drivers/"
+                fi
+                ;;
+            Intel)
+                if ! icd intel; then
+                    say "No Vulkan driver for the Intel GPU found (Fedora and Debian: mesa-vulkan-drivers). See https://fornax4j.org/docs/gpu-drivers/"
+                fi
+                ;;
+        esac
     done
 }
 
@@ -223,7 +285,7 @@ main() {
     say "Installed fornax $version in $target, linked from $link"
 
     check_java
-    case "$platform" in linux-*) check_vulkan ;; esac
+    case "$platform" in linux-*) check_gpu ;; esac
 
     say
     case ":$PATH:" in
