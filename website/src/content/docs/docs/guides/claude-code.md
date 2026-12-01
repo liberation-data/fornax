@@ -70,9 +70,10 @@ example set of cases.
 - **Downloads:** the skills work offline, and Claude is told to ask you before it downloads anything. After a yes, models
   come from Hugging Face into the same cache the `fornax` command uses. With JBang, Fornax4j and its libraries come from
   Maven Central, and a JDK if you have none. The plugin has no checksums of its own for these.
-- **Searching:** `models` looks in Fornax4j's catalogue first. To search Hugging Face it shows you the words, which leave
-  your machine, and asks. Nobody at Fornax4j has checked what it finds there, and a licence shown is what the repo's owner wrote.
+- **Searching:** `models` looks in Fornax4j's catalogue first. To search Hugging Face it uses
+  `curl`, and Claude is told to show you the words, which leave your machine, and ask first. Nobody at Fornax4j has checked what it finds there, and a licence shown is what the repo's owner wrote.
 - **Deleting:** `models` can delete a downloaded catalogue model, and is told to ask you each time.
+  Removing `ace-step` or `ace-step-xl` also removes its turbo model.
 - **What runs:** the `fornax` on your `PATH`, or, with JBang, `org.fornax4j:fornax-cli` at the version pinned in the
   plugin. `try-model` also compiles and runs a Java file of its own, which starts Fornax4j's server on your machine.
 - **Launchers you wrote yourself:** the skills don't run a `fornax` that calls JBang, since it could download before you

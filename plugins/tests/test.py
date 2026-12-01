@@ -305,8 +305,12 @@ class Scripts(unittest.TestCase):
         words = "a&b=c $(x) \"'"
         self.assertEqual(self.search("--allow-search", words), (0, '[{"id":"a/b"}]\n'))
         self.assertEqual(self.sent[0], "-q"); self.assertIn("search=" + words, self.sent); self.assertEqual(self.sent[-1], "https://huggingface.co/api/models")
-        self.assertNotIn("hf_secret", " ".join(self.sent)); self.assertFalse({"-L", "--location", "-n", "--netrc"} & set(self.sent)); self.assertIn("--max-time", self.sent)
+        self.assertNotIn("hf_secret", " ".join(self.sent)); self.assertEqual([a for a in self.sent if a.startswith("-")], ["-q", "-sS", "--proto", "--max-time", "--max-filesize", "-G", "--data-urlencode", "-d", "-d", "-d", "-d", "-d", "-w", "--url"])
         self.search("--allow-search", "x", env={"HF_ENDPOINT": "http://h:1/"}); self.assertEqual(self.sent[-1], "http://h:1/api/models")
+    def test_search_refuses(self):
+        for e in ("huggingface.co", "-K/etc/x", "file:///etc/passwd"): self.assertEqual(self.search("--allow-search", "x", env={"HF_ENDPOINT": e})[0], 2); self.assertIsNone(self.sent, e)
+        self.assertEqual(self.search("--allow-search", "x" * 201)[0], 2); self.assertIsNone(self.sent)
+        self.assertEqual(self.search("--allow-search", "x" * 200)[0], 0)
     def test_search_offline(self):
         for v in ("1", "true", "YES", "on"): self.assertEqual(self.search("--allow-search", "x", env={"HF_HUB_OFFLINE": v})[0], 66); self.assertIsNone(self.sent)
         self.assertEqual(self.search("--allow-search", "x", env={"HF_HUB_OFFLINE": "0"})[0], 0)
