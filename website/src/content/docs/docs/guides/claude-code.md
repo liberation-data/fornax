@@ -18,11 +18,12 @@ videos. Skills load when a Claude Code session starts, so start a new one.
 
 You also need:
 
-- **[The fornax command](/docs/guides/cli/#installing-it)**, 0.3.1 or newer, on your `PATH`; or
-  [JBang](https://www.jbang.dev), which runs it from Maven Central.
+- **Either of these:**
+  - [the `fornax` command](/docs/guides/cli/#installing-it), 0.3.1 or newer, on your `PATH`
+  - [JBang](https://www.jbang.dev), which runs Fornax4j from Maven Central, so you don't install `fornax` itself
 - **A supported machine:** see [platforms](/docs/platforms/) and [GPU drivers](/docs/gpu-drivers/). The skills have been
   tested on Linux. Their scripts need a POSIX shell, and they haven't been tried on macOS or Windows.
-- **For `try-model`**, Java 22 or newer, or JBang.
+- **For `try-model`**, also either Java 22 or newer, or JBang.
 
 To update, then start a new session:
 
@@ -39,12 +40,12 @@ Ask in your own words and Claude picks the skill, or name it, as in `/fornax4j:i
 
 | Skill | Ask for something like | Starts with |
 |---|---|---|
-| `try-model` | "Would a local model handle these tools? Try two of the ones I have." | the models you've downloaded |
-| `image` | "Draw a hero image for this page, locally." | `flux2-klein`; `qwen-image-edit` for edits |
-| `speech` | "Read this README aloud into a WAV." | `kokoro` |
-| `transcribe` | "What's said in this recording?" | `whisper-base.en` |
-| `see` | "Read the totals off these receipts without uploading them." | `qwen3-vl-4b`; `paddleocr-vl` or `ocria-1` for text |
-| `song` | "Write a 30-second jingle for the demo." | `ace-step-turbo` |
+| **try-model** | "Would a local model handle these tools? Try two of the ones I have." | the models you've downloaded |
+| **image** | "Draw a hero image for this page, locally." | `flux2-klein`; `qwen-image-edit` for edits |
+| **speech** | "Read this README aloud into a WAV." | `kokoro` |
+| **transcribe** | "What's said in this recording?" | `whisper-base.en` |
+| **see** | "Read the totals off these receipts without uploading them." | `qwen3-vl-4b`; `paddleocr-vl` or `ocria-1` for text |
+| **song** | "Write a 30-second jingle for the demo." | `ace-step-turbo` |
 
 Claude can look at an image it made, but it can't hear speech or songs, so listen to those yourself. Check numbers and
 names in transcripts and in text read from images: models misread them.

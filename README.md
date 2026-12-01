@@ -455,7 +455,7 @@ claude plugin marketplace add liberation-data/fornax4j --sparse .claude-plugin p
 claude plugin install fornax4j@fornax4j
 ```
 
-It needs `fornax` on your `PATH`, or JBang, and has been tested on Linux. See
+It needs either `fornax` (0.3.1 or newer) on your `PATH` or JBang, and has been tested on Linux. See
 [Skills for Claude Code](https://fornax4j.org/docs/guides/claude-code/).
 
 ## The OpenAI-compatible server
