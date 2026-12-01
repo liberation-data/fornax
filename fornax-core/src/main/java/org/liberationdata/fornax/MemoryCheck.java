@@ -20,8 +20,9 @@ import java.util.function.LongSupplier;
  * there. What other models and their working memory take is only a guess, so for those there is at most a notice. Nor is
  * a load that keeps layers on the CPU refused: those are mapped from the file, so needn't all be in memory at once.
  *
- * <p>A notice says how sure it is, in words and with what they rest on: "probably won't fit" when a language model would be
- * over what is free even with a quarter of its uncertain part left out, "may not fit" for anything closer or less well known.
+ * <p>A notice says how sure it is, in words and with what they rest on: "probably won't fit" when the layers a language
+ * model must have on the GPU are over what is free once its KV cache is added, even a quarter smaller than its estimate,
+ * and "may not fit" for anything closer or less well known.
  * They aren't measured odds.
  *
  * <p>It is an estimate and reserves nothing. {@code -Dfornax.memoryCheck=off} (or {@code FORNAX_MEMORY_CHECK=off})
@@ -62,30 +63,39 @@ public final class MemoryCheck {
     /** Another model's load, of these files, which is never refused: what is in memory at once is for its engine to say. */
     public static void files(String library, String name, Collection<Path> files, Consumer<String> notice) {
         if (off()) return;
-        check(name, new Memory.Need(0, sizes(files)), "its files: some may be freed or kept off the GPU, and working memory isn't counted",
+        check(name, new Memory.Need(0, sizes(files)), new Parts("its files: some may be freed or kept off the GPU, and working memory isn't counted", 0),
                 gpu(library).flatMap(Memory::room), notice);
     }
 
     /** What a language model's figure is made of. */
-    static String parts(long files, long others, long kv) {
-        return "weights " + gb(files) + (others > 0 ? ", with it " + gb(others) : "") + (kv > 0 ? ", KV cache " + gb(kv) + ", estimated" : "")
-                + "; working memory isn't counted";
+    static Parts parts(long files, long others, long kv) {
+        return new Parts("weights " + gb(files) + (others > 0 ? ", with it " + gb(others) : "") + (kv > 0 ? ", KV cache " + gb(kv) + ", estimated" : "")
+                + "; working memory isn't counted", kv);
     }
 
-    /** Over what could be free at most, even without a quarter of what is only likely. */
-    static boolean probable(Memory.Need need, Memory.Room room) {
-        return need.atLeast() > 0 && need.likely() - (need.likely() - need.atLeast()) / 4 > room.free();
+    /** What a need is made of, in words, and how much of it is the KV cache's estimate. */
+    record Parts(String words, long kv) {}
+
+    /**
+     * Whether what must be on the GPU, with the KV cache, is over the most that could be free, and would be were the KV
+     * cache a quarter smaller. The rest of the weights doesn't count: it is mapped from the file.
+     */
+    static boolean probable(Memory.Need need, long kv, Memory.Room room) {
+        return need.atLeast() > 0 && need.atLeast() + kv - kv / 4 > room.free();
     }
 
-    private static String notice(String name, Memory.Need need, String parts, Memory.Room room) {
-        boolean probable = probable(need, room);
-        String it = name + (probable ? " probably won't fit: it needs about " : " may not fit: it needs about ") + gb(need.likely()) + " of memory (" + parts + "), and ";
+    private static String notice(String name, Memory.Need need, Parts parts, Memory.Room room) {
+        boolean probable = probable(need, parts.kv(), room);
+        String it = name + (probable ? " probably won't fit: it needs about " : " may not fit: it needs about ") + gb(need.likely()) + " of memory (" + parts.words() + "), and ";
         if (probable) return it + gb(room.free()) + " is free. A smaller model, quant or context needs less";
-        if (room.limited()) return it + gb(room.easily()) + " is left under this process's memory limit, which may not count what a GPU uses";
-        return it + gb(room.easily()) + " is free" + (need.likely() > room.easily() ? "" : ", of which " + gb(room.reserve()) + " is best left for the rest of the machine");
+        boolean limit = room.limited() && need.likely() <= room.free();   // over what is free anyway, it isn't why
+        long has = room.limited() && !limit ? room.free() : room.easily();
+        return it + gb(has) + " is free"
+                + (need.likely() > has ? "" : ", of which " + gb(Math.min(room.reserve(), has)) + " is best left for the rest of the machine")
+                + (limit ? ", going by this process's memory limit, which may not count what a GPU uses" : "");
     }
 
-    static void check(String name, Memory.Need need, String parts, Optional<Memory.Room> room, Consumer<String> notice) {
+    static void check(String name, Memory.Need need, Parts parts, Optional<Memory.Room> room, Consumer<String> notice) {
         switch (Memory.answer(need, room)) {
             case NEVER -> throw new ModelTooLargeException(name + " needs at least " + gb(need.atLeast()) + " of memory, and this machine has "
                     + gb(room.orElseThrow().total()) + " for it. Try a smaller model or quant");

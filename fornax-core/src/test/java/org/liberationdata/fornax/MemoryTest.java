@@ -204,6 +204,9 @@ class MemoryTest {
         assertEquals(Memory.Answer.JUST, Memory.answer(new Memory.Need(30 * GB, 30 * GB), apu));
         card(0, 1, 4, 16, 0, 60);
         assertEquals(Optional.of(new Memory.Room(72 * GB, 80 * GB, 22 * GB, true)), Memory.room(root, true));
+        put("sys/fs/cgroup/memory.max", 50 * GB);
+        card(0, 3, 0, 4, 0, 30);
+        room(34, 34, true);   // the driver's limit is the lower
     }
 
     @Test void whatZfsCachesIsFreeButNotEasily() throws IOException {

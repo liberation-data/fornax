@@ -15,8 +15,10 @@ class MemoryCheckTest {
     private static final long GB = 1_000_000_000L;
     private final List<String> said = new ArrayList<>();
 
-    private void check(long atLeast, long likely, Memory.Room room) {
-        MemoryCheck.check("m.gguf", new Memory.Need(atLeast * GB, likely * GB), "the parts", Optional.ofNullable(room), said::add);
+    private void check(long atLeast, long likely, Memory.Room room) { check(atLeast, likely, 0, room); }
+
+    private void check(long atLeast, long likely, long kv, Memory.Room room) {
+        MemoryCheck.check("m.gguf", new Memory.Need(atLeast * GB, likely * GB), new MemoryCheck.Parts("the parts", kv * GB), Optional.ofNullable(room), said::add);
     }
 
     @Test void whatTheMachineCantHoldIsRefusedWithBothNumbers() {
@@ -36,23 +38,45 @@ class MemoryCheckTest {
     }
 
     @Test void whatIsFarOverProbablyWontFit() {
-        check(12, 24, new Memory.Room(20 * GB, 32 * GB, 10 * GB));   // 24 less a quarter of 12 is 21
+        check(12, 24, 12, new Memory.Room(20 * GB, 32 * GB, 10 * GB));   // 24 less a quarter of 12 is 21
         assertEquals(List.of("m.gguf probably won't fit: it needs about 24.0 GB of memory (the parts), and 20.0 GB is free."
                 + " A smaller model, quant or context needs less"), said);
     }
 
     @Test void probableTakesWhatIsCertainAndMoreThanAQuarterToSpare() {
         var room = new Memory.Room(20 * GB, 32 * GB, 1);
-        assertFalse(MemoryCheck.probable(new Memory.Need(8 * GB, 24 * GB), room));       // 20: just what is free
-        assertTrue(MemoryCheck.probable(new Memory.Need(8 * GB, 24 * GB + 2), room));
-        assertFalse(MemoryCheck.probable(new Memory.Need(0, 1000 * GB), room));          // nothing certain: files, or layers on the CPU
-        assertFalse(MemoryCheck.probable(new Memory.Need(8 * GB, 19 * GB), room));       // not over what could be free
+        var need = new Memory.Need(8 * GB, 100 * GB);   // the weights that are only mapped don't count
+        assertFalse(MemoryCheck.probable(need, 0, room));
+        assertFalse(MemoryCheck.probable(need, 16 * GB, room));       // 20: just what is free
+        assertTrue(MemoryCheck.probable(need, 16 * GB + 4, room));
+        assertTrue(MemoryCheck.probable(need, 1L << 60, room));
+        assertFalse(MemoryCheck.probable(new Memory.Need(0, 1000 * GB), 1000 * GB, room));   // nothing certain: layers on the CPU
     }
 
     @Test void aLimitThatMayNotCountIsNamedAndNeverProbable() {
         check(5, 12, new Memory.Room(20 * GB, 32 * GB, 8 * GB, true));
-        assertEquals(List.of("m.gguf may not fit: it needs about 12.0 GB of memory (the parts), and 8.0 GB is left under this process's"
-                + " memory limit, which may not count what a GPU uses"), said);
+        assertEquals(List.of("m.gguf may not fit: it needs about 12.0 GB of memory (the parts), and 8.0 GB is free, going by this"
+                + " process's memory limit, which may not count what a GPU uses"), said);
+    }
+
+    @Test void aLimitIsNotBlamedForWhatDoesNotFitWithoutIt() {
+        check(5, 22, new Memory.Room(20 * GB, 32 * GB, 8 * GB, true));
+        assertEquals(List.of("m.gguf may not fit: it needs about 22.0 GB of memory (the parts), and 20.0 GB is free"), said);
+        check(5, 20, new Memory.Room(20 * GB, 32 * GB, 8 * GB, true));   // all that is free: only the limit is in its way
+        assertTrue(said.get(1).contains("8.0 GB is free, going by this process's memory limit"), said.get(1));
+    }
+
+    @Test void whatFitsUnderALimitOnlyIntoTheReserveSaysBoth() {
+        check(5, 12, new Memory.Room(20 * GB, 32 * GB, 13 * GB, true));
+        assertEquals(List.of("m.gguf may not fit: it needs about 12.0 GB of memory (the parts), and 13.0 GB is free, of which 4.0 GB is best left"
+                + " for the rest of the machine, going by this process's memory limit, which may not count what a GPU uses"), said);
+    }
+
+    @Test void noMoreIsBestLeftThanIsFree() {
+        check(0, 1, new Memory.Room(GB, 32 * GB));
+        check(0, 0, new Memory.Room(0, 32 * GB));
+        assertTrue(said.get(0).endsWith("and 1.0 GB is free, of which 1.0 GB is best left for the rest of the machine"), said.get(0));
+        assertTrue(said.get(1).endsWith("and 0.0 GB is free, of which 0.0 GB is best left for the rest of the machine"), said.get(1));
     }
 
     @Test void whatFitsOnlyIntoTheReserveSaysSo() {
@@ -62,8 +86,9 @@ class MemoryCheckTest {
     }
 
     @Test void theFigureSaysWhatItIsMadeOf() {
-        assertEquals("weights 4.0 GB; working memory isn't counted", MemoryCheck.parts(4 * GB, 0, 0));
-        assertEquals("weights 4.0 GB, with it 1.0 GB, KV cache 2.0 GB, estimated; working memory isn't counted", MemoryCheck.parts(4 * GB, GB, 2 * GB));
+        assertEquals(new MemoryCheck.Parts("weights 4.0 GB; working memory isn't counted", 0), MemoryCheck.parts(4 * GB, 0, 0));
+        assertEquals(new MemoryCheck.Parts("weights 4.0 GB, with it 1.0 GB, KV cache 2.0 GB, estimated; working memory isn't counted", 2 * GB),
+                MemoryCheck.parts(4 * GB, GB, 2 * GB));
     }
 
     @Test void whatFitsSaysNothing() {
@@ -116,6 +141,11 @@ class MemoryCheckTest {
             assertTrue(said.get(0).startsWith("m.gguf may not fit: it needs about 1152921504.6 GB"), said.get(0));
             MemoryCheck.files("fornax_fake", "x", List.of(gguf), said::add);
             assertTrue(said.stream().noneMatch(s -> s.startsWith("couldn't")), said.toString());
+            said.clear();
+            var large = dir.resolve("large.gguf");
+            try (var f = new java.io.RandomAccessFile(large.toFile(), "rw")) { f.setLength(1L << 43); }   // sparse: more than a machine has
+            MemoryCheck.files("fornax_fake", "x", List.of(large), said::add);
+            assertTrue(said.get(0).startsWith("x may not fit: it needs about 8796.1 GB of memory (its files: some may be freed"), said.toString());
             java.nio.file.Files.writeString(lib, "libvulkan.so.1");
             System.setProperty(GpuCheck.ALLOW_CPU, "true");
             said.clear();
@@ -136,7 +166,8 @@ class MemoryCheckTest {
         System.setProperty("fornax.fornax_fake.lib", lib.toString());
         try {
             MemoryCheck.languageModel("fornax_fake", gguf, List.of(mmproj), -1, () -> 1_000_000 * GB, said::add);
-            assertTrue(said.get(0).startsWith("m.gguf may not fit: it needs about 1000000.3 GB"), said.get(0));
+            assertTrue(said.get(0).startsWith("m.gguf may not fit: it needs about 1000000.3 GB of memory (weights 0.1 GB, with it 0.2 GB,"
+                    + " KV cache 1000000.0 GB, estimated;"), said.get(0));
         } finally {
             System.clearProperty("fornax.fornax_fake.lib");
         }
