@@ -26,6 +26,9 @@ import java.util.function.LongSupplier;
  * architectures known to have one in every layer: where layers are recurrent or share theirs, the estimate is far too much.
  * They aren't measured odds.
  *
+ * <p>A graphics card's memory and the system's are added up for a refusal, since what doesn't fit on the card may run
+ * from the system's: a model over the card alone has a notice that says so.
+ *
  * <p>It is an estimate and reserves nothing. {@code -Dfornax.memoryCheck=off} (or {@code FORNAX_MEMORY_CHECK=off})
  * turns it off.
  */
@@ -54,8 +57,8 @@ public final class MemoryCheck {
         long beside = sizes(others), kv = Math.clamp(kvCache.getAsLong(), 0, 1L << 60);
         var parts = parts(files, beside, kv);
         if (!GgufWeights.kvOfEveryLayer(gguf)) parts = new Parts(parts.words(), 0);
-        check(gguf.getFileName().toString(), new Memory.Need(atLeast(gpuLayers, gpu, GgufWeights.onGpu(gguf), files), files + beside + kv),
-                parts, gpu.flatMap(g -> Memory.room(g && gpuLayers != 0)), notice);
+        long layers = atLeast(gpuLayers, gpu, GgufWeights.onGpu(gguf), files);
+        check(gguf.getFileName().toString(), new Memory.Need(layers, files + beside + kv, layers > 0 ? layers + kv : 0), parts, gpu.flatMap(g -> Memory.room(g && gpuLayers != 0)), notice);
     }
 
     /** What refuses: nothing, unless every layer is known to go to the GPU. */
@@ -66,7 +69,7 @@ public final class MemoryCheck {
     /** Another model's load, of these files, which is never refused: what is in memory at once is for its engine to say. */
     public static void files(String library, String name, Collection<Path> files, Consumer<String> notice) {
         if (off()) return;
-        check(name, new Memory.Need(0, sizes(files)), new Parts("its files: some may be freed or kept off the GPU, and working memory isn't counted", 0),
+        check(name, new Memory.Need(0, sizes(files), sizes(files)), new Parts("its files: some may be freed or kept off the GPU, and working memory isn't counted", 0),
                 gpu(library).flatMap(Memory::room), notice);
     }
 
@@ -91,10 +94,14 @@ public final class MemoryCheck {
         boolean probable = probable(need, parts.kv(), room);
         String it = name + (probable ? " probably won't fit: it needs about " : " may not fit: it needs about ") + gb(need.likely()) + " of memory (" + parts.words() + "), and ";
         if (probable) return it + gb(room.free()) + " is free. A smaller model, quant or context needs less";
+        if (need.likely() <= room.easily() - room.kept() && room.overCards(need))   // in all there is room: not on the card
+            return name + " may not fit on the graphics card: it wants about " + gb(need.onGpu()) + " there (" + parts.words() + "), and "
+                    + gb(room.vram().cardsFree()) + " is free. What doesn't fit may run from the system's memory, and slower, or not load"
+                    + (room.vram().kindRead() ? "" : ". Whether the GPU has memory of its own couldn't be read: it is taken to");
         boolean limit = room.limited() && need.likely() <= room.free();   // over what is free anyway, it isn't why
         long has = room.limited() && !limit ? room.free() : room.easily();
         return it + gb(has) + " is free"
-                + (need.likely() > has ? "" : ", of which " + gb(Math.min(room.reserve(), has)) + " is best left for the rest of the machine")
+                + (need.likely() > has ? "" : ", of which " + gb(Math.min(room.vram() == null ? room.reserve() : room.kept(), has)) + " is best left for the rest of the machine")
                 + (limit ? ", going by this process's memory limit, which may not count what a GPU uses" : "");
     }
 

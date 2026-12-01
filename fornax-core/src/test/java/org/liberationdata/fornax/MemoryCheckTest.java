@@ -85,6 +85,39 @@ class MemoryCheckTest {
                 + " is best left for the rest of the machine"), said);
     }
 
+    private void onGpu(long atLeast, long likely, long onGpu, Memory.Room room) {
+        MemoryCheck.check("m.gguf", new Memory.Need(atLeast * GB, likely * GB, onGpu * GB), new MemoryCheck.Parts("the parts", 0), Optional.of(room), said::add);
+    }
+
+    private static Memory.Room card(boolean kindRead) {
+        return new Memory.Room(68 * GB, 72 * GB, 68 * GB, false, new Memory.Vram(8 * GB, 8 * GB, 8 * GB, kindRead));
+    }
+
+    @Test void whatIsOverTheCardSaysHowMuchAndWhatMayHappen() {
+        onGpu(30, 32, 32, card(true));
+        assertEquals(List.of("m.gguf may not fit on the graphics card: it wants about 32.0 GB there (the parts), and 8.0 GB is free."
+                + " What doesn't fit may run from the system's memory, and slower, or not load"), said);
+    }
+
+    @Test void aCardThatMayNotBeOneIsSaidToBeTakenForOne() {
+        onGpu(30, 32, 32, card(false));
+        assertTrue(said.get(0).endsWith("or not load. Whether the GPU has memory of its own couldn't be read: it is taken to"), said.get(0));
+        onGpu(6, 8, 8, card(false));
+        assertEquals(1, said.size());   // it fits either way
+    }
+
+    @Test void overAllThereIsItIsNotTheCardThatIsBlamed() {
+        onGpu(30, 62, 62, card(true));   // 8 of the system's 64 are kept: 60
+        assertEquals(List.of("m.gguf may not fit: it needs about 62.0 GB of memory (the parts), and 68.0 GB is free, of which 8.0 GB is best left"
+                + " for the rest of the machine"), said);
+    }
+
+    @Test void whatCannotFitInAllIsRefusedBesideACardToo() {
+        assertThrows(NotEnoughMemoryException.class, () -> onGpu(69, 69, 69, card(true)));
+        assertThrows(ModelTooLargeException.class, () -> onGpu(73, 73, 73, card(false)));
+        assertEquals(List.of(), said);
+    }
+
     @Test void theFigureSaysWhatItIsMadeOf() {
         assertEquals(new MemoryCheck.Parts("weights 4.0 GB; working memory isn't counted", 0), MemoryCheck.parts(4 * GB, 0, 0));
         assertEquals(new MemoryCheck.Parts("weights 4.0 GB, with it 1.0 GB, KV cache 2.0 GB, estimated; working memory isn't counted", 2 * GB),

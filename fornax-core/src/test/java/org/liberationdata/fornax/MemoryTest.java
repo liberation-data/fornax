@@ -10,6 +10,8 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -36,7 +38,16 @@ class MemoryTest {
         if (format >= 0) Files.write(root.resolve(d + "gpu_metrics"), new byte[] {8, 1, (byte) format, 0, 99});
     }
 
-    void room(long free, long total, boolean gpu) { assertEquals(Optional.of(new Memory.Room(free * GB, total * GB)), Memory.room(root, gpu)); }
+    void room(long free, long total, boolean gpu) { assertEquals(Optional.of(new Memory.Room(free * GB, total * GB)), sum(Memory.room(root, gpu))); }
+
+    /** The room without what of it is graphics memory. */
+    static Optional<Memory.Room> sum(Optional<Memory.Room> room) { return room.map(r -> new Memory.Room(r.free(), r.total(), r.easily(), r.limited())); }
+
+    Memory.Room gpuRoom() { return Memory.room(root, true).orElseThrow(); }
+
+    static Memory.Answer answer(double atLeast, double likely, double onGpu, Memory.Room room) {
+        return Memory.answer(new Memory.Need((long) (atLeast * GB), (long) (likely * GB), (long) (onGpu * GB)), Optional.of(room));
+    }
 
     static Memory.Answer answer(long atLeast, long likely, long free, long total) {
         return Memory.answer(new Memory.Need(atLeast * GB, likely * GB), Optional.of(new Memory.Room(free * GB, total * GB)));
@@ -65,6 +76,7 @@ class MemoryTest {
     @Test void aNeedMakesSense() {
         assertThrows(IllegalArgumentException.class, () -> new Memory.Need(2, 1));
         assertThrows(IllegalArgumentException.class, () -> new Memory.Need(-1, 1));
+        assertThrows(IllegalArgumentException.class, () -> new Memory.Need(1, 1, -1));
     }
 
     @Test void withoutAGpuItIsTheSystems() throws IOException {
@@ -99,6 +111,75 @@ class MemoryTest {
         room(12 + 30, 16 + 64, true);
         Files.write(root.resolve("sys/class/drm/card0/device/gpu_metrics"), new byte[] {8, 1, 3});   // cut short
         room(12 + 30, 16 + 64, true);
+    }
+
+    // ---- the machines people have ----
+
+    /** 8 GB beside 64 GB of RAM, and a 30 GB model: there is room for it in all, so only the card's own limit says anything. */
+    @Test void aModelOverTheCardButNotOverAllOfItIsNoticedAndNotRefused() throws IOException {
+        system(60, 64);
+        card(0, 1, 0, 8, 0, 32);
+        var room = gpuRoom();
+        assertEquals(new Memory.Vram(8 * GB, 8 * GB, 8 * GB, true), room.vram());
+        assertEquals(Memory.Answer.JUST, answer(30, 32, 32, room));
+        assertEquals(Memory.Answer.FITS, answer(30, 32, 0, room));      // only the card's limit: the rest has room
+        assertEquals(Memory.Answer.FITS, answer(6, 8, 8, room));        // just what the card has
+        assertEquals(Memory.Answer.JUST, answer(6, 9, 8.1, room));
+        assertEquals(Memory.Answer.NOT_NOW, answer(69, 69, 69, room));  // refused by the sum, and by nothing less
+        assertEquals(Memory.Answer.JUST, answer(68, 68, 68, room));
+        assertEquals(Memory.Answer.NEVER, answer(73, 73, 73, room));
+    }
+
+    @Test void whatTheCardHoldsIsNotHeldToTheReserve() throws IOException {
+        system(1, 64);
+        card(0, 1, 0, 24, 0, 32);
+        assertEquals(8 * GB, gpuRoom().reserve());   // an eighth of the system's 64, not of 88
+        assertEquals(GB, gpuRoom().kept());
+        assertEquals(Memory.Answer.FITS, answer(20, 24, 24, gpuRoom()));
+        assertEquals(Memory.Answer.JUST, answer(20, 25, 24, gpuRoom()));   // the last of the system's is the rest's
+        system(30, 64);
+        assertEquals(Memory.Answer.FITS, answer(20, 24 + 22, 24, gpuRoom()));
+        assertEquals(Memory.Answer.JUST, answer(20, 24 + 23, 24, gpuRoom()));
+    }
+
+    @Test void eightGbShared() throws IOException {
+        system(6, 7);
+        card(0, 3, 0, 1, 0, 4);
+        assertNull(gpuRoom().vram());
+        assertEquals(Memory.Answer.FITS, answer(2, 3, 3, gpuRoom()));
+        assertEquals(Memory.Answer.JUST, answer(2, 4, 4, gpuRoom()));
+        assertEquals(Memory.Answer.NOT_NOW, answer(5.1, 5.1, 5.1, new Memory.Room(5 * GB, 6 * GB)));
+        assertEquals(Memory.Answer.NEVER, answer(6, 6, 6, gpuRoom()));
+    }
+
+    @Test void fiveHundredAndTwelveGbShared() throws IOException {
+        system(490, 510);
+        card(0, 3, 0, 2, 0, 500);
+        assertEquals(16 * GB, gpuRoom().reserve());
+        assertEquals(Memory.Answer.FITS, answer(400, 476, 476, gpuRoom()));
+        assertEquals(Memory.Answer.JUST, answer(400, 477, 477, gpuRoom()));
+        assertEquals(Memory.Answer.NOT_NOW, answer(493, 493, 493, gpuRoom()));
+        assertEquals(Memory.Answer.NEVER, answer(503, 503, 503, gpuRoom()));
+    }
+
+    @Test void aGpuBesideACardThatHasTheSystemsMemoryIsNotTheCards() throws IOException {
+        system(60, 64);
+        card(0, 1, 2, 8, 0, 32);
+        card(1, 3, 0, 4, 0, 32);
+        assertEquals(new Memory.Vram(10 * GB, 12 * GB, 6 * GB, true), gpuRoom().vram());
+        card(1, 1, 1, 16, 0, 32);
+        assertEquals(new Memory.Vram(21 * GB, 24 * GB, 21 * GB, true), gpuRoom().vram());   // layers go over both
+    }
+
+    @Test void aKindThatCouldntBeReadIsMarked() throws IOException {
+        system(60, 64);
+        card(0, -1, 0, 8, 0, 32);
+        assertEquals(new Memory.Vram(8 * GB, 8 * GB, 8 * GB, false), gpuRoom().vram());
+        card(0, 9, 0, 8, 0, 32);   // a format newer than this
+        assertFalse(gpuRoom().vram().kindRead());
+        card(0, 1, 0, 8, 0, 32);
+        card(1, 9, 0, 8, 0, 32);
+        assertFalse(gpuRoom().vram().kindRead());
     }
 
     @Test void twoGpus() throws IOException {
@@ -203,7 +284,7 @@ class MemoryTest {
         assertEquals(Optional.of(new Memory.Room(64 * GB, 64 * GB, 14 * GB, true)), apu);
         assertEquals(Memory.Answer.JUST, Memory.answer(new Memory.Need(30 * GB, 30 * GB), apu));
         card(0, 1, 4, 16, 0, 60);
-        assertEquals(Optional.of(new Memory.Room(72 * GB, 80 * GB, 22 * GB, true)), Memory.room(root, true));
+        assertEquals(Optional.of(new Memory.Room(72 * GB, 80 * GB, 22 * GB, true)), sum(Memory.room(root, true)));
         put("sys/fs/cgroup/memory.max", 50 * GB);
         card(0, 3, 0, 4, 0, 30);
         room(34, 34, true);   // the driver's limit is the lower
@@ -215,7 +296,7 @@ class MemoryTest {
         card(0, 3, 0, 4, 0, 60);
         assertEquals(Optional.of(new Memory.Room(52 * GB, 64 * GB, 24 * GB)), Memory.room(root, true));
         card(0, 1, 0, 16, 0, 60);
-        assertEquals(Optional.of(new Memory.Room(64 * GB, 80 * GB, 36 * GB)), Memory.room(root, true));
+        assertEquals(Optional.of(new Memory.Room(64 * GB, 80 * GB, 36 * GB)), sum(Memory.room(root, true)));
     }
 
     @Test void whatZfsCachesIsFreeButNotEasily() throws IOException {
