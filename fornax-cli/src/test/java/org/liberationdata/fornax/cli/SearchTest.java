@@ -12,6 +12,8 @@ import java.io.IOException;
 import java.io.PrintStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
@@ -111,8 +113,35 @@ class SearchTest {
         assertEquals(List.of(), queries);
     }
 
+    @Test void offlineIsReadFromTheEnvironment() throws IOException {
+        URI uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
+        PrintStream print = new PrintStream(out, true, StandardCharsets.UTF_8);
+        Args a = Args.parse(List.of("nothing-is-called-this"), Search.OPTIONS, Set.of(), Map.of());
+        for (String v : List.of("1", "TRUE", " yes ", "on")) Search.from(Map.of("HF_HUB_OFFLINE", v), uri, print).run(a);
+        assertEquals(List.of(), queries);
+        // a token in the environment changes nothing
+        Search.from(Map.of("HF_HUB_OFFLINE", "0", "HF_TOKEN", "hf_secret"), uri, print).run(a);
+        assertEquals(List.of("null"), auth);
+    }
+
+    @Test void theServersBytesAreNotInTheError() throws Exception {
+        try (ServerSocket raw = new ServerSocket(0, 5, InetAddress.getLoopbackAddress())) {
+            Thread.ofVirtual().start(() -> {
+                while (!raw.isClosed()) {
+                    try (Socket s = raw.accept()) {
+                        s.getInputStream().read(new byte[4096]);
+                        s.getOutputStream().write("\u001b[2Jevil\r\n\r\n".getBytes(StandardCharsets.UTF_8));
+                    } catch (IOException e) { /* closed, or the client hung up */ }
+                }
+            });
+            Search s = new Search(URI.create("http://127.0.0.1:" + raw.getLocalPort()), false, Duration.ofSeconds(10), System.out);
+            String message = assertThrows(HubException.class, () -> s.hub("x")).getMessage();
+            assertFalse(message.contains("evil") || message.contains("\u001b"), message);
+        }
+    }
+
     @Test void answersItCannotUse() {
-        for (String b : List.of("", "<html>", "{}", "[".repeat(200_000), " ".repeat(Search.MAX_BODY + 1))) {
+        for (String b : List.of("", "<html>", "{}", "[".repeat(200_000), "[]" + " ".repeat(Search.MAX_BODY))) {
             body = b;
             assertEquals(HubException.Reason.PROTOCOL, assertThrows(HubException.class, () -> search(false, Duration.ofSeconds(20)).hub("x")).reason());
         }

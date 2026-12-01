@@ -12,8 +12,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.io.PrintStream;
+import java.net.ConnectException;
 import java.net.URI;
 import java.net.URLEncoder;
+import java.net.UnknownHostException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -55,6 +57,13 @@ final class Search {
     static final int LIMIT = 20, MAX_WORDS = 200, MAX_BODY = 1 << 20;
     private static final Pattern REPO = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}");
 
+    /** The environment as a map, for the tests. */
+    static Search from(Map<String, String> env, URI endpoint, PrintStream out) {
+        String off = env.get("HF_HUB_OFFLINE");   // as RepoIndex reads it
+        boolean offline = off != null && Set.of("1", "true", "yes", "on").contains(off.trim().toLowerCase(Locale.ROOT));
+        return new Search(endpoint, offline, Duration.ofSeconds(30), out);
+    }
+
     private final URI endpoint;
     private final boolean offline;
     private final Duration timeout;
@@ -68,9 +77,7 @@ final class Search {
     }
 
     static Search standard(PrintStream out) {
-        String off = System.getenv("HF_HUB_OFFLINE");   // as RepoIndex reads it
-        boolean offline = off != null && Set.of("1", "true", "yes", "on").contains(off.trim().toLowerCase(Locale.ROOT));
-        return new Search(RepoIndex.endpoint(), offline, Duration.ofSeconds(30), out);
+        return from(System.getenv(), RepoIndex.endpoint(), out);
     }
 
     int run(Args a) throws IOException {
@@ -150,6 +157,8 @@ final class Search {
         HttpResponse<InputStream> r;
         try { r = http.send(req, HttpResponse.BodyHandlers.ofInputStream()); }
         catch (InterruptedException e) { throw interrupted(); }
+        catch (HttpTimeoutException | ConnectException | UnknownHostException e) { throw e; }
+        catch (IOException e) { throw protocol("the answer isn't HTTP, or broke off"); }   // its message can quote the server's bytes
         try (InputStream in = r.body()) {
             switch (r.statusCode()) {
                 case 200 -> { }
