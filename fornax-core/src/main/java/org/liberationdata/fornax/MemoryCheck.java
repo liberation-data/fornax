@@ -22,7 +22,8 @@ import java.util.function.LongSupplier;
  *
  * <p>A notice says how sure it is, in words and with what they rest on: "probably won't fit" when the layers a language
  * model must have on the GPU are over what is free once its KV cache is added, even a quarter smaller than its estimate,
- * and "may not fit" for anything closer or less well known.
+ * and "may not fit" for anything closer or less well known. The KV cache counts only for
+ * architectures known to have one in every layer: where layers are recurrent or share theirs, the estimate is far too much.
  * They aren't measured odds.
  *
  * <p>It is an estimate and reserves nothing. {@code -Dfornax.memoryCheck=off} (or {@code FORNAX_MEMORY_CHECK=off})
@@ -51,8 +52,10 @@ public final class MemoryCheck {
         var gpu = gpu(library);
         long files = sizes(GgufWeights.files(gguf));
         long beside = sizes(others), kv = Math.clamp(kvCache.getAsLong(), 0, 1L << 60);
+        var parts = parts(files, beside, kv);
+        if (!GgufWeights.kvOfEveryLayer(gguf)) parts = new Parts(parts.words(), 0);
         check(gguf.getFileName().toString(), new Memory.Need(atLeast(gpuLayers, gpu, GgufWeights.onGpu(gguf), files), files + beside + kv),
-                parts(files, beside, kv), gpu.flatMap(g -> Memory.room(g && gpuLayers != 0)), notice);
+                parts, gpu.flatMap(g -> Memory.room(g && gpuLayers != 0)), notice);
     }
 
     /** What refuses: nothing, unless every layer is known to go to the GPU. */
@@ -73,7 +76,7 @@ public final class MemoryCheck {
                 + "; working memory isn't counted", kv);
     }
 
-    /** What a need is made of, in words, and how much of it is the KV cache's estimate. */
+    /** What a need is made of, in words, and how much of it is the KV cache's estimate: 0 where that may be far too much. */
     record Parts(String words, long kv) {}
 
     /**

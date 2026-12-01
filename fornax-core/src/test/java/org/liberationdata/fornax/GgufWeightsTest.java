@@ -152,4 +152,54 @@ class GgufWeightsTest {
     @Test void withoutALayerCountNothingIsKnown() throws IOException {
         assertEquals(0, GgufWeights.onGpu(file("m.gguf", 32, 64, new T("blk.0.a", 0))));
     }
+
+    /** A language model with a KV cache estimated at far more than there is, on a GPU whose memory can be read. */
+    private boolean saidToBeProbable(Path gguf) throws IOException {
+        var gpuMemory = Memory.room(true);
+        org.junit.jupiter.api.Assumptions.assumeTrue(gpuMemory.isPresent() && gpuMemory.get().free() > 64
+                && !GpuCheck.allowCpu() && !MemoryCheck.mayHideGpu(System.getenv()) && !MemoryCheck.off());
+        System.setProperty("fornax.fornax_fake.lib", Files.writeString(dir.resolve("fake.so"), "libvulkan.so.1").toString());
+        try {
+            var said = new java.util.ArrayList<String>();
+            MemoryCheck.languageModel("fornax_fake", gguf, List.of(), -1, () -> 1L << 60, said::add);
+            assertEquals(1, said.size());
+            assertEquals(true, said.get(0).contains("KV cache 1152921504.6 GB, estimated"), said.get(0));   // counted all the same
+            return said.get(0).startsWith("m.gguf probably won't fit");
+        } finally {
+            System.clearProperty("fornax.fornax_fake.lib");
+        }
+    }
+
+    private void architecture(String name) { key("general.architecture", 8); str(name); }
+
+    @Test void aKvCacheOfEveryLayerCanMakeItProbable() throws IOException {
+        architecture("llama");
+        number("llama.block_count", 1);
+        assertEquals(true, saidToBeProbable(file("m.gguf", 32, 64, new T("blk.0.a", 0))));
+    }
+
+    /** The estimate is every layer's, several times what Qwen3.5 takes: three of its four layers are recurrent. */
+    @Test void aKvCacheOfSomeLayersDoesNot() throws IOException {
+        architecture("qwen35");
+        number("qwen35.block_count", 1);
+        assertEquals(false, saidToBeProbable(file("m.gguf", 32, 64, new T("blk.0.a", 0))));
+    }
+
+    @Test void onlyAKnownArchitecturesKvCacheIsEveryLayers() throws IOException {
+        for (String a : List.of("llama", "qwen2", "qwen2moe", "qwen3", "qwen3moe", "qwen3vl", "mistral3", "gemma3", "gpt-oss", "rwkv7", "qwen35", "Llama", "")) {
+            architecture(a);
+            assertEquals(!List.of("rwkv7", "qwen35", "Llama", "").contains(a), GgufWeights.kvOfEveryLayer(file("m.gguf", 32, 64, new T("blk.0.a", 0))), a);
+        }
+        number("llama.block_count", 1);   // no architecture
+        assertEquals(false, GgufWeights.kvOfEveryLayer(file("m.gguf", 32, 64, new T("blk.0.a", 0))));
+        assertEquals(false, GgufWeights.kvOfEveryLayer(dir.resolve("absent.gguf")));
+        for (String k : List.of("head_count", "head_count_kv")) {
+            architecture("llama");
+            number("llama.attention." + k, 8);
+            assertEquals(true, GgufWeights.kvOfEveryLayer(file("m.gguf", 32, 64, new T("blk.0.a", 0))), k);
+            architecture("llama");
+            key("llama.attention." + k, 9); u32(5); u64(2); u32(8); u32(0);
+            assertEquals(false, GgufWeights.kvOfEveryLayer(file("m.gguf", 32, 64, new T("blk.0.a", 0))), k);
+        }
+    }
 }

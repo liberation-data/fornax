@@ -32,6 +32,9 @@ final class GgufWeights {
     /** ggml's types that every GPU backend multiplies: F32 to IQ4_XS but the gone and Q8_1, Q8_K; IQ1_M, BF16, MXFP4. */
     private static final Set<Long> ON_GPU = Set.of(0L, 1L, 2L, 3L, 6L, 7L, 8L, 10L, 11L, 12L, 13L, 14L, 16L, 17L, 18L, 19L, 20L, 21L,
             22L, 23L, 29L, 30L, 39L);
+    /** A sliding window (gemma3, gpt-oss) makes no difference: llama.cpp's default, which Fornax keeps, is a full cache for it. */
+    private static final Set<String> KV_OF_EVERY_LAYER = Set.of("llama", "qwen2", "qwen2moe", "qwen3", "qwen3moe", "qwen3vl", "mistral3",
+            "gemma3", "gpt-oss");
     private static final int STRING = 8, ARRAY = 9;
     private static final int[] SIZE = {1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8};
     private static final long MAX_STRING = 1 << 20, MAX_TENSORS = 1 << 20, LARGEST = 1L << 30;
@@ -47,7 +50,7 @@ final class GgufWeights {
     static long onGpu(Path gguf) {
         try {
             List<Tensor> all = new ArrayList<>();
-            long[] layers = {0, 0};   // all of them, and the last that predict ahead
+            long[] layers = new long[4];   // all of them, the last that predict ahead; then kvOfEveryLayer's two
             for (Path f : files(gguf)) read(f, all, layers);
             long end = layers[0] - layers[1], bytes = 0;
             for (Tensor t : all) {
@@ -57,6 +60,20 @@ final class GgufWeights {
             return bytes;
         } catch (IOException | IllegalArgumentException | ArithmeticException e) {
             return 0;
+        }
+    }
+
+    /**
+     * Whether the KV cache is every layer's at one size, as it is estimated: an architecture llama.cpp's source says so
+     * of, whose layers have the same number of heads. Not known to be, for any other or when the files can't be read.
+     */
+    static boolean kvOfEveryLayer(Path gguf) {
+        try {
+            long[] layers = new long[4];
+            for (Path f : files(gguf)) read(f, new ArrayList<>(), layers);
+            return layers[2] == 1 && layers[3] == 0;
+        } catch (IOException | IllegalArgumentException | ArithmeticException e) {
+            return false;
         }
     }
 
@@ -77,7 +94,12 @@ final class GgufWeights {
                     if (key.equals("general.alignment")) align = v;
                     else if (ofModel(key, ".block_count")) layers[0] = v;
                     else if (ofModel(key, ".nextn_predict_layers")) layers[1] = v;
-                } else in.skipValue(type);
+                } else if (type == STRING && key.equals("general.architecture")) {
+                    if (KV_OF_EVERY_LAYER.contains(in.string())) layers[2] = 1;
+                } else {
+                    if (type == ARRAY && (ofModel(key, ".attention.head_count") || ofModel(key, ".attention.head_count_kv"))) layers[3] = 1;
+                    in.skipValue(type);
+                }
             }
             List<String> names = new ArrayList<>();
             List<Long> offsets = new ArrayList<>(), types = new ArrayList<>();

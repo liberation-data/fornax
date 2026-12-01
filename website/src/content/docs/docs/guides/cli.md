@@ -77,10 +77,11 @@ Before a command loads a model, it compares the model's size with the memory tha
 - **It can't fit:** a language model is refused when the layers it must put on the GPU are more than the machine has, or
   more than is free now. `--force` loads it anyway, and `FORNAX_MEMORY_CHECK=off` turns the check off. With `--gpu-layers`
   it isn't refused: layers on the CPU are read from the file as they're needed.
-- **It probably won't fit, or may not:** the command says so, what its figure is made of, and goes on. "Probably won't" is
-  for a language model whose GPU layers fit but are well over what is free with its KV cache, which is estimated; "may not" is for anything closer or
-  less well known. They are judgements, not measured odds. Image, song and Whisper models only ever get "may not", as how much
-  of them is in memory at once isn't known beforehand. Nor is what a large image takes while it is made, so a model
+- **It probably won't fit, or may not:** the command says so, with what its figure is made of, and goes on. "Probably won't"
+  is for a language model whose GPU layers would fit, but are well over what is free once its estimated KV cache is added,
+  and only for common architectures, where the estimate covers what is allocated. "May not" is for anything closer or
+  less well known. They are judgements, not measured odds. Image, song and Whisper models only ever get "may not", as how
+  much of them is in memory at once isn't known beforehand. Nor is what a large image takes while it is made, so a model
   that loads can still run out later.
 - **It can't tell:** free GPU memory is read on AMD GPUs on Linux, and on Macs. Elsewhere, or where a
   setting such as `FORNAX_ALLOW_CPU` may keep the model off the GPU, the command says that it couldn't check, and goes on.

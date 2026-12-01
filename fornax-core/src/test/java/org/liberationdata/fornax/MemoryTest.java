@@ -209,6 +209,15 @@ class MemoryTest {
         room(34, 34, true);   // the driver's limit is the lower
     }
 
+    @Test void whatZfsCachesIsNoLimit() throws IOException {
+        system(20, 64);
+        put("proc/spl/kstat/zfs/arcstats", "c_min 4 " + 2 * GB + "\nsize 4 " + 30 * GB + "\n");
+        card(0, 3, 0, 4, 0, 60);
+        assertEquals(Optional.of(new Memory.Room(52 * GB, 64 * GB, 24 * GB)), Memory.room(root, true));
+        card(0, 1, 0, 16, 0, 60);
+        assertEquals(Optional.of(new Memory.Room(64 * GB, 80 * GB, 36 * GB)), Memory.room(root, true));
+    }
+
     @Test void whatZfsCachesIsFreeButNotEasily() throws IOException {
         system(20, 64);
         put("proc/spl/kstat/zfs/arcstats", "9 1 0x01 147 39984 1 2\nname  type data\nc_min  4  " + 2 * GB + "\nsize   4  " + 30 * GB + "\n");
