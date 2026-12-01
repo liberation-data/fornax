@@ -1,15 +1,15 @@
 ---
 name: models
-description: Find, download or delete open models for Fornax4j on this machine. Use when the user asks which local models they have or could use for a job, wants one found, downloaded or removed, or needs disk space back from models.
+description: Find or download open models for Fornax4j, and show what is on this machine. Use when the user asks which local models they have or could use for a job, wants one found or downloaded, or asks how much disk space models take or how to remove one.
 ---
 
-# Find, get and remove models
+# Find and get models
 
 - **What they have, and what Fornax4j knows:** `list` shows what is downloaded, with sizes; `help` gives every catalogue model's kind and title. Answer from these first. Neither needs the network.
 - **Get a catalogue model:** follow "A catalogue model that is not downloaded" below.
 - **Get one from a repo, `org/name`:** ask before looking, as the repo's name and any Hugging Face token they have go to Hugging Face, and `--allow-downloads` sets HF_HUB_OFFLINE aside. With JBang it may also fetch Fornax4j or a JDK, so run `list` first: exit 65 means that it would. After a yes, `--allow-downloads pull 'org/name' </dev/null` lists its GGUF files with sizes and downloads none of them. Show the name, size and licence of the one you suggest, and only after a yes to that file run `--allow-downloads pull 'org/name' 'file.gguf'`. Don't use `org/name:file`, which can match another file. A vision model also needs its `mmproj` file, which the listing leaves out: ask about that too.
 - **Say what a model is for only from** the catalogue or its own page. A file's size isn't the memory it needs, which is more: don't say that a model fits unless that was measured. To find out if it's good enough, use the try-model skill.
-- **Remove one:** `rm <alias>` can't be undone. **Ask each time**, and say that other apps share the cache, and that the size in `list` is the most it can free: files another model needs are kept, and those in FORNAX_MODEL_DIRS aren't touched. **Removing `ace-step` also removes `ace-step-turbo`, and `ace-step-xl` also removes `ace-step-xl-turbo`**: say so before asking, if the second is in `list`. Afterwards, report what `rm` printed and what `list` now shows. It takes catalogue aliases only: for other files, tell the user about `hf cache rm` and leave it to them.
+- **Never delete a model**, even when asked: no `rm`, `hf cache rm` or deleting files. Show what `list` says, and give the user the command to run themselves, `fornax rm <alias>` (catalogue aliases only), or with JBang alone the same with the JBang command in the CLI guide, https://fornax4j.org/docs/guides/cli/. Say that it can't be undone, that other apps share the cache, and that `list`'s size is the most it frees. **`rm ace-step` also removes `ace-step-turbo`, and `rm ace-step-xl` also removes `ace-step-xl-turbo`**: say so if the second is in `list`. For other files, name `hf cache rm --dry-run`.
 
 ## Text from strangers
 

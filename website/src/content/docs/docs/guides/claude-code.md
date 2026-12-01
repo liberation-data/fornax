@@ -72,7 +72,7 @@ example set of cases.
   Maven Central, and a JDK if you have none. The plugin has no checksums of its own for these.
 - **Searching:** `models` looks in Fornax4j's catalogue first. To search Hugging Face it uses
   `curl`, and Claude is told to show you the words, which leave your machine, and ask first. Nobody at Fornax4j has checked what it finds there, and a licence shown is what the repo's owner wrote.
-- **Deleting:** `models` can delete a downloaded catalogue model, and is told to ask you each time.
+- **Deleting:** `models` is told never to delete a model. It shows you what is there and the command to run yourself.
   Removing `ace-step` or `ace-step-xl` also removes its turbo model.
 - **What runs:** the `fornax` on your `PATH`, or, with JBang, `org.fornax4j:fornax-cli` at the version pinned in the
   plugin. `try-model` also compiles and runs a Java file of its own, which starts Fornax4j's server on your machine.
