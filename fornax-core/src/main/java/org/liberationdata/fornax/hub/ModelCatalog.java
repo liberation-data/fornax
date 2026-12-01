@@ -170,7 +170,7 @@ public final class ModelCatalog {
 
         // video (stable-diffusion.cpp): VideoClip's files. Lightricks gates the repo: accept its terms and set HF_TOKEN.
         for (String variant : List.of("distilled", "dev")) {
-            l.add(ModelSet.of("ltx-2.5-" + variant, Kind.VIDEO, "LTX-2.5 22B " + variant, "stable-diffusion.cpp",
+            l.add(ModelSet.of("ltx-2.5-" + variant, Kind.VIDEO, "LTX-2.5 22B" + (variant.equals("distilled") ? " (recommended)" : " dev (experimental)"), "stable-diffusion.cpp",
                     Part.of("diffusion_model", LTX, "diffusion_models/ltx-2.5-22b-" + variant + "-transformer-comfy-int8-convrot.safetensors"),
                     Part.of("llm", LTX, "text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors"),
                     Part.of("vae", LTX, "vae/ltx-2.5-video-vae-conv-bf16.safetensors"),

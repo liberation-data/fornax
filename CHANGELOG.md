@@ -5,6 +5,11 @@
 - Studio's backend: a clip's first frame of any size is cropped about its centre to the clip's shape and scaled with Lanczos
   before the engine has it, which scaled it by nearest neighbour (two-stage's draft still does, from twice its size), and a phone's picture is turned the right way up (EXIF),
   for the vision models too. One with a side under 64 pixels, or longer than 2.4 times its width, is refused.
+- Studio's backend: LTX-2.5 dev renders in one pass (20 steps, guidance 3), and two-stage with it is refused. Two-stage's
+  steps are the distilled model's: with dev, in our comparisons, they gave soft clips, and one whose faces dissolved. For
+  the distilled model a guidance other than 1 is refused. The `VideoClip` example refuses dev in two-stage too. The models
+  are listed as "LTX-2.5 22B (recommended)" and "LTX-2.5 22B dev (experimental)"; their ids are as they were.
+  **Check before you upgrade** if you send `/api/video` either of these.
 - Fornax Studio's model list reads `FORNAX_MODEL_DIRS` and `fornax.modelDirs`, the documented model-folder settings; it
   read only Studio's earlier names. Folders set by several names are now all searched, in the documented order.
 - `NativeLibrary.gpuRuntime(Path)` says which GPU runtime a library file is built for (Vulkan, HIP, CUDA or Metal), without

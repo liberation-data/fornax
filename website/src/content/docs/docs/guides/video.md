@@ -23,8 +23,9 @@ hf download Lightricks/LTX-2.5 \
     latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors
 ```
 
-The upscaler is only for the [two-stage recipe](#the-two-stage-recipe). For the larger, slower `dev` model, swap
-`distilled` for `dev` in the first file name.
+The upscaler is only for the [two-stage recipe](#the-two-stage-recipe). Start with the distilled model: it is made
+to finish in few steps. The undistilled `dev` is the same size, takes about 20 steps at CFG 3 in one pass, and is for
+experiments: in our few comparisons it wasn't the better one, and its sound was less reliable. For it, swap `distilled` for `dev` in the first file name.
 
 ## A clip with sound
 
@@ -133,6 +134,9 @@ at full size. This is ComfyUI's "Image to Video (LTX-2.5)" workflow, step for st
 | `LTXVLatentUpsampler` with the ×2 model | `hires.upscaler=model` plus `hires.model_path` |
 | Stage 2: sigmas 0.85, 0.725, 0.4219, 0, first frame at 1.0 | `hires.sigmas`; stable-diffusion.cpp holds the first frame fully in the refine |
 | Tiled VAE decode | `vae_tiling.enabled` |
+
+The recipe is for the distilled model: its sigmas are fixed. In our comparisons `dev` on them was
+soft, and once its faces dissolved, in ComfyUI too. Render `dev` in one pass. The example refuses `dev` in two-stage, and so does Fornax Studio's backend.
 
 In Java, that is a request with more options, at the draft size:
 

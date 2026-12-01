@@ -159,6 +159,24 @@ class CatalogTest {
         assertEquals(4, silent.parts().size());
     }
 
+    @Test void ltxSaysWhichModelToPickAndWhatEachIsMadeFor() {
+        var catalog = new Catalog(root);
+        var distilled = catalog.find("video:ltx-2.5-distilled").orElseThrow();
+        var dev = catalog.find("video:ltx-2.5-dev").orElseThrow();
+        assertEquals("LTX-2.5 22B (recommended)", distilled.name());
+        assertEquals("LTX-2.5 22B dev (experimental)", dev.name());
+        assertEquals(List.of(8L, 1.0, true, true), recipe(distilled));
+        assertEquals(List.of(20L, 3.0, false, false), recipe(dev));
+        // the download list says the same as the picker
+        for (var m : List.of(distilled, dev)) {
+            assertEquals(m.name(), org.liberationdata.fornax.hub.ModelCatalog.require(m.id()).title());
+        }
+    }
+
+    private static List<Object> recipe(Catalog.Model m) {
+        return List.of(m.defaults().get("steps"), m.defaults().get("cfg"), m.defaults().get("twoStage"), m.defaults().get("cfgFixed"));
+    }
+
     @Test void findsPartsInAModelFolderAfterTheCache() throws Exception {
         // The video VAE in the cache, the rest in a ComfyUI-style models folder, as on a machine that ran ComfyUI.
         file("Lightricks/LTX-2.5", "s1", "vae/ltx-2.5-video-vae-conv-bf16.safetensors", 4);

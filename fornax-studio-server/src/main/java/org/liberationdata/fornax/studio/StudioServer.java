@@ -492,7 +492,7 @@ public final class StudioServer {
     /**
      * {"model", "prompt", "image" (the first frame: a data: URL or base64 of a PNG or JPEG, of any size: it is cropped about
      * its centre to the clip's shape. Not one with a side under 64, or over 2.4 times the other), "width", "height",
-     * "frames", "fps", "steps", "cfg", "seed", "audio" (true), "twoStage" (true), "strength"}: the preset's defaults for those left
+     * "frames", "fps", "steps", "cfg", "seed", "audio" (true), "twoStage" (the model's own), "strength"}: the preset's defaults for those left
      * out. Two-stage drafts at width x height with manual sigmas, upscales the latent x2 with the learned upscaler and
      * refines, so the clip is twice the size; otherwise one pass at width x height in steps. Without audio, the model is
      * loaded without its audio VAE.
@@ -507,7 +507,11 @@ public final class StudioServer {
         int frames = (int) Json.num(req, "frames", Json.num(d, "frames", 49)), fps = (int) Json.num(req, "fps", Json.num(d, "fps", 24));
         int steps = (int) Json.num(req, "steps", Json.num(d, "steps", 8));
         double cfg = Json.dbl(req, "cfg", Json.dbl(d, "cfg", 1.0));
-        boolean twoStage = Json.bool(req, "twoStage", true), audio = Json.bool(req, "audio", true);
+        boolean canTwoStage = Json.bool(d, "twoStage", true);
+        boolean twoStage = Json.bool(req, "twoStage", canTwoStage), audio = Json.bool(req, "audio", true);
+        if (twoStage && !canTwoStage) throw new IllegalArgumentException(m.name() + " has no two-stage recipe: the steps of two-stage are"
+                + " the distilled model's, and can leave this one unfinished. Use one pass (\"twoStage\": false), or the distilled model");
+        if (Json.bool(d, "cfgFixed", false) && cfg != 1) throw new IllegalArgumentException(m.name() + " is made for a guidance (cfg) of 1, and this is " + cfg);
         long seed = Json.num(req, "seed", -1);
         if (seed < 0) seed = (long) (Math.random() * Integer.MAX_VALUE);
         if (width % 16 != 0 || height % 16 != 0 || width < 128 || height < 128 || width > 1536 || height > 1536) {
