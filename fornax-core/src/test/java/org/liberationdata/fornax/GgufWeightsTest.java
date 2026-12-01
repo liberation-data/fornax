@@ -116,6 +116,12 @@ class GgufWeightsTest {
         assertEquals(32 + 96, GgufWeights.wanted(p));
         assertEquals(32, GgufWeights.onGpu(p));
         assertEquals(0, GgufWeights.wanted(file("m.gguf", 32, 64, new T("output.weight", 0))));   // nothing known of its layers
+        long most = 4L << 30;
+        for (long size : new long[]{most, most + 32}) {   // past 4 GiB it may not be
+            number("llama.block_count", 1);
+            p = file("m.gguf", 32, 32 + size, new T("blk.0.a", 0), new T("output.weight", 32));
+            assertEquals(size > most ? 32 : 32 + most, GgufWeights.wanted(p));
+        }
     }
 
     @Test void aTypeThatStaysOnTheCpuIsNotCounted() throws IOException {
