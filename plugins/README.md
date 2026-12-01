@@ -7,6 +7,8 @@ claude plugin marketplace add liberation-data/fornax4j --sparse .claude-plugin p
 claude plugin install fornax4j@fornax4j
 ```
 
+The guide is at [fornax4j.org](https://fornax4j.org/docs/guides/claude-code/).
+
 `--sparse` fetches only the plugin's folders. Without it, you get the whole repository, website and videos included.
 
 | Skill | Ask for something like |
@@ -18,7 +20,7 @@ claude plugin install fornax4j@fornax4j
 | `see` | "Read the totals off these receipts without uploading them." |
 | `song` | "Write a 30-second jingle for the demo." |
 
-You need Fornax4j 0.3.1 or newer on your `PATH`, or [JBang](https://www.jbang.dev), which runs it from Maven Central. `try-model` needs Java 22 or newer, or JBang. See [the fornax command](https://fornax4j.org/docs/guides/cli/) for platforms and GPU drivers. The scripts need a POSIX shell.
+You need either the `fornax` command, 0.3.1 or newer, on your `PATH`, or [JBang](https://www.jbang.dev), which runs Fornax4j from Maven Central. `try-model` needs either Java 22 or newer, or JBang. See [the fornax command](https://fornax4j.org/docs/guides/cli/) for platforms and GPU drivers. The scripts need a POSIX shell.
 
 ## What to know
 

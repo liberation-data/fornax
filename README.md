@@ -445,6 +445,19 @@ Check each model's license before you use what it makes. Some are non-commercial
 CC BY-NC 4.0, for example. OCRia-1's license isn't open source: past US$2M in revenue or funding, only personal or
 research use.
 
+## Skills for Claude Code
+
+A plugin that lets [Claude Code](https://claude.com/claude-code) run open models on your own machine: try models on your
+own prompts and tools, make images, speech and songs, transcribe audio and read images.
+
+```sh
+claude plugin marketplace add liberation-data/fornax4j --sparse .claude-plugin plugins
+claude plugin install fornax4j@fornax4j
+```
+
+It needs either `fornax` (0.3.1 or newer) on your `PATH` or JBang, and has been tested on Linux. See
+[Skills for Claude Code](https://fornax4j.org/docs/guides/claude-code/).
+
 ## The OpenAI-compatible server
 
 `fornax server` (or `FornaxServer`, in the `fornax-server` module, JDK only) serves Fornax's models over an
