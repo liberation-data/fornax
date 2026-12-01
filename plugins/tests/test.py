@@ -290,6 +290,10 @@ class Scripts(unittest.TestCase):
         self.assertIn("proxy=,,,,", self.wrap(["--allow-downloads", "list"], jbang=True)[1])
     def test_path_before_jbang(self): self.assertEqual(self.wrap(["list"], "0.3.2", jbang=True, jar=True)[1], "path off=1 list")
     def test_version_override(self): self.assertIn("fornax-cli:9.9.9 list", self.wrap(["--allow-downloads", "list"], jbang=True, env={"FORNAX_SKILLS_VERSION": "9.9.9"})[1])
+    def test_never_deletes(self):
+        for a in (["rm", "x"], ["--allow-downloads", "rm", "x"], ["rm"]):
+            for kw in ({"jbang": True, "jar": True}, {}): self.assertEqual(self.wrap(a, "0.3.2", **kw)[:2], (67, ""))
+        self.assertEqual(self.wrap(["--allow-downloads", "--allow-downloads", "rm", "x"], "0.3.2")[1], "path off= --allow-downloads rm x")   # which the CLI refuses
     def test_none(self): self.assertEqual(self.wrap(["list"])[0], 64)
     def search(self, *args, status="200", body='[{"id":"a/b"}]', code=0, env={}):
         d = pathlib.Path(tempfile.mkdtemp()); (d/"body").write_bytes(body.encode() if isinstance(body, str) else body)
