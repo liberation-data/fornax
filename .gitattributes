@@ -2,3 +2,5 @@
 # then bash fails and the patches do not apply).
 *.sh text eol=lf
 *.patch text eol=lf
+# The skills plugin's shell scripts have no extension.
+plugins/fornax4j/scripts/* text eol=lf

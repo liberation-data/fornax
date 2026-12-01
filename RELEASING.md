@@ -1,7 +1,7 @@
 # Releasing Fornax
 
 A Fornax release includes Fornax Studio. It isn't done until Studio is out on that version, and the JBang catalog, the
-site and the docs name it.
+skills plugin, the site and the docs name it.
 
 Each upload waits in the `release` environment for a maintainer's approval. Nobody else approves it, and an approval is
 for that release only. Security fixes are developed in private and stay out of public issues, pull requests and commit
@@ -18,9 +18,13 @@ messages until the release that has them is on Maven Central and its advisory is
 | 7 | **Studio:** `fornax.ref` is the tag's commit, `package.json` has its version, `npm test`, and the install checks for rpm and deb | the packaging jobs pass on the pull request and, by hand, the signed Mac build on main | maintainer, to merge |
 | 8 | **Studio's release:** publish `v<version>` as a pre-release, so that it isn't the latest before its downloads are there | the .deb, .rpm, .dmg and .zip are attached | maintainer, in `release`, once per workflow |
 | 9 | **Check what was attached:** each file's hash is that of the file in the release run's own artifacts, which that run tested (step 7's are another build) | then mark it the latest | |
-| 10 | **Site and docs:** the pull request that names the version in the README, guides and samples, then the Website workflow | the live Studio links give the files whose hashes were checked | maintainer, to merge |
+| 10 | **Site and docs:** the pull request that names the version in the README, guides and samples, and `VERSION` in `plugins/fornax4j/scripts/fornax` (with a new `version` in its `plugin.json`), then the Website workflow | the live Studio links give the files whose hashes were checked, and the pull request's Skills plugin workflow passed | maintainer, to merge |
 | 11 | **Main** goes to the next `-SNAPSHOT` (with step 10) | | |
-| 12 | **The train check:** `scripts/release-train.sh` | it says Studio and the catalog are on the version (it doesn't look at the site or the docs). It also runs daily, and fails if Studio or the catalog is behind for more than a day | |
+| 12 | **The train check:** `scripts/release-train.sh` | it says Studio, the catalog and the skills plugin are on the version (it doesn't look at the site or the docs; GitHub caches the plugin's and the catalog's files for 5 minutes). It also runs daily, and fails if one of them is behind for more than a day | |
+
+The skills plugin is published by merging: people who install it get what is on main. So it names a version only once that
+is on Maven Central, and not at the freeze. It
+names final versions only. Its workflow isn't a required check, so look that it passed.
 
 Report what was run, what was only read, and what was neither. Hold the release on any of them that doesn't come out as
 written.

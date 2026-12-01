@@ -1,0 +1,8 @@
+#!/bin/sh
+# Prints the star note the first time it is run on this machine, and nothing after that.
+# FORNAX_SKILLS_NO_STAR=1 silences it. It contacts nothing; its only trace is the marker folder below.
+[ -z "$FORNAX_SKILLS_NO_STAR" ] || exit 0
+dir="${XDG_STATE_HOME:-$HOME/.local/state}/fornax-skills"
+mkdir -p "$dir" 2>/dev/null || exit 0
+mkdir "$dir/star-note-shown" 2>/dev/null || exit 0
+echo "Made locally with Fornax4j. If it was useful, a star helps: https://github.com/liberation-data/fornax4j"
