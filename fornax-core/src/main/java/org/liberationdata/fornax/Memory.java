@@ -50,9 +50,11 @@ final class Memory {
 
     /**
      * What an engine could use: free now, and if nothing else ran; and, of what is free, what is had without squeezing
-     * other programs. A Mac compresses theirs, so there much more is free than is free easily.
+     * other programs. A Mac compresses theirs, so there much more is free than is free easily. limited: a cgroup's limit,
+     * which may not count what a GPU maps, is why easily is no more.
      */
-    record Room(long free, long total, long easily) {
+    record Room(long free, long total, long easily, boolean limited) {
+        Room(long free, long total, long easily) { this(free, total, easily, false); }
         Room(long free, long total) { this(free, total, free); }
 
         /** Kept free for the rest of the machine: an eighth, at least 2 GB and at most 16. */
@@ -134,8 +136,9 @@ final class Memory {
                 mapped = Math.max(mapped, c.gttFree);
                 mappedTotal = Math.max(mappedTotal, c.gttTotal);
             }
+            long easily = Math.min(limited.easily, mapped);
             return Optional.of(new Room(own + Math.min(system.free, mapped), ownTotal + Math.min(system.total, mappedTotal),
-                    own + Math.min(limited.easily, mapped)));
+                    own + easily, easily < Math.min(system.easily, mapped)));
         }
         // With memory of its own, what doesn't fit there can stay in the system's: the most it could be is both.
         long free = system.free, all = system.total, easily = limited.easily;
@@ -144,7 +147,7 @@ final class Memory {
             all += c.vramTotal;
             easily += c.vramFree;
         }
-        return Optional.of(new Room(free, all, easily));
+        return Optional.of(new Room(free, all, easily, limited.easily < system.easily));
     }
 
     private record Card(boolean sharing, long vramFree, long vramTotal, long gttFree, long gttTotal) {}

@@ -20,6 +20,10 @@ import java.util.function.LongSupplier;
  * there. What other models and their working memory take is only a guess, so for those there is at most a notice. Nor is
  * a load that keeps layers on the CPU refused: those are mapped from the file, so needn't all be in memory at once.
  *
+ * <p>A notice says how sure it is, in words and with what they rest on: "probably won't fit" when a language model would be
+ * over what is free even with a quarter of its uncertain part left out, "may not fit" for anything closer or less well known.
+ * They aren't measured odds.
+ *
  * <p>It is an estimate and reserves nothing. {@code -Dfornax.memoryCheck=off} (or {@code FORNAX_MEMORY_CHECK=off})
  * turns it off.
  */
@@ -45,9 +49,9 @@ public final class MemoryCheck {
         if (off()) return;
         var gpu = gpu(library);
         long files = sizes(GgufWeights.files(gguf));
-        long likely = files + sizes(others) + Math.clamp(kvCache.getAsLong(), 0, 1L << 60);
-        check(gguf.getFileName().toString(), new Memory.Need(atLeast(gpuLayers, gpu, GgufWeights.onGpu(gguf), files), likely),
-                gpu.flatMap(g -> Memory.room(g && gpuLayers != 0)), notice);
+        long beside = sizes(others), kv = Math.clamp(kvCache.getAsLong(), 0, 1L << 60);
+        check(gguf.getFileName().toString(), new Memory.Need(atLeast(gpuLayers, gpu, GgufWeights.onGpu(gguf), files), files + beside + kv),
+                parts(files, beside, kv), gpu.flatMap(g -> Memory.room(g && gpuLayers != 0)), notice);
     }
 
     /** What refuses: nothing, unless every layer is known to go to the GPU. */
@@ -58,17 +62,36 @@ public final class MemoryCheck {
     /** Another model's load, of these files, which is never refused: what is in memory at once is for its engine to say. */
     public static void files(String library, String name, Collection<Path> files, Consumer<String> notice) {
         if (off()) return;
-        check(name, new Memory.Need(0, sizes(files)), gpu(library).flatMap(Memory::room), notice);
+        check(name, new Memory.Need(0, sizes(files)), "its files: some may be freed or kept off the GPU, and working memory isn't counted",
+                gpu(library).flatMap(Memory::room), notice);
     }
 
-    static void check(String name, Memory.Need need, Optional<Memory.Room> room, Consumer<String> notice) {
+    /** What a language model's figure is made of. */
+    static String parts(long files, long others, long kv) {
+        return "weights " + gb(files) + (others > 0 ? ", with it " + gb(others) : "") + (kv > 0 ? ", KV cache " + gb(kv) + ", estimated" : "")
+                + "; working memory isn't counted";
+    }
+
+    /** Over what could be free at most, even without a quarter of what is only likely. */
+    static boolean probable(Memory.Need need, Memory.Room room) {
+        return need.atLeast() > 0 && need.likely() - (need.likely() - need.atLeast()) / 4 > room.free();
+    }
+
+    private static String notice(String name, Memory.Need need, String parts, Memory.Room room) {
+        boolean probable = probable(need, room);
+        String it = name + (probable ? " probably won't fit: it needs about " : " may not fit: it needs about ") + gb(need.likely()) + " of memory (" + parts + "), and ";
+        if (probable) return it + gb(room.free()) + " is free. A smaller model, quant or context needs less";
+        if (room.limited()) return it + gb(room.easily()) + " is left under this process's memory limit, which may not count what a GPU uses";
+        return it + gb(room.easily()) + " is free" + (need.likely() > room.easily() ? "" : ", of which " + gb(room.reserve()) + " is best left for the rest of the machine");
+    }
+
+    static void check(String name, Memory.Need need, String parts, Optional<Memory.Room> room, Consumer<String> notice) {
         switch (Memory.answer(need, room)) {
             case NEVER -> throw new ModelTooLargeException(name + " needs at least " + gb(need.atLeast()) + " of memory, and this machine has "
                     + gb(room.orElseThrow().total()) + " for it. Try a smaller model or quant");
             case NOT_NOW -> throw new NotEnoughMemoryException(name + " needs at least " + gb(need.atLeast()) + " of memory, and "
                     + gb(room.orElseThrow().free()) + " is free now. Close something that uses a lot, or try a smaller model or quant");
-            case JUST -> notice.accept(name + " may not fit: it needs about " + gb(need.likely()) + " of memory or more, and "
-                    + gb(room.orElseThrow().easily()) + " is free");
+            case JUST -> notice.accept(notice(name, need, parts, room.orElseThrow()));
             case UNKNOWN -> notice.accept("couldn't check whether " + name + " fits in memory: what is free, or what it will run on, isn't known here");
             case FITS -> {}
         }

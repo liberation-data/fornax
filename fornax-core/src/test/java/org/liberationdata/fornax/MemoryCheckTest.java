@@ -16,7 +16,7 @@ class MemoryCheckTest {
     private final List<String> said = new ArrayList<>();
 
     private void check(long atLeast, long likely, Memory.Room room) {
-        MemoryCheck.check("m.gguf", new Memory.Need(atLeast * GB, likely * GB), Optional.ofNullable(room), said::add);
+        MemoryCheck.check("m.gguf", new Memory.Need(atLeast * GB, likely * GB), "the parts", Optional.ofNullable(room), said::add);
     }
 
     @Test void whatTheMachineCantHoldIsRefusedWithBothNumbers() {
@@ -31,8 +31,39 @@ class MemoryCheckTest {
     }
 
     @Test void aGuessOnlySaysSo() {
-        check(1, 100, new Memory.Room(20 * GB, 32 * GB, 10 * GB));
-        assertEquals(List.of("m.gguf may not fit: it needs about 100.0 GB of memory or more, and 10.0 GB is free"), said);
+        check(0, 100, new Memory.Room(20 * GB, 32 * GB, 10 * GB));
+        assertEquals(List.of("m.gguf may not fit: it needs about 100.0 GB of memory (the parts), and 10.0 GB is free"), said);
+    }
+
+    @Test void whatIsFarOverProbablyWontFit() {
+        check(12, 24, new Memory.Room(20 * GB, 32 * GB, 10 * GB));   // 24 less a quarter of 12 is 21
+        assertEquals(List.of("m.gguf probably won't fit: it needs about 24.0 GB of memory (the parts), and 20.0 GB is free."
+                + " A smaller model, quant or context needs less"), said);
+    }
+
+    @Test void probableTakesWhatIsCertainAndMoreThanAQuarterToSpare() {
+        var room = new Memory.Room(20 * GB, 32 * GB, 1);
+        assertFalse(MemoryCheck.probable(new Memory.Need(8 * GB, 24 * GB), room));       // 20: just what is free
+        assertTrue(MemoryCheck.probable(new Memory.Need(8 * GB, 24 * GB + 2), room));
+        assertFalse(MemoryCheck.probable(new Memory.Need(0, 1000 * GB), room));          // nothing certain: files, or layers on the CPU
+        assertFalse(MemoryCheck.probable(new Memory.Need(8 * GB, 19 * GB), room));       // not over what could be free
+    }
+
+    @Test void aLimitThatMayNotCountIsNamedAndNeverProbable() {
+        check(5, 12, new Memory.Room(20 * GB, 32 * GB, 8 * GB, true));
+        assertEquals(List.of("m.gguf may not fit: it needs about 12.0 GB of memory (the parts), and 8.0 GB is left under this process's"
+                + " memory limit, which may not count what a GPU uses"), said);
+    }
+
+    @Test void whatFitsOnlyIntoTheReserveSaysSo() {
+        check(5, 18, new Memory.Room(20 * GB, 32 * GB));
+        assertEquals(List.of("m.gguf may not fit: it needs about 18.0 GB of memory (the parts), and 20.0 GB is free, of which 4.0 GB"
+                + " is best left for the rest of the machine"), said);
+    }
+
+    @Test void theFigureSaysWhatItIsMadeOf() {
+        assertEquals("weights 4.0 GB; working memory isn't counted", MemoryCheck.parts(4 * GB, 0, 0));
+        assertEquals("weights 4.0 GB, with it 1.0 GB, KV cache 2.0 GB, estimated; working memory isn't counted", MemoryCheck.parts(4 * GB, GB, 2 * GB));
     }
 
     @Test void whatFitsSaysNothing() {

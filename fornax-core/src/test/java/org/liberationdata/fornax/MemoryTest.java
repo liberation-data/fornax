@@ -200,10 +200,10 @@ class MemoryTest {
         put("sys/fs/cgroup/memory.max", 10 * GB);
         put("sys/fs/cgroup/memory.current", 0);
         var apu = Memory.room(root, true);
-        assertEquals(Optional.of(new Memory.Room(64 * GB, 64 * GB, 14 * GB)), apu);
+        assertEquals(Optional.of(new Memory.Room(64 * GB, 64 * GB, 14 * GB, true)), apu);
         assertEquals(Memory.Answer.JUST, Memory.answer(new Memory.Need(30 * GB, 30 * GB), apu));
         card(0, 1, 4, 16, 0, 60);
-        assertEquals(Optional.of(new Memory.Room(72 * GB, 80 * GB, 22 * GB)), Memory.room(root, true));
+        assertEquals(Optional.of(new Memory.Room(72 * GB, 80 * GB, 22 * GB, true)), Memory.room(root, true));
     }
 
     @Test void whatZfsCachesIsFreeButNotEasily() throws IOException {
