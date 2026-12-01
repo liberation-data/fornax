@@ -379,6 +379,64 @@ class StudioServerTest {
         }
     }
 
+    @Test void aFirstFrameOfAnySizeIsMadeTheClips() throws Exception {
+        var square = new java.awt.image.BufferedImage(1024, 1024, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        var one = server.keyframe(square, 672, 448, false);
+        assertEquals("672x448", one.getWidth() + "x" + one.getHeight());
+        var two = server.keyframe(square, 672, 448, true);
+        assertEquals("1344x896", two.getWidth() + "x" + two.getHeight(), "the refine's, which is twice the draft's");
+        // LTX's sizes are multiples of 32: the engine rounds others, halves up, and would scale a frame that isn't.
+        var odd = server.keyframe(square, 144, 272, false);
+        assertEquals("160x288", odd.getWidth() + "x" + odd.getHeight());
+        odd = server.keyframe(square, 144, 272, true);
+        assertEquals("320x576", odd.getWidth() + "x" + odd.getHeight());
+        var out = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(500, 60, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", out);
+        var r = call("POST", "/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"x\", \"image\": \""
+                + java.util.Base64.getEncoder().encodeToString(out.toByteArray()) + "\"}");
+        assertEquals(400, r.statusCode());
+        assertTrue(r.body().contains("too small"), r.body());
+    }
+
+    /** The stub, as the engine would not, fails on a first frame of another size. */
+    @Test void theEngineHasTheFirstFrameAtItsOwnSize() throws Exception {
+        assumeTrue(hasFfmpeg(), "no ffmpeg on the PATH");
+        for (boolean twoStage : new boolean[]{false, true}) {
+            String s = call("POST", "/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"x\", \"width\": 144,"
+                    + "\"height\": 128, \"frames\": 9, \"fps\": 8, \"steps\": 1, \"twoStage\": " + twoStage
+                    + ", \"image\": \"" + pngDataUrl(300, 200) + "\"}").body();
+            assertEquals(9L, event(s, "done").get("frames"), s);
+        }
+    }
+
+    /** Two-stage's goes through H.264, as LTX was trained; one pass's doesn't. */
+    @Test void twoStagesFirstFrameIsCompressed() throws Exception {
+        assumeTrue(hasFfmpeg(), "no ffmpeg on the PATH");
+        var noise = new java.awt.image.BufferedImage(256, 256, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        var random = new java.util.Random(1);
+        for (int y = 0; y < 256; y++) for (int x = 0; x < 256; x++) noise.setRGB(x, y, random.nextInt(1 << 24));
+        assertEquals(noise.getRGB(100, 100), server.keyframe(noise, 256, 256, false).getRGB(100, 100));
+        var two = server.keyframe(noise, 128, 128, true);
+        int same = 0;
+        for (int x = 0; x < 256; x++) if (two.getRGB(x, 100) == noise.getRGB(x, 100)) same++;
+        assertTrue(same < 128, same + " of 256 pixels are as they were");
+    }
+
+    /** A phone's picture is turned before its size is looked at: 500x60 stored, 60x500 as it is seen. */
+    @Test void aPicturesExifOrientationIsApplied() throws Exception {
+        var out = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(500, 60, java.awt.image.BufferedImage.TYPE_INT_RGB), "jpg", out);
+        byte[] plain = out.toByteArray(), exif = KeyframeTest.jpeg(false, 6);
+        var turned = new java.io.ByteArrayOutputStream();
+        turned.write(plain, 0, 2);
+        turned.write(exif, 8, exif.length - 8);   // its EXIF segment alone
+        turned.write(plain, 2, plain.length - 2);
+        var r = call("POST", "/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"x\", \"image\": \""
+                + Base64.getEncoder().encodeToString(turned.toByteArray()) + "\"}");
+        assertEquals(400, r.statusCode());
+        assertTrue(r.body().contains("60x500"), r.body());
+    }
+
     @Test void videoWithoutAudioIsAModelOfItsOwn() throws Exception {
         assumeTrue(hasFfmpeg(), "no ffmpeg on the PATH");
         String s = call("POST", "/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"rain\", \"width\": 128,"
@@ -410,7 +468,7 @@ class StudioServerTest {
     }
 
     private Path stillPng() throws Exception {
-        var img = new java.awt.image.BufferedImage(64, 48, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        var img = new java.awt.image.BufferedImage(96, 64, java.awt.image.BufferedImage.TYPE_INT_RGB);
         Path p = dir.resolve("still.png");
         javax.imageio.ImageIO.write(img, "png", p.toFile());
         return p;

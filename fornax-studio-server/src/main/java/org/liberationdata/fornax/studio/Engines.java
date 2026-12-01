@@ -437,6 +437,7 @@ final class Engines {
     /**
      * A step at a time, as the request's schedule has them (its sigmas, then the refine's), then frames of a colour that
      * turns over the clip, marked as a stub, at twice the size when the request refines; a tone under them with audio.
+     * It fails on a first frame that isn't the clip's size (in LTX's multiples of 32), which an engine would scale.
      */
     static Filmmaker stubFilmmaker(boolean audio) {
         return new Filmmaker() {
@@ -448,6 +449,10 @@ final class Engines {
                 for (int s = 1; s <= draft; s++) { pause(60); onStep.step(s, draft, 0.06f); }
                 for (int s = 1; s <= refine; s++) { pause(60); onStep.step(s, refine, 0.06f); }
                 int w = hires ? r.width() * 2 : r.width(), h = hires ? r.height() * 2 : r.height();
+                int k = hires ? 2 : 1, fw = (r.width() + 16) / 32 * 32 * k, fh = (r.height() + 16) / 32 * 32 * k;
+                var first = r.initImage();
+                if (first != null && (first.getWidth() != fw || first.getHeight() != fh)) throw new IllegalArgumentException(
+                        "(stub) the first frame is " + first.getWidth() + "x" + first.getHeight() + ", not " + fw + "x" + fh);
                 List<BufferedImage> frames = new ArrayList<>();
                 for (int i = 0; i < r.frames(); i++) {
                     var img = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
