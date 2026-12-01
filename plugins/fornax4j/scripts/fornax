@@ -1,0 +1,71 @@
+#!/bin/sh
+# Runs the fornax command, and downloads nothing unless told to.
+#   fornax [--allow-downloads] <command> [args]
+# Uses the fornax on PATH if it is new enough, else JBang at a pinned version.
+# Exit 64: neither is available. Exit 65: JBang would have to download Fornax4j first.
+# Java 22+ and the engines' own needs: https://fornax4j.org/docs/guides/cli/
+VERSION=${FORNAX_SKILLS_VERSION:-0.3.2}
+MIN_MAJOR=0 MIN_MINOR=3 MIN_PATCH=1
+
+# A fornax on PATH that runs this script would otherwise ask itself for ever.
+[ -z "$FORNAX_SKILLS_PROBE" ] || exit 64
+
+allow=
+if [ "$1" = --allow-downloads ]; then allow=1; shift; fi
+if [ -n "$allow" ]; then
+  unset HF_HUB_OFFLINE
+else
+  export HF_HUB_OFFLINE=1
+  # JBang's launcher script fetches a JDK or JBang itself with curl or wget, before --offline counts: give those nowhere to go.
+  export https_proxy=http://127.0.0.1:9 http_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 no_proxy= NO_PROXY=
+fi
+
+# "0.3.2" or "0.3.2-SNAPSHOT" is new enough; anything unreadable isn't.
+new_enough() {
+  v=${1%%-*}
+  case "$v" in *[!0-9.]* | '') return 1 ;; esac
+  IFS=. read -r a b c rest <<EOF
+$v
+EOF
+  a=${a:-0} b=${b:-0} c=${c:-0}
+  [ "$a" -gt $MIN_MAJOR ] && return 0
+  [ "$a" -eq $MIN_MAJOR ] || return 1
+  [ "$b" -gt $MIN_MINOR ] && return 0
+  [ "$b" -eq $MIN_MINOR ] && [ "$c" -ge $MIN_PATCH ]
+}
+
+on_path=$(command -v fornax 2>/dev/null)
+if [ -n "$on_path" ] && grep -Eq '^([^#]*[^#[:alnum:]_-])?jbang(\.sh)?["'"'"']?([[:space:]]|$)' "$on_path" 2>/dev/null; then
+  # A launcher that runs JBang, such as `jbang app install` makes: it would fetch the catalogue and jars unasked. The pinned JBang run below replaces it.
+  on_path=
+fi
+if [ -n "$on_path" ]; then
+  found=$(FORNAX_SKILLS_PROBE=1 fornax info 2>/dev/null </dev/null | awk '$1 ~ /^Fornax(4j)?$/ { print $2; exit }')
+  # "(development build)": built from source, which the user chose.
+  if [ "$found" = "(development" ] || new_enough "$found"; then exec fornax "$@"; fi
+  if [ -z "$found" ]; then echo "fornax skills: the fornax on PATH didn't run (try: fornax info); trying JBang" >&2
+  else echo "fornax skills: the fornax on PATH ($found) isn't $MIN_MAJOR.$MIN_MINOR.$MIN_PATCH or newer; trying JBang" >&2; fi
+fi
+
+if command -v jbang >/dev/null 2>&1; then
+  if [ -n "$allow" ]; then
+    exec jbang --java 22+ -R--enable-native-access=ALL-UNNAMED "org.fornax4j:fornax-cli:$VERSION" "$@"
+  fi
+  repo=${JBANG_REPO:-$HOME/.m2/repository}
+  jar=org/fornax4j/fornax-cli/$VERSION/fornax-cli-$VERSION.jar
+  # Maven's settings can put the repository elsewhere; JBang follows them.
+  set_repo=$(awk -F'[<>]' '/<localRepository>/ { print $3; exit }' "$HOME/.m2/settings.xml" 2>/dev/null)
+  case "$set_repo" in '${user.home}'*) set_repo=$HOME${set_repo#'${user.home}'} ;; esac
+  if [ ! -f "$repo/$jar" ] && [ ! -f "$set_repo/$jar" ]; then
+    echo "fornax skills: Fornax4j $VERSION isn't downloaded. Ask first, then: --allow-downloads info" >&2
+    exit 65
+  fi
+  if [ ! -x "$JAVA_HOME/bin/javac" ] && ! command -v javac >/dev/null 2>&1 && [ ! -x "${JBANG_DIR:-$HOME/.jbang}/currentjdk/bin/javac" ]; then
+    echo "fornax skills: JBang would have to download a JDK. Ask first, then: --allow-downloads info" >&2
+    exit 65
+  fi
+  exec jbang --offline --java 22+ -R--enable-native-access=ALL-UNNAMED "org.fornax4j:fornax-cli:$VERSION" "$@"
+fi
+
+echo "fornax skills: no recent fornax and no JBang. See https://fornax4j.org/docs/guides/cli/" >&2
+exit 64

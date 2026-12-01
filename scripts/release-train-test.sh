@@ -5,18 +5,20 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 d=$(mktemp -d); trap 'rm -rf "${d:?}"' EXIT
 F=$d/repos/liberation-data/fornax4j/releases; S=$d/repos/liberation-data/fornax-studio/releases; C=$d/fornax4j/jbang-catalog/HEAD
-mkdir -p "$F" "$S" "$C"
+P=$d/liberation-data/fornax4j/HEAD/plugins/fornax4j/scripts
+mkdir -p "$F" "$S" "$C" "$P"
 ago() { jq -rn --argjson h "$1" '(now - $h * 3600) | floor | todateiso8601'; }
 release() { jq -n --arg t "$1" --arg at "$(ago "$2")" --args '{tag_name: $t, published_at: $at, assets: [$ARGS.positional[] | {name: ., state: "uploaded"}]}' -- "${@:3}"; }
 all=(a.deb a.rpm a.dmg a.zip)
 catalog() { jq -n --args '{aliases: ($ARGS.positional | to_entries | map({key: "a\(.key)", value: {"script-ref": .value}}) | from_entries)}' -- "$@" > "$C/jbang-catalog.json"; }
-set_up() { release v1.2.3 "${1:-25}" > "$F/latest"; release v1.2.3 1 "${all[@]}" > "$S/latest"; catalog org.fornax4j:fornax-cli:1.2.3{,}; }
+plugin() { echo "VERSION=\${FORNAX_SKILLS_VERSION:-$1}" > "$P/fornax"; }
+set_up() { plugin 1.2.3; release v1.2.3 "${1:-25}" > "$F/latest"; release v1.2.3 1 "${all[@]}" > "$S/latest"; catalog org.fornax4j:fornax-cli:1.2.3{,}; }
 expect() {
   local want=$1 text=$2 got=0 out
   out=$(RELEASE_TRAIN_API=file://$d RELEASE_TRAIN_RAW=file://$d "$here/release-train.sh" 2>&1) || got=$?
   [ "$got" = "$want" ] && [[ $out == *"$text"* ]] || { echo "FAILED: expected $want and '$text', got $got: $out"; exit 1; }
 }
-set_up; expect 0 "Studio and the JBang catalog are on it"
+set_up; expect 0 "Studio, the JBang catalog and the skills plugin are on it"
 release v1.2.2 900 "${all[@]}" > "$S/latest"; expect 1 "latest release is v1.2.2"
 set_up 23; release v1.2.2 900 "${all[@]}" > "$S/latest"; expect 0 "still under way"
 for k in 0 1 2 3; do set_up; some=("${all[@]}"); unset "some[$k]"; release v1.2.3 1 "${some[@]}" > "$S/latest"; expect 1 "has no .${all[$k]#a.}"; done
@@ -34,6 +36,12 @@ for c in '{}' '<html>' ''; do set_up 1; echo "$c" > "$C/jbang-catalog.json"; exp
 set_up; jq '(.assets[] | select(.name == "a.dmg")).state = "starter"' "$S/latest" > "$d/broken"; mv "$d/broken" "$S/latest"; expect 1 "has no .dmg"
 set_up 24; catalog org.fornax4j:fornax-cli:1.2.2; expect 1 "24 hours old"
 GRACE_HOURS=48 expect 0 "fails after 48 hours"
+set_up; plugin 1.2.2; expect 1 "skills plugin names 1.2.2"
+set_up 23; plugin 1.2.2; expect 0 "still under way"
+set_up; plugin ''; expect 2 "skills plugin's script isn't as expected"
+set_up; rm "$P/fornax"; expect 2 "skills plugin's script didn't download"
+# the script that is here is one it can read
+cp "$here/../plugins/fornax4j/scripts/fornax" "$P/fornax"; release "v$(sed -n 's/^VERSION=.*:-\(.*\)}$/\1/p' "$P/fornax")" 1 > "$F/latest"; expect 0 ""
 # the token goes to the API, and to nothing else
 mkdir "$d/bin"; printf '#!/bin/sh\necho "$@" >> "%s"; exec "%s" "$@"\n' "$d/curls" "$(command -v curl)" > "$d/bin/curl"; chmod +x "$d/bin/curl"
 set_up; PATH=$d/bin:$PATH GITHUB_TOKEN=fake expect 0 "are on it"
