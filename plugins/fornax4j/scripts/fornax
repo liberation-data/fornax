@@ -2,6 +2,7 @@
 # Runs the fornax command, and downloads nothing unless told to.
 #   fornax [--allow-downloads] <command> [args]
 # Uses the fornax on PATH if it is new enough, else JBang at a pinned version.
+# Never deletes a model: rm is for the user to run. Exit 67: it was asked to.
 # Exit 64: neither is available. Exit 65: JBang would have to download Fornax4j first.
 # Java 22+ and the engines' own needs: https://fornax4j.org/docs/guides/cli/
 VERSION=${FORNAX_SKILLS_VERSION:-0.3.2}
@@ -12,6 +13,10 @@ MIN_MAJOR=0 MIN_MINOR=3 MIN_PATCH=1
 
 allow=
 if [ "$1" = --allow-downloads ]; then allow=1; shift; fi
+if [ "$1" = rm ]; then
+  echo "fornax skills: this never deletes models, whatever was agreed. Give the user the command to run, and don't look for another way" >&2
+  exit 67
+fi
 if [ -n "$allow" ]; then
   unset HF_HUB_OFFLINE
 else

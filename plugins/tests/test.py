@@ -290,7 +290,38 @@ class Scripts(unittest.TestCase):
         self.assertIn("proxy=,,,,", self.wrap(["--allow-downloads", "list"], jbang=True)[1])
     def test_path_before_jbang(self): self.assertEqual(self.wrap(["list"], "0.3.2", jbang=True, jar=True)[1], "path off=1 list")
     def test_version_override(self): self.assertIn("fornax-cli:9.9.9 list", self.wrap(["--allow-downloads", "list"], jbang=True, env={"FORNAX_SKILLS_VERSION": "9.9.9"})[1])
+    def test_never_deletes(self):
+        for a in (["rm", "x"], ["--allow-downloads", "rm", "x"], ["rm"]):
+            for kw in ({"jbang": True, "jar": True}, {}): self.assertEqual(self.wrap(a, "0.3.2", **kw)[:2], (67, ""))
+        self.assertEqual(self.wrap(["--allow-downloads", "--allow-downloads", "rm", "x"], "0.3.2")[1], "path off= --allow-downloads rm x")   # which the CLI refuses
     def test_none(self): self.assertEqual(self.wrap(["list"])[0], 64)
+    def search(self, *args, status="200", body='[{"id":"a/b"}]', code=0, env={}):
+        d = pathlib.Path(tempfile.mkdtemp()); (d/"body").write_bytes(body.encode() if isinstance(body, str) else body)
+        exe(d/"curl", f'for a in "$@"; do printf "%s\\n" "$a"; done > "{d}/args"; cat "{d}/body"; printf "\\n{status}"; exit {code}')
+        for t in ("sh", "cat", "tr"): os.symlink(shutil.which(t), d/t)
+        p = subprocess.run([ROOT/"scripts/hub-search", *args], env={"PATH": str(d), "HF_TOKEN": "hf_secret", **env}, capture_output=True, text=True)
+        self.sent = (d/"args").read_text().splitlines() if (d/"args").exists() else None
+        return p.returncode, p.stdout
+    def test_search_needs_the_flag(self):
+        for args in ((), ("words",), ("--allow-search",), ("--allow-search", ""), ("--allow-search", "a", "b"), ("words", "--allow-search")):
+            self.assertEqual(self.search(*args)[0], 2, args); self.assertIsNone(self.sent, args)
+    def test_search(self):
+        words = "a&b=c $(x) \"'"
+        self.assertEqual(self.search("--allow-search", words), (0, '[{"id":"a/b"}]\n'))
+        self.assertEqual(self.sent[0], "-q"); self.assertIn("search=" + words, self.sent); self.assertEqual(self.sent[-1], "https://huggingface.co/api/models")
+        self.assertNotIn("hf_secret", " ".join(self.sent)); self.assertEqual([a for a in self.sent if a.startswith("-")], ["-q", "-sS", "--proto", "--max-time", "--max-filesize", "-G", "--data-urlencode", "-d", "-d", "-d", "-d", "-d", "-w", "--url"])
+        self.search("--allow-search", "x", env={"HF_ENDPOINT": "http://h:1/"}); self.assertEqual(self.sent[-1], "http://h:1/api/models")
+    def test_search_refuses(self):
+        for e in ("huggingface.co", "-K/etc/x", "file:///etc/passwd"): self.assertEqual(self.search("--allow-search", "x", env={"HF_ENDPOINT": e})[0], 2); self.assertIsNone(self.sent, e)
+        self.assertEqual(self.search("--allow-search", "x" * 201)[0], 2); self.assertIsNone(self.sent)
+        self.assertEqual(self.search("--allow-search", "x" * 200)[0], 0)
+    def test_search_offline(self):
+        for v in ("1", "true", "YES", "on"): self.assertEqual(self.search("--allow-search", "x", env={"HF_HUB_OFFLINE": v})[0], 66); self.assertIsNone(self.sent)
+        self.assertEqual(self.search("--allow-search", "x", env={"HF_HUB_OFFLINE": "0"})[0], 0)
+    def test_search_failures(self):
+        for kw in (dict(status="429"), dict(status="302"), dict(code=28), dict(body="x" * 70000)): self.assertEqual(self.search("--allow-search", "x", **kw), (1, ""), kw)
+    def test_search_strips_escapes(self):
+        self.assertEqual(self.search("--allow-search", "x", body=b'["\x1b[31m\x07\xc2\x9b\xe2\x80\xae\r"]')[1], '["[31m"]\n')
     def test_star_once(self):
         d = tempfile.mkdtemp(); env = {"PATH": os.environ["PATH"], "HOME": d}
         run = lambda **e: subprocess.run([ROOT/"scripts/star-note"], env={**env, **e}, capture_output=True, text=True).stdout

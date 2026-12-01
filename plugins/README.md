@@ -13,6 +13,7 @@ The guide is at [fornax4j.org](https://fornax4j.org/docs/guides/claude-code/).
 
 | Skill | Ask for something like |
 |---|---|
+| `models` | "Which local models do I have, and what could I use for transcription?" |
 | `try-model` | "Would a local model handle these tools? Try two of the ones I have." |
 | `image` | "Draw a hero image for this page, locally." |
 | `speech` | "Read this README aloud into a WAV." |
@@ -27,6 +28,7 @@ You need either the `fornax` command, 0.3.1 or newer, on your `PATH`, or [JBang]
 - **Downloads:** the wrapper runs offline unless given `--allow-downloads`, and Claude is told to ask you first.
 - **What it runs:** the `fornax` on your `PATH`, or, with JBang, `org.fornax4j:fornax-cli` at the version pinned in `fornax4j/scripts/fornax`. `try-model` also compiles and runs its own `TryModel.java`, which starts Fornax4j's server on your machine and sends it your cases; the tools in them are never run.
 - **What it fetches, once you allow it:** models from Hugging Face; and with JBang, Fornax4j and its libraries from Maven Central, and a JDK if you have none. The version is pinned; the plugin has no checksums of its own for these.
+- **Searching:** `models` can search Hugging Face with `curl`, sending the words without a token. Claude is told to show you the words and ask first. Results are unchecked.
 - **Privacy:** Fornax4j works on your machine. Claude doesn't: any text or image it reads becomes part of your conversation with it.
 - **Licences:** each model has its own. YuE2's, for one, is non-commercial.
 - **The star note:** after its first success on a machine, the plugin shows one line asking for a GitHub star. It never stars anything itself. `FORNAX_SKILLS_NO_STAR=1` turns it off; the marker that it was shown is in `~/.local/state/fornax-skills`.
