@@ -87,6 +87,24 @@ class GgufWeightsTest {
         assertEquals(gib, GgufWeights.onGpu(file("m.gguf", 32, 2 * gib + 32, new T("blk.0.a", 0), new T("blk.0.b", gib))));
     }
 
+    /** A mixture of experts has them in tensors that may be over 1 GiB: wanted on the GPU, though not certain to be there. */
+    @Test void whatIsWantedOnTheGpuIsMoreThanWhatIsCertain() throws IOException {
+        long gib = 1L << 30, all = 5 * gib + 96;
+        number("llama.block_count", 1);
+        Path p = file("m.gguf", 32, all, new T("blk.0.a", 0), new T("blk.0.ffn_gate_exps", 64), new T("token_embd.weight", 5 * gib + 64));
+        assertEquals(64, GgufWeights.wanted(p));   // past 4 GiB it may be read as it is used
+        number("llama.block_count", 1);
+        p = file("m.gguf", 32, 4 * gib + 96, new T("blk.0.a", 0), new T("blk.0.ffn_gate_exps", 64), new T("token_embd.weight", 4 * gib + 64));
+        assertEquals(4 * gib + 64, GgufWeights.wanted(p));
+        var gpu = java.util.Optional.of(true);
+        long files = Files.size(p);
+        assertEquals(new Memory.Need(64, files + 300, 4 * gib + 64 + 300), MemoryCheck.need(p, -1, gpu, files, 100, 200));
+        for (int some : new int[]{0, 5}) assertEquals(new Memory.Need(0, files + 300), MemoryCheck.need(p, some, gpu, files, 100, 200));
+        assertEquals(new Memory.Need(0, files + 300), MemoryCheck.need(p, -1, java.util.Optional.empty(), files, 100, 200));
+        Files.writeString(p, "not one");
+        assertEquals(new Memory.Need(0, 307), MemoryCheck.need(p, -1, gpu, 7, 100, 200));   // nothing known of its layers
+    }
+
     @Test void aTypeThatStaysOnTheCpuIsNotCounted() throws IOException {
         for (int type : new int[]{34, 35, 99}) {   // TQ1_0 and TQ2_0, which CUDA and HIP don't run, and one yet to come
             number("llama.block_count", 1);

@@ -94,8 +94,8 @@ class MemoryCheckTest {
     }
 
     @Test void whatIsOverTheCardSaysHowMuchAndWhatMayHappen() {
-        onGpu(30, 32, 32, card(true));
-        assertEquals(List.of("m.gguf may not fit on the graphics card: it wants about 32.0 GB there (the parts), and 8.0 GB is free."
+        onGpu(30, 32, 31, card(true));
+        assertEquals(List.of("m.gguf may not fit on the graphics card: it wants about 31.0 GB there, of 32.0 GB in all (the parts), and 8.0 GB is free."
                 + " What doesn't fit may run from the system's memory, and slower, or not load"), said);
     }
 
@@ -104,6 +104,38 @@ class MemoryCheckTest {
         assertTrue(said.get(0).endsWith("or not load. Whether the GPU has memory of its own couldn't be read: it is taken to"), said.get(0));
         onGpu(6, 8, 8, card(false));
         assertEquals(1, said.size());   // it fits either way
+    }
+
+    @Test void everyNoticeSaysThatACardMayNotBeOne() {
+        onGpu(0, 62, 62, card(false));   // into the reserve
+        onGpu(0, 69, 69, card(false));   // over all that is free
+        MemoryCheck.check("m.gguf", new Memory.Need(60 * GB, 80 * GB), new MemoryCheck.Parts("the parts", 20 * GB), Optional.of(card(false)), said::add);
+        assertTrue(said.get(2).startsWith("m.gguf probably won't fit"), said.get(2));
+        for (String s : said) assertTrue(s.endsWith(". Whether the GPU has memory of its own couldn't be read: it is taken to"), s);
+        assertEquals(3, said.size());
+    }
+
+    @Test void aGpuBesideTheCardThatHasTheSystemsMemoryIsNoRoomOnIt() {
+        onGpu(0, 8, 8, new Memory.Room(70 * GB, 76 * GB, 70 * GB, false, new Memory.Vram(10 * GB, 12 * GB, 6 * GB, true)));
+        assertTrue(said.get(0).contains("it wants about 8.0 GB there, of 8.0 GB in all (the parts), and 6.0 GB is free."), said.get(0));
+    }
+
+    @Test void otherModelsAreWantedOnTheGpuWhole() {
+        assertEquals(new Memory.Need(0, 9, 9), MemoryCheck.need(9));
+    }
+
+    /** With the last 2 GB of the system's: all of them are best left, and the card's aren't. */
+    @Test void whatIsBestLeftIsTheSystemsOwn() {
+        onGpu(0, 9, 7, new Memory.Room(10 * GB, 72 * GB, 10 * GB, false, new Memory.Vram(8 * GB, 8 * GB, 8 * GB, true)));
+        assertEquals(List.of("m.gguf may not fit: it needs about 9.0 GB of memory (the parts), and 10.0 GB is free, of which 2.0 GB is best left"
+                + " for the rest of the machine"), said);
+    }
+
+    @Test void exactlyWhatIsHadBesideTheReserveIsOnlyOverTheCard() {
+        onGpu(0, 60, 60, card(true));
+        assertTrue(said.get(0).startsWith("m.gguf may not fit on the graphics card"), said.get(0));
+        onGpu(0, 68, 68, card(true));   // all that is free: the reserve is why
+        assertTrue(said.get(1).endsWith("68.0 GB is free, of which 8.0 GB is best left for the rest of the machine"), said.get(1));
     }
 
     @Test void overAllThereIsItIsNotTheCardThatIsBlamed() {

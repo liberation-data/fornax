@@ -57,9 +57,17 @@ public final class MemoryCheck {
         long beside = sizes(others), kv = Math.clamp(kvCache.getAsLong(), 0, 1L << 60);
         var parts = parts(files, beside, kv);
         if (!GgufWeights.kvOfEveryLayer(gguf)) parts = new Parts(parts.words(), 0);
-        long layers = atLeast(gpuLayers, gpu, GgufWeights.onGpu(gguf), files);
-        check(gguf.getFileName().toString(), new Memory.Need(layers, files + beside + kv, layers > 0 ? layers + kv : 0), parts, gpu.flatMap(g -> Memory.room(g && gpuLayers != 0)), notice);
+        check(gguf.getFileName().toString(), need(gguf, gpuLayers, gpu, files, beside, kv), parts, gpu.flatMap(g -> Memory.room(g && gpuLayers != 0)), notice);
     }
+
+    /** What a language model takes. What is loaded with it is wanted on the GPU too, and so is its KV cache. */
+    static Memory.Need need(Path gguf, int gpuLayers, Optional<Boolean> gpu, long files, long beside, long kv) {
+        long wanted = atLeast(gpuLayers, gpu, GgufWeights.wanted(gguf), files);
+        return new Memory.Need(atLeast(gpuLayers, gpu, GgufWeights.onGpu(gguf), files), files + beside + kv, wanted > 0 ? wanted + beside + kv : 0);
+    }
+
+    /** What another model takes, for all that is known: all of its files are wanted on the GPU. */
+    static Memory.Need need(long files) { return new Memory.Need(0, files, files); }
 
     /** What refuses: nothing, unless every layer is known to go to the GPU. */
     static long atLeast(int gpuLayers, Optional<Boolean> gpu, long layers, long files) {
@@ -69,7 +77,7 @@ public final class MemoryCheck {
     /** Another model's load, of these files, which is never refused: what is in memory at once is for its engine to say. */
     public static void files(String library, String name, Collection<Path> files, Consumer<String> notice) {
         if (off()) return;
-        check(name, new Memory.Need(0, sizes(files), sizes(files)), new Parts("its files: some may be freed or kept off the GPU, and working memory isn't counted", 0),
+        check(name, need(sizes(files)), new Parts("its files: some may be freed or kept off the GPU, and working memory isn't counted", 0),
                 gpu(library).flatMap(Memory::room), notice);
     }
 
@@ -91,13 +99,17 @@ public final class MemoryCheck {
     }
 
     private static String notice(String name, Memory.Need need, Parts parts, Memory.Room room) {
+        return about(name, need, parts, room) + (room.vram() == null || room.vram().kindRead() ? ""
+                : ". Whether the GPU has memory of its own couldn't be read: it is taken to");
+    }
+
+    private static String about(String name, Memory.Need need, Parts parts, Memory.Room room) {
         boolean probable = probable(need, parts.kv(), room);
         String it = name + (probable ? " probably won't fit: it needs about " : " may not fit: it needs about ") + gb(need.likely()) + " of memory (" + parts.words() + "), and ";
         if (probable) return it + gb(room.free()) + " is free. A smaller model, quant or context needs less";
         if (need.likely() <= room.easily() - room.kept() && room.overCards(need))   // in all there is room: not on the card
-            return name + " may not fit on the graphics card: it wants about " + gb(need.onGpu()) + " there (" + parts.words() + "), and "
-                    + gb(room.vram().cardsFree()) + " is free. What doesn't fit may run from the system's memory, and slower, or not load"
-                    + (room.vram().kindRead() ? "" : ". Whether the GPU has memory of its own couldn't be read: it is taken to");
+            return name + " may not fit on the graphics card: it wants about " + gb(need.onGpu()) + " there, of " + gb(need.likely()) + " in all (" + parts.words() + "), and "
+                    + gb(room.vram().cardsFree()) + " is free. What doesn't fit may run from the system's memory, and slower, or not load";
         boolean limit = room.limited() && need.likely() <= room.free();   // over what is free anyway, it isn't why
         long has = room.limited() && !limit ? room.free() : room.easily();
         return it + gb(has) + " is free"

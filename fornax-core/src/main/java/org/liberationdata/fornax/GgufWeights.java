@@ -37,7 +37,7 @@ final class GgufWeights {
             "gemma3", "gpt-oss");
     private static final int STRING = 8, ARRAY = 9;
     private static final int[] SIZE = {1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8};
-    private static final long MAX_STRING = 1 << 20, MAX_TENSORS = 1 << 20, LARGEST = 1L << 30;
+    private static final long MAX_STRING = 1 << 20, MAX_TENSORS = 1 << 20, LARGEST = 1L << 30, LAZY = 4L << 30;
     private static final Pattern LAYER = Pattern.compile("blk\\.(\\d{1,9})\\..*");
 
     /** Every file of the model gguf is, or is the first of. */
@@ -47,7 +47,12 @@ final class GgufWeights {
     }
 
     /** The bytes; 0 when the files can't be read as a GGUF model's, so nothing is known. */
-    static long onGpu(Path gguf) {
+    static long onGpu(Path gguf) { return onGpu(gguf, LARGEST); }
+
+    /** What is wanted there rather than certain to be: with the tensors up to 4 GiB, as a mixture of experts' are, which most drivers allow. */
+    static long wanted(Path gguf) { return onGpu(gguf, LAZY); }
+
+    private static long onGpu(Path gguf, long largest) {
         try {
             List<Tensor> all = new ArrayList<>();
             long[] layers = new long[4];   // all of them, the last that predict ahead; then kvOfEveryLayer's two
@@ -55,7 +60,7 @@ final class GgufWeights {
             long end = layers[0] - layers[1], bytes = 0;
             for (Tensor t : all) {
                 Matcher m = LAYER.matcher(t.name);
-                if (m.matches() && Long.parseLong(m.group(1)) < end && t.bytes <= LARGEST) bytes += t.bytes;
+                if (m.matches() && Long.parseLong(m.group(1)) < end && t.bytes <= largest) bytes += t.bytes;
             }
             return bytes;
         } catch (IOException | IllegalArgumentException | ArithmeticException e) {

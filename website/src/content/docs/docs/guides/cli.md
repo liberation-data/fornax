@@ -85,7 +85,8 @@ Before a command loads a model, it compares the model's size with the memory tha
   that loads can still run out later.
 - **It may not fit on the graphics card:** beside a card with memory of its own, the two memories are added up for what is
   refused, as what doesn't fit on the card may run from the system's, and slower. A model that wants more than is free on
-  the card has a notice that says so. If the kind of GPU can't be read, it counts as a card, and the notice says that.
+  the card has a notice that says so; with `--gpu-layers` there is none, as what goes there isn't known. If the kind of
+  GPU can't be read, it counts as a card, and any notice says that.
 - **It can't tell:** free GPU memory is read on AMD GPUs on Linux, and on Macs. Elsewhere, or where a
   setting such as `FORNAX_ALLOW_CPU` may keep the model off the GPU, the command says that it couldn't check, and goes on.
 

@@ -177,6 +177,8 @@ class MemoryTest {
         assertEquals(new Memory.Vram(8 * GB, 8 * GB, 8 * GB, false), gpuRoom().vram());
         card(0, 9, 0, 8, 0, 32);   // a format newer than this
         assertFalse(gpuRoom().vram().kindRead());
+        put("sys/class/drm/card0/device/gpu_metrics", 4);   // cut short: the number is shorter than a header
+        assertFalse(gpuRoom().vram().kindRead());
         card(0, 1, 0, 8, 0, 32);
         card(1, 9, 0, 8, 0, 32);
         assertFalse(gpuRoom().vram().kindRead());

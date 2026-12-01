@@ -197,7 +197,7 @@ final class Memory {
 
     /**
      * Whether the GPU's memory is the system's, from the header of the driver's metrics: format 1 is a card's, 2 and 3 an
-     * APU's. Unread, it counts as a card, whose room is the larger.
+     * APU's. Unread, or of another format, it counts as a card, whose room is the larger.
      */
     private static Kind kind(Path dev) {
         try (var in = Files.newInputStream(dev.resolve("gpu_metrics"))) {
