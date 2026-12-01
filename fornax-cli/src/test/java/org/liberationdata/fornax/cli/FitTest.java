@@ -100,6 +100,20 @@ class FitTest {
         });
     }
 
+    /** The model's own context (--ctx 0) has no size to ask the engine for: this library, which can't be loaded, isn't. */
+    @Test void withoutAContextSizeTheKvCacheIsNotAskedFor(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
+        Args args = new Args(List.of(), java.util.Map.of(), java.util.Set.of(), java.util.Map.of());
+        Path lib = java.nio.file.Files.writeString(dir.resolve("fake.so"), "no runtime");
+        String setting = "fornax.fornax_llama.lib", before = System.getProperty(setting);
+        System.setProperty(setting, lib.toString());
+        try {
+            for (int ctx : new int[]{0, -1}) assertDoesNotThrow(() -> Fit.llama(args, Path.of("/no/such.gguf"), null, -1, ctx, to));
+            assertFalse(err.toString().contains("KV cache"), err.toString());
+        } finally {
+            if (before == null) System.clearProperty(setting); else System.setProperty(setting, before);
+        }
+    }
+
     /** fornax server has one line for every pull it makes. */
     @Test void eachSetTooLargeIsNoted() {
         var line = new PullLine(to, false, OptionalLong.of(32_000_000_000L));

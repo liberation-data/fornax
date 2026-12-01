@@ -133,6 +133,17 @@ class GgufWeightsTest {
         }
     }
 
+    /** One of no bytes is where the next begins, and the header doesn't say which of them has the bytes. */
+    @Test void tensorsInOnePlaceAreNotCountedTwice() throws IOException {
+        for (int together : new int[]{2, 3}) {
+            number("llama.block_count", 1);
+            T[] t = new T[together + 1];
+            for (int i = 0; i < together; i++) t[i] = new T("blk.0.a" + i, 0);
+            t[together] = new T("blk.0.b", 96);
+            assertEquals(32, GgufWeights.onGpu(file("m.gguf", 32, 128, t)));
+        }
+    }
+
     @Test void everyFileOfASplitModelIsCounted() throws IOException {
         number("llama.block_count", 2);
         Path first = file("m-00001-of-00002.gguf", 32, 320, new T("blk.0.a", 0));
