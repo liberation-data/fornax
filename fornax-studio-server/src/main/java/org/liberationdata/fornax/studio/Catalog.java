@@ -233,15 +233,16 @@ final class Catalog {
     /**
      * LTX-2.5 through stable-diffusion.cpp, with VideoClip's files: the transformer, Gemma text encoder, video and audio
      * VAEs, and the x2 latent upscaler its two-stage recipe refines with. Sizes are the draft's; two-stage doubles them.
+     * The "twoStage" default says whether the model has that recipe, and "cfgFixed" that it takes no guidance but 1.
      */
     List<Model> videoPresets() {
         String ltx = "Lightricks/LTX-2.5";
         List<Model> out = new ArrayList<>();
         for (String variant : List.of("distilled", "dev")) {
             boolean distilled = variant.equals("distilled");
-            out.add(preset("video:ltx-2.5-" + variant, Kind.video, "LTX-2.5 22B " + variant, "stable-diffusion.cpp",
+            out.add(preset("video:ltx-2.5-" + variant, Kind.video, "LTX-2.5 22B" + (distilled ? " (recommended)" : " dev (experimental)"), "stable-diffusion.cpp",
                     Json.obj("width", 672L, "height", 448L, "frames", 49L, "fps", 24L, "steps", distilled ? 8L : 20L,
-                            "cfg", distilled ? 1.0 : 3.0, "strength", 0.7),
+                            "cfg", distilled ? 1.0 : 3.0, "strength", 0.7, "twoStage", distilled, "cfgFixed", distilled),
                     part("diffusion_model", ltx, "diffusion_models/ltx-2.5-22b-" + variant + "-transformer-comfy-int8-convrot.safetensors"),
                     part("llm", ltx, "text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors"),
                     part("vae", ltx, "vae/ltx-2.5-video-vae-conv-bf16.safetensors"),

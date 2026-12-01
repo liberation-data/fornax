@@ -437,6 +437,69 @@ class StudioServerTest {
         assertTrue(r.body().contains("60x500"), r.body());
     }
 
+    /** The dev model too, beside the distilled one. */
+    private void withDev() throws Exception {
+        put(dir.resolve("hub"), "Lightricks/LTX-2.5", "diffusion_models/ltx-2.5-22b-dev-transformer-comfy-int8-convrot.safetensors");
+    }
+
+    private HttpResponse<String> videoRefused(String model, String rest) throws Exception {
+        return call("POST", "/api/video", "{\"model\": \"video:ltx-2.5-" + model + "\", \"prompt\": \"x\", \"width\": 160, \"height\": 128,"
+                + " \"frames\": 9" + rest + "}");
+    }
+
+    @Test void devHasNoTwoStageRecipe() throws Exception {
+        withDev();
+        var r = videoRefused("dev", ", \"twoStage\": true");
+        assertEquals(400, r.statusCode());
+        assertTrue(r.body().contains("no two-stage recipe"), r.body());
+        assertEquals(false, ((Map<?, ?>) model("video:ltx-2.5-dev").get("defaults")).get("twoStage"));
+        assertEquals(true, ((Map<?, ?>) model("video:ltx-2.5-distilled").get("defaults")).get("twoStage"));
+    }
+
+    @Test void devIsOnePassByDefault() throws Exception {
+        assumeTrue(hasFfmpeg(), "no ffmpeg on the PATH");
+        withDev();
+        String s = videoRefused("dev", ", \"seed\": 3").body();
+        assertEquals(20L, event(s, "progress").get("steps"));   // what reached the engine
+        assertEquals(1L, event(s, "progress").get("stages"));
+        var done = event(s, "done");
+        assertEquals(false, done.get("twoStage"));
+        assertEquals(160L, done.get("width"));   // not refined to twice it
+        assertEquals(20L, done.get("steps"));
+        assertEquals(3.0, done.get("cfg"));
+    }
+
+    @Test void theDistilledModelsGuidanceIsOne() throws Exception {
+        for (String cfg : List.of("3", "1.5", "0")) {
+            var r = videoRefused("distilled", ", \"cfg\": " + cfg);
+            assertEquals(400, r.statusCode(), cfg);
+            assertTrue(r.body().contains("guidance"), r.body());
+        }
+        assumeTrue(hasFfmpeg(), "no ffmpeg on the PATH");
+        var done = event(videoRefused("distilled", ", \"cfg\": 1, \"twoStage\": false").body(), "done");
+        assertEquals(1.0, done.get("cfg"));
+        assertEquals(160L, done.get("width"));
+    }
+
+    /** What Studio's window sends for each model, and the one it sent for dev before it knew. */
+    @Test void theWindowsRequestsForEachRecipe() throws Exception {
+        withDev();
+        for (String audio : List.of("true", "false")) {
+            var old = videoRefused("dev", ", \"cfg\": 3, \"twoStage\": true, \"audio\": " + audio);
+            assertEquals(400, old.statusCode());
+            assertTrue(old.body().contains("distilled model"), old.body());   // what to use instead
+            assertEquals(400, videoRefused("distilled", ", \"cfg\": 3, \"twoStage\": false, \"audio\": " + audio).statusCode());
+        }
+        assumeTrue(hasFfmpeg(), "no ffmpeg on the PATH");
+        var two = event(videoRefused("distilled", ", \"cfg\": 1, \"twoStage\": true").body(), "done");
+        assertEquals(true, two.get("twoStage"));
+        assertEquals(320L, two.get("width"));
+        String s = videoRefused("dev", ", \"cfg\": 2.5, \"steps\": 4, \"twoStage\": false, \"audio\": false").body();
+        assertEquals(4L, event(s, "progress").get("steps"));
+        assertEquals(2.5, event(s, "done").get("cfg"));   // only the distilled model's guidance is fixed
+        assertEquals(false, event(s, "done").get("audio"));
+    }
+
     @Test void videoWithoutAudioIsAModelOfItsOwn() throws Exception {
         assumeTrue(hasFfmpeg(), "no ffmpeg on the PATH");
         String s = call("POST", "/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"rain\", \"width\": 128,"

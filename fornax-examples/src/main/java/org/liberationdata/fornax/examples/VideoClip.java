@@ -15,6 +15,7 @@ import java.util.Map;
  *   [-Dsong=song.wav -Dsong.start=48]
  * -Drecipe=two-stage is the ComfyUI "Image to Video (LTX-2.5)" recipe Endless Country used: a draft at width x height
  * with 8 manual sigmas and the first frame at strength 0.7, the x2 latent upscaler, then a refine at twice the size.
+ * Its sigmas are the distilled model's, so it is refused with -Dmodel=dev.
  * Files: from -Dltx.dir=<folder with diffusion_models/ text_encoders/ vae/> when there, else the Hugging Face cache.
  * Needs ffmpeg on the PATH to write the .mp4 (frames and audio are kept beside it either way).
  */
@@ -28,6 +29,10 @@ public class VideoClip {
         Path out = Path.of(args[0]);
         String prompt = args[1];
         String variant = System.getProperty("model", "distilled");
+        if (variant.equals("dev") && "two-stage".equals(System.getProperty("recipe"))) {
+            throw new IllegalArgumentException("two-stage's steps are the distilled model's, and can leave dev's clip unfinished:"
+                    + " leave -Drecipe out, or use -Dmodel=distilled");
+        }
         String dir = System.getProperty("ltx.dir");
         var cfg = DiffusionModel.Config.builder()
                 .diffusionModel(file(dir, "diffusion_models/ltx-2.5-22b-" + variant + "-transformer-comfy-int8-convrot.safetensors"))
