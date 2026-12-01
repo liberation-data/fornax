@@ -9,8 +9,8 @@ export default defineConfig({
     integrations: [
         starlight({
             title: 'fornax4j',
-            description: 'How to call open models from Java with Fornax: language models, vision, speech, images, video and songs, in-process on your GPU.',
-            logo: { src: './src/assets/logo.png', alt: 'Fornax' },
+            description: 'How to call open models from Java with Fornax4j: language models, vision, speech, images, video and songs, in-process on your GPU.',
+            logo: { src: './src/assets/logo.png', alt: 'Fornax4j' },
             favicon: '/favicon-64.png',
             social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/liberation-data/fornax4j' }],
             editLink: { baseUrl: 'https://github.com/liberation-data/fornax4j/edit/main/website/' },

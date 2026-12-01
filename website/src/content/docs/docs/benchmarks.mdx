@@ -1,6 +1,6 @@
 ---
 title: Benchmarks
-description: Fornax against each engine's own tool (llama-bench, sd-cli) on the same files and settings, against ComfyUI for songs, and its GPU backends (Vulkan, HIP, Metal) against each other, with the command behind every figure.
+description: Fornax4j against each engine's own tool (llama-bench, sd-cli) on the same files and settings, against ComfyUI for songs, and its GPU backends (Vulkan, HIP, Metal) against each other, with the command behind every figure.
 ---
 
 import BenchTable from '../../../components/docs/BenchTable.astro';
@@ -8,7 +8,7 @@ import data from '../../../data/benchmarks.json';
 import BackendTable from '../../../components/docs/BackendTable.astro';
 import xbackends from '../../../data/backends.json';
 
-Fornax runs each engine in-process, through Java's FFM API. These figures measure what that costs, and how its GPU
+Fornax4j runs each engine in-process, through Java's FFM API. These figures measure what that costs, and how its GPU
 backends compare:
 - **Against the engine's own tool:** the same engine, at the same pinned commit and backend, run through its own
   command-line tool on the same model files and settings.
@@ -27,8 +27,8 @@ Engines: llama.cpp <code>{data.machine['llama.cpp']}</code>, stable-diffusion.cp
 
 <BenchTable id="chat" />
 
-Through Fornax, llama.cpp runs nearly as fast as it does in its own benchmark: the first token arrives about 5% later
-(0.31 s against 0.29 s), and generation is within 3% of it. Fornax's peak memory is a little higher because the model
+Through Fornax4j, llama.cpp runs nearly as fast as it does in its own benchmark: the first token arrives about 5% later
+(0.31 s against 0.29 s), and generation is within 3% of it. Fornax4j's peak memory is a little higher because the model
 loads with a 4096-token context, where llama-bench sizes its own to the test.
 
 ## Serving many clients
@@ -55,11 +55,11 @@ At 4 clients the median wait for the first token was 0.66 s, against 0.35 s in-p
 
 <BenchTable id="songs" />
 
-ACE-Step makes a song about 1.6 times as fast in Fornax warm, and 2.6 times cold, with the GGUF Q8_0 weights. YuE2 is
+ACE-Step makes a song about 1.6 times as fast in Fornax4j warm, and 2.6 times cold, with the GGUF Q8_0 weights. YuE2 is
 even when cold and about 14% slower warm. The weights and backends differ between the two sides, so these figures don't
 say which part of the difference comes from where.
 
-| | Fornax | ComfyUI |
+| | Fornax4j | ComfyUI |
 |---|---|---|
 | ACE-Step 1.5 | <audio controls preload="none" src="/benchmarks/acestep-fornax.mp3"></audio> | <audio controls preload="none" src="/benchmarks/acestep-comfyui.mp3"></audio> |
 | YuE2 | <audio controls preload="none" src="/benchmarks/yue2-fornax.mp3"></audio> | <audio controls preload="none" src="/benchmarks/yue2-comfyui.mp3"></audio> |
@@ -98,7 +98,7 @@ that, they are different texts.
 <BackendTable id="image" />
 
 On the same GPU, HIP makes the image about 4 times as fast as Vulkan (36.0 s against 135.0 s warm). The slowness is
-stable-diffusion.cpp's Vulkan backend, not Fornax: its own `sd-cli` takes about as long on Vulkan (132.1 s cold, under
+stable-diffusion.cpp's Vulkan backend, not Fornax4j: its own `sd-cli` takes about as long on Vulkan (132.1 s cold, under
 [Images](#images) above). Metal takes 181.8 s on the M2 Max. Each backend repeats its own image pixel for pixel. The
 three images share a composition, but they differ in the details: Metal's is closer to Vulkan's (27.7 dB) than HIP's is
 (23.4 dB). Left to right: Vulkan, HIP, Metal.
@@ -118,7 +118,7 @@ compares sample by sample (1 is the same signal), and the spectrum figure compar
 
 Every backend repeats its song, in one process and from one process to the next. Vulkan's second song once parted from
 its first at code 3 (HIP's could too, with another request): acestep.cpp left the last song in the LM's cache, and
-flash attention on the GPU rounds differently over it, masked though it is. Fornax now clears the cache between songs
+flash attention on the GPU rounds differently over it, masked though it is. Fornax4j now clears the cache between songs
 ([#171](https://github.com/liberation-data/fornax4j/issues/171)).
 
 ### Video
@@ -182,8 +182,8 @@ repeated exactly, and its first song was the same in the runs checked.
 
 ## Running them yourself
 
-Build the reference tools from the same sources as Fornax, with the same backend. `native/build.sh` checks each engine
-out at its pin in `native/engines.properties` under `engines-src/`, with Fornax's patches in `native/patches` applied,
+Build the reference tools from the same sources as Fornax4j, with the same backend. `native/build.sh` checks each engine
+out at its pin in `native/engines.properties` under `engines-src/`, with Fornax4j's patches in `native/patches` applied,
 and needs the same toolchain (for Vulkan: the Vulkan headers, `glslc` and SPIRV-Headers; see
 [Choosing a GPU backend](/docs/guides/gpu-backends/#vulkan)). Build `llama-bench` and `sd-cli` from those checkouts,
 then run the benchmarks:

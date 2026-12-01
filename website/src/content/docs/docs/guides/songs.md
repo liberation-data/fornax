@@ -3,7 +3,7 @@ title: Songs
 description: Generate songs with vocals and lyrics from Java with ACE-Step 1.5 (acestep.cpp) and YuE2 (yue2.cpp).
 ---
 
-Fornax has two song models, each through its own engine: **ACE-Step 1.5** (`fornax-acestep`, through acestep.cpp) and
+Fornax4j has two song models, each through its own engine: **ACE-Step 1.5** (`fornax-acestep`, through acestep.cpp) and
 **YuE2** (`fornax-yue2`, through yue2.cpp). Both take the engine's own JSON request and return 48 kHz stereo `Audio`.
 
 The request formats are the engines' own, so their READMEs are the full reference:

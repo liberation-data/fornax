@@ -3,12 +3,12 @@ title: Downloading models
 description: Pull a model's files into the Hugging Face cache, find weights you already have in a ComfyUI folder, see what is on disk, and evict what you no longer need.
 ---
 
-A Fornax model is often several files. FLUX.2 [klein] is a diffusion model, a VAE and a text encoder, from three
+A Fornax4j model is often several files. FLUX.2 [klein] is a diffusion model, a VAE and a text encoder, from three
 Hugging Face repos; LTX-2.5 is five files. `FornaxHub`, in `fornax-core`, handles a model's files as one **model set**:
 it downloads what is missing, finds what is already on the machine, reports what is there, and removes it again.
 
 Files go into the Hugging Face cache, in the layout `huggingface_hub` uses. `hf`, transformers and diffusers see what
-Fornax downloads, and Fornax sees what they download. Nothing is stored twice.
+Fornax4j downloads, and Fornax4j sees what they download. Nothing is stored twice.
 
 ## From the command line
 
@@ -88,7 +88,7 @@ A pull:
 - **waits for another pull of the same file.** Each file is downloaded under a lock file,
   `.locks/models--org--name/<hash>.lock` in the cache. A second pull of the same file, from another thread or another
   process, waits until the first finishes and then uses its file. It does not download the file a second time.
-  `hf download` uses the same lock file but a different kind of lock, so the lock does not hold between Fornax and `hf`:
+  `hf download` uses the same lock file but a different kind of lock, so the lock does not hold between Fornax4j and `hf`:
   don't download the same file with both at once.
 - **sends a token for gated repos.** See [Gated repos](#gated-repos).
 
@@ -173,7 +173,7 @@ are set, all their folders are searched, in the order named here.
 export FORNAX_MODEL_DIRS=~/ComfyUI/models:/mnt/models
 ```
 
-For a part whose file is `split_files/vae/flux2-vae.safetensors`, Fornax looks in each folder for:
+For a part whose file is `split_files/vae/flux2-vae.safetensors`, Fornax4j looks in each folder for:
 
 1. `split_files/vae/flux2-vae.safetensors`, the file's path in the repo;
 2. `vae/flux2-vae.safetensors`, the same path without the `split_files/` prefix that Comfy-Org's repos use;
@@ -181,24 +181,24 @@ For a part whose file is `split_files/vae/flux2-vae.safetensors`, Fornax looks i
    and `checkpoints/` for a diffusion model; `text_encoders/` and `clip/` for a text encoder; `vae/` for a VAE;
    `latent_upscale_models/` for an upscaler; `loras/` for a LoRA.
 
-A folder that contains a `models/` directory (the ComfyUI folder itself) is searched there too. Fornax only reads model
+A folder that contains a `models/` directory (the ComfyUI folder itself) is searched there too. Fornax4j only reads model
 folders. It never writes to them or deletes anything from them.
 
 ## Gated repos
 
 Some repos, such as `Lightricks/LTX-2.5`, ask you to accept their terms before you can download from them. Accept the
 terms on the repo's page while signed in to Hugging Face, then create a token (Settings, Access Tokens; read access is
-enough). Give the token to Fornax in one of these ways:
+enough). Give the token to Fornax4j in one of these ways:
 
-- set `HF_TOKEN` (or `HUGGING_FACE_HUB_TOKEN`, its older name, which Fornax reads after it, as `hf` does);
-- run `hf auth login`, which saves it where Fornax looks for it (`HF_TOKEN_PATH`, else `$HF_HOME/token`, else
+- set `HF_TOKEN` (or `HUGGING_FACE_HUB_TOKEN`, its older name, which Fornax4j reads after it, as `hf` does);
+- run `hf auth login`, which saves it where Fornax4j looks for it (`HF_TOKEN_PATH`, else `$HF_HOME/token`, else
   `$XDG_CACHE_HOME/huggingface/token`, else `~/.cache/huggingface/token`);
 - pass it to the builder: `FornaxHub.builder().token("hf_...").build()`, or `.token("hf_...", "the app's settings")` to name
   where it came from.
 
 Without a token, or with a token that has not accepted the terms, the pull fails with `HubException` (reason
 `ACCESS_DENIED`). The message names the repo and the page where you accept its terms, and where the token came
-from, if one was sent and Fornax knows. `ModelSet.gated()` tells an app
+from, if one was sent and Fornax4j knows. `ModelSet.gated()` tells an app
 in advance which models need a token.
 
 The token is sent to the Hub's own host only. It is not sent to the CDN that the Hub redirects downloads to.
@@ -227,7 +227,7 @@ When a repo has no snapshots or blobs left, its folder is removed. Files in mode
 
 ## The catalogue
 
-`ModelCatalog` lists the models Fornax's examples, the CLI and Fornax Studio use, so that all of them offer the same
+`ModelCatalog` lists the models Fornax4j's examples, the CLI and Fornax Studio use, so that all of them offer the same
 models with the same files:
 
 | Kind | Sets |

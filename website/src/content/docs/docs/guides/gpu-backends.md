@@ -1,9 +1,9 @@
 ---
 title: Choosing a GPU backend
-description: Build Fornax's engines for Vulkan, HIP (ROCm), CUDA, Metal or the CPU, and the settings that matter on each.
+description: Build Fornax4j's engines for Vulkan, HIP (ROCm), CUDA, Metal or the CPU, and the settings that matter on each.
 ---
 
-Fornax's Java code is the same for every GPU. The backend is chosen when you build the native libraries: each build
+Fornax4j's Java code is the same for every GPU. The backend is chosen when you build the native libraries: each build
 goes to its own folder, `build/native/<os>-<arch>-<backend>/`, and your app loads whichever folder you point it at.
 
 ```sh
@@ -29,7 +29,7 @@ add `-Pfornax.backend=hip` (or `cuda`, `metal`, `cpu`) to a Gradle command, or c
 
 | Backend | GPUs | State |
 |---|---|---|
-| [Vulkan](#vulkan) | AMD, Intel, NVIDIA | the backend Fornax is developed and tested on |
+| [Vulkan](#vulkan) | AMD, Intel, NVIDIA | the backend Fornax4j is developed and tested on |
 | [HIP (ROCm)](#hip-rocm) | AMD | passes the test suite nightly on the Radeon 8060S; makes images and LTX video faster than Vulkan ([Benchmarks](/docs/benchmarks/#across-backends)) |
 | [CUDA](#cuda) | NVIDIA | builds from the same script; not tested yet |
 | [Metal](#metal) | Macs | passes the test suite nightly on an M2 Max; chat, images and songs [benchmarked](/docs/benchmarks/#across-backends); LTX video doesn't fit 32 GB |
@@ -50,7 +50,7 @@ native/build.sh vulkan
 Everything on the [Introduction](/docs/#status)'s results table ran on Vulkan, on an AMD Radeon 8060S.
 
 **Running it** needs your GPU's Vulkan driver and the Vulkan loader. Desktop Linux usually has both; see
-[Installing GPU drivers](/docs/gpu-drivers/) if not. Fornax won't quietly fall back to the CPU: with no GPU it stops and
+[Installing GPU drivers](/docs/gpu-drivers/) if not. Fornax4j won't quietly fall back to the CPU: with no GPU it stops and
 says what to install.
 
 **The driver's compute timeout.** A GPU driver resets a GPU that runs one piece of work for too long. ggml's Vulkan
@@ -84,7 +84,7 @@ embeddings, reranking and Demucs. A borderline rerank score (near 0.5) moves by 
 document alone and in a batch, on HIP as in llama.cpp's own `llama-embedding`; decided scores and the ranking hold
 ([#80](https://github.com/liberation-data/fornax4j/issues/80)).
 
-What Fornax has learned on HIP so far, with LTX-2.5 video on the 8060S:
+What Fornax4j has learned on HIP so far, with LTX-2.5 video on the 8060S:
 
 - **No compute timeout.** ROCm work goes through user queues that the driver's compute timeout doesn't cover, so the
   long clips that lose the device on Vulkan finish on HIP.
@@ -92,7 +92,7 @@ What Fornax has learned on HIP so far, with LTX-2.5 video on the 8060S:
   first step).
 - **GPU graphs are off.** ggml can capture its work as a HIP graph, and ROCm schedules one recursively, a stack frame
   per node. On a JVM thread, whose stack is smaller than a command-line tool's 8 MB main thread, that overflowed and
-  crashed during LTX's text encoding. So Fornax sets `GGML_CUDA_DISABLE_GRAPHS=1` before the first engine loads. Turn
+  crashed during LTX's text encoding. So Fornax4j sets `GGML_CUDA_DISABLE_GRAPHS=1` before the first engine loads. Turn
   graphs back on with `-Dfornax.gpu.graphs=true`.
 
 ## CUDA
@@ -103,7 +103,7 @@ For NVIDIA GPUs. Building needs the CUDA toolkit (with cuBLAS) at `CUDA_PATH`:
 native/build.sh cuda
 ```
 
-`-Dfornax.gpu.graphs` applies to CUDA too: Fornax turns ggml's CUDA graphs off by default, as on HIP. Whether CUDA
+`-Dfornax.gpu.graphs` applies to CUDA too: Fornax4j turns ggml's CUDA graphs off by default, as on HIP. Whether CUDA
 needs that hasn't been tested; `-Dfornax.gpu.graphs=true` turns them back on.
 
 ## Metal
@@ -117,7 +117,7 @@ native/build.sh metal
 
 The libraries are `.dylib`s, in `build/native/macos-arm64-metal/` on Apple silicon.
 
-Fornax's test suite passes on Metal on an Apple M2 Max with 32 GB (macOS 27.2) every night, with every layer on the
+Fornax4j's test suite passes on Metal on an Apple M2 Max with 32 GB (macOS 27.2) every night, with every layer on the
 GPU: chat, vision, embeddings and reranking, speech, transcription, stem separation, FLUX.2 [klein] images and
 upscaling, isolated workers and Dispatch. A borderline reranker score differs from Vulkan's by about 0.05, as kernels
 do; the ranking is the same. Songs (ACE-Step, YuE2) and video haven't been run on a Mac yet.
@@ -134,7 +134,7 @@ native/build.sh cpu
 
 ## Settings, at a glance
 
-Fornax passes these to the engines as environment variables before the first engine loads. A variable you set
+Fornax4j passes these to the engines as environment variables before the first engine loads. A variable you set
 yourself always wins.
 
 | Setting | Default | Effect |
@@ -149,7 +149,7 @@ And these the engines read themselves:
 | `FORNAX_VERBOSE` | unset | `1` shows the engines' own logs; `debug` (for stable-diffusion.cpp) shows everything |
 | `FORNAX_ACESTEP_VAE_CHUNK` | `512` | frames per ACE-Step VAE decode tile; smaller means shorter GPU dispatches |
 | `GGML_VK_MAX_NODES_PER_SUBMIT` | 100 | as `-Dfornax.vulkan.maxNodesPerSubmit` |
-| `GGML_CUDA_DISABLE_GRAPHS` | `1` (set by Fornax) | as `-Dfornax.gpu.graphs` |
+| `GGML_CUDA_DISABLE_GRAPHS` | `1` (set by Fornax4j) | as `-Dfornax.gpu.graphs` |
 
 Where your app finds the libraries (`-Dfornax.library.path` and the rest) is on
 [Getting started](/docs/getting-started/#in-your-own-application).

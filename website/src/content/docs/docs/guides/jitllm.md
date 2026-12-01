@@ -5,7 +5,7 @@ description: Run GGUF language and embedding models on the GPU through jitllm, a
 
 [jitllm](https://github.com/beehive-lab/jitllm) is an inference engine written in Java. Its GPU kernels are Java code
 that [TornadoVM](https://github.com/beehive-lab/TornadoVM) compiles at run time for CUDA, OpenCL or Metal, so the same
-jar runs on NVIDIA, AMD, Intel and Apple GPUs with no native build. Fornax offers it as a second engine for language
+jar runs on NVIDIA, AMD, Intel and Apple GPUs with no native build. Fornax4j offers it as a second engine for language
 and embedding models, next to llama.cpp: `fornax-jitllm`'s `JitLlmModel` takes the same `Message`s and `Options` as
 `LlamaModel` and gives the same `Result`, and `fornax chat` and `fornax server` take `--engine jitllm`.
 
@@ -21,7 +21,7 @@ export TORNADOVM_HOME=~/.sdkman/candidates/tornadovm/current
 $TORNADOVM_HOME/bin/tornado --devices      # your GPU should be listed
 ```
 
-Fornax finds the SDK through `TORNADOVM_HOME` (or `-Dfornax.tornadovm.home`). Without one, a jitllm command says so
+Fornax4j finds the SDK through `TORNADOVM_HOME` (or `-Dfornax.tornadovm.home`). Without one, a jitllm command says so
 before it downloads anything.
 
 ## From Java
@@ -39,11 +39,11 @@ try (var llm = new JitLlmModel("unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M")) { 
 TornadoVM needs JVM options of its own. A JVM started with the SDK's `tornado-argfile`,
 `--add-modules jdk.incubator.vector`, `-Duse.tornadovm=true` and `-Dtornado.tvm.maxbytecodesize=65536` runs the model
 in-process. Any other JVM, such as a plain `java` or `./gradlew run`, runs it in a
-[worker process](/docs/guides/isolation/) that Fornax starts with those options. A worker also keeps a crash in the
+[worker process](/docs/guides/isolation/) that Fornax4j starts with those options. A worker also keeps a crash in the
 GPU driver from taking your app down with it.
 
 TornadoVM's device memory budget is 14 GB, as for the `jitllm` command. Set `-Dtornado.device.memory=8GB` (or another
-size) on the JVM that runs Fornax to change it; a worker takes it from there.
+size) on the JVM that runs Fornax4j to change it; a worker takes it from there.
 
 ## From the command line
 

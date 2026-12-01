@@ -29,7 +29,7 @@ try (var stt = new WhisperModel(WhisperModel.Weights.LARGE_V3_TURBO)) {
 }
 ```
 
-Any `Audio` works: Fornax mixes it to mono and resamples it to Whisper's 16 kHz. `Audio.readWav` reads 8, 16, 24 and
+Any `Audio` works: Fornax4j mixes it to mono and resamples it to Whisper's 16 kHz. `Audio.readWav` reads 8, 16, 24 and
 32-bit PCM and float WAV files. For MP3 and other formats, convert first (`ffmpeg -i in.mp3 in.wav`). If you already
 have 16 kHz mono samples, pass the `float[]` straight to `transcribe(pcm, options, listener)`.
 
@@ -55,13 +55,13 @@ Files.writeString(Path.of("talk.words.tsv"), t.wordsTsv()); // start <TAB> end <
 
 ## How words are timed
 
-Whisper itself predicts timestamps only every few seconds. Fornax times each word in two steps:
+Whisper itself predicts timestamps only every few seconds. Fornax4j times each word in two steps:
 
 1. **DTW alignment.** A few of the decoder's attention heads line text up with audio. whisper.cpp runs dynamic time
    warping over them, which puts each token on a 20 ms audio frame. A word starts at its first token and ends where the
    next word starts. Every `Weights` entry knows its model's alignment heads.
 2. **Onto the voice.** Alignment drifts at pauses: a word after a pause starts a little late, and the word before a
-   pause would run on into it. Where the audio has silence (35 dB below its loud level), Fornax moves a word's start to
+   pause would run on into it. Where the audio has silence (35 dB below its loud level), Fornax4j moves a word's start to
    where the voice starts and its end to where the voice stops. Speech over music, with no silence, is left as DTW
    placed it.
 
@@ -80,12 +80,14 @@ new WhisperModel("/models/ggml-small.bin", WhisperModel.Alignment.SMALL, false);
 ```
 
 On a machine with no GPU, running on the CPU also needs `-Dfornax.allowCpu=true` (or `FORNAX_ALLOW_CPU=true`): otherwise
-Fornax refuses to load its GPU build there ([Fornax says it found no GPU](/docs/gpu-drivers/#fornax-says-it-found-no-gpu)).
+Fornax4j refuses to load its GPU build there ([Fornax says it found no GPU](/docs/gpu-drivers/#fornax-says-it-found-no-gpu)).
 
-DTW needs whisper.cpp's flash attention off, so Fornax turns it off for a model with alignment heads. That costs some
+DTW needs whisper.cpp's flash attention off, so Fornax4j turns it off for a model with alignment heads. That costs some
 speed: about 50% longer than without DTW in the test above.
 
-## The models Fornax knows by name
+<a id="the-models-fornax-knows-by-name"></a>
+
+## The models Fornax4j knows by name
 
 `WhisperModel.Weights` names the files from whisper.cpp's own repository on Hugging Face (`ggerganov/whisper.cpp`).
 `new WhisperModel(Weights)` finds the file in the Hugging Face cache; if it isn't there, it fails with the
@@ -153,7 +155,7 @@ for the next window.
 
 Voice activity detection (VAD) fixes this at the source. [Silero VAD](https://github.com/snakers4/silero-vad) finds the
 speech first, and Whisper hears only that: the speech segments joined, with 0.1 s of silence between them. Times in
-the `Transcript` are still on the original audio. Fornax maps the DTW word times back itself, because whisper.cpp maps
+the `Transcript` are still on the original audio. Fornax4j maps the DTW word times back itself, because whisper.cpp maps
 only its own timestamps. The VAD model is under 1 MB and runs on the CPU:
 
 ```sh
@@ -294,7 +296,7 @@ at `audioSampleRate()` (for instance 5 samples at 44.1 kHz), which llama.cpp can
 
 ### Against Whisper
 
-The seven clips of narration in Fornax's explainer video (2.2 minutes, 336 words of synthesized American English) were
+The seven clips of narration in Fornax4j's explainer video (2.2 minutes, 336 words of synthesized American English) were
 transcribed with each model and scored against their scripts: word error rate in lower case, without punctuation. The
 scripts spell names as the voice says them ("Comfy U.I.", "Embaybel", "four J dot org"), and no model writes "Fornax"
 as it should, so about half of every model's errors are names. Times are per clip, warm, without loading; Radeon
@@ -310,7 +312,7 @@ as it should, so about half of every model's errors are names. Times are per cli
 Whisper stays the default: it is as accurate here, and it times every word. Qwen3-ASR 0.6B is about twice as fast, but
 more of its errors are ordinary words ("a plain negative call", "stall the GPU"), where Whisper's are mostly names;
 Whisper, though, dropped the last sentence of the final clip. Whisper's times include its DTW word timing, which costs
-it about a third (see [How words are timed](#how-words-are-timed)). On the same files, Fornax's Qwen3-ASR transcripts
+it about a third (see [How words are timed](#how-words-are-timed)). On the same files, Fornax4j's Qwen3-ASR transcripts
 are the same as `llama-mtmd-cli`'s at temperature 0. To rerun the comparison, from the repository root, with ffmpeg
 on the `PATH` and the models downloaded:
 

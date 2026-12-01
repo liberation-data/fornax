@@ -34,9 +34,11 @@ lists them.
 `Audio` is stereo float PCM in [-1, 1] (`left`, `right`, `sampleRate`); a mono model plays on both sides.
 `writeWav` writes a 16-bit stereo WAV.
 
-## The models Fornax knows by name
+<a id="the-models-fornax-knows-by-name"></a>
 
-`TtsModel.Weights` names the models Fornax has been tried with, with their Hugging Face repository and files.
+## The models Fornax4j knows by name
+
+`TtsModel.Weights` names the models Fornax4j has been tried with, with their Hugging Face repository and files.
 `new TtsModel(Weights)` finds both files in the Hugging Face cache; if they aren't there, it fails with the
 `hf download` command that fetches them. `Weights.named("zonos3")` finds one by name, and `downloaded()` says whether
 its files are there.
@@ -132,7 +134,7 @@ Audio all = tts.speak("A longer passage to read aloud.", null,
 whole text in one step, streams a single chunk, so it has nothing to stop). If the callback throws, speech stops and
 `speak` throws that exception. `speakAsync` runs on the model's own thread and returns a `CompletableFuture`, with or
 without a `Flow.Subscriber` for the chunks: see [Threading](/docs/guides/threading/). Without a callback, `speak`
-runs exactly as llama.cpp's `llama-tts` does. At the same seed, Fornax's output matches `llama-tts` to within 16-bit
+runs exactly as llama.cpp's `llama-tts` does. At the same seed, Fornax4j's output matches `llama-tts` to within 16-bit
 rounding for Kokoro, ZONOS3 and LFM3-Audio.
 
 ## Try it
