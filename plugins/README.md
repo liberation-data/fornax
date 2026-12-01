@@ -7,6 +7,8 @@ claude plugin marketplace add liberation-data/fornax4j --sparse .claude-plugin p
 claude plugin install fornax4j@fornax4j
 ```
 
+The guide is at [fornax4j.org](https://fornax4j.org/docs/guides/claude-code/).
+
 `--sparse` fetches only the plugin's folders. Without it, you get the whole repository, website and videos included.
 
 | Skill | Ask for something like |

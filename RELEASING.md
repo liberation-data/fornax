@@ -22,9 +22,10 @@ messages until the release that has them is on Maven Central and its advisory is
 | 11 | **Main** goes to the next `-SNAPSHOT` (with step 10) | | |
 | 12 | **The train check:** `scripts/release-train.sh` | it says Studio, the catalog and the skills plugin are on the version (it doesn't look at the site or the docs; GitHub caches the plugin's and the catalog's files for 5 minutes). It also runs daily, and fails if one of them is behind for more than a day | |
 
-The skills plugin is published by merging: people who install it get what is on main. So it names a version only once that
-is on Maven Central, and not at the freeze. It
-names final versions only. Its workflow isn't a required check, so look that it passed.
+The skills plugin is published by merging: people who install it get what is on main. So it names a version only once
+that is on Maven Central, and not at the freeze. It names final versions only. Its workflow isn't a required check, so
+look that it passed. A security release also raises `MIN_MAJOR`, `MIN_MINOR` and `MIN_PATCH` in the same file and step:
+a `fornax` on PATH from that version up is used as it is, whatever `VERSION` says.
 
 Report what was run, what was only read, and what was neither. Hold the release on any of them that doesn't come out as
 written.
