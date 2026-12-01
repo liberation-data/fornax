@@ -152,7 +152,11 @@ final class Search {
     /** The body of a 200. The whole answer is in time or it fails: the client's own timeout ends at the headers. */
     private String get(URI uri) throws IOException {
         HttpClient http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).connectTimeout(timeout).build();
-        HttpRequest req = HttpRequest.newBuilder(uri).header("User-Agent", "fornax").timeout(timeout).build();
+        HttpRequest req;
+        try { req = HttpRequest.newBuilder(uri).header("User-Agent", "fornax").timeout(timeout).build(); }
+        catch (IllegalArgumentException e) {   // its message quotes the address, and a host it can't read is null
+            throw new HubException(Reason.PROTOCOL, null, "Fornax can't search at the HF_ENDPOINT address: it needs http:// or https://, and a host name without underscores");
+        }
         long end = System.nanoTime() + timeout.toNanos();
         HttpResponse<InputStream> r;
         try { r = http.send(req, HttpResponse.BodyHandlers.ofInputStream()); }

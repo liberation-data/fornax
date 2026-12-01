@@ -106,6 +106,15 @@ class SearchTest {
         assertEquals(Search.LIMIT, search(false, Duration.ofSeconds(20)).hub("x").size());
     }
 
+    @Test void anAddressThatCannotBeUsedIsNotQuoted() {
+        for (String s : List.of("http://name:secret@my_hub:8080", "https://my_hub/secret", "http:///secret", "ftp://secret.example")) {
+            Search search = new Search(URI.create(s), false, Duration.ofSeconds(20), new PrintStream(out, true, StandardCharsets.UTF_8));
+            String message = assertThrows(HubException.class, () -> search.hub("x"), s).getMessage();
+            assertTrue(message.contains("HF_ENDPOINT"), message);
+            assertFalse(message.contains("secret") || message.contains("null"), message);
+        }
+    }
+
     @Test void offlineSearchesTheCatalogueOnly() throws IOException {
         assertEquals(0, run(true, "qwen3-0.6b"));
         assertEquals(1, run(true, "nothing-is-called-this"));
