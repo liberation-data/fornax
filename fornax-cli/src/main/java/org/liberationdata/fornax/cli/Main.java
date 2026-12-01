@@ -30,6 +30,7 @@ public final class Main {
             usage: fornax <command> [args]
 
               pull <model> [file...]   download from Hugging Face into the HF cache
+              search <words>           find models in the catalogue and on Hugging Face
               list                     the catalogue's models, what's downloaded, other GGUFs in the cache
               rm <alias>               delete a model's files from the cache
               chat <model> ["prompt"]  chat with a GGUF language model (interactive without a prompt)
@@ -47,7 +48,7 @@ public final class Main {
             fornax <command> --help for more. Set FORNAX_VERBOSE=1 to see the engines' logs.""";
 
     private static final Map<String, String> COMMAND_USAGE = Map.ofEntries(
-            Map.entry("pull", Pull.USAGE), Map.entry("list", Listing.USAGE), Map.entry("rm", Remove.USAGE),
+            Map.entry("pull", Pull.USAGE), Map.entry("search", Search.USAGE), Map.entry("list", Listing.USAGE), Map.entry("rm", Remove.USAGE),
             Map.entry("chat", Chat.USAGE), Map.entry("image", Image.USAGE), Map.entry("song", Song.USAGE),
             Map.entry("speak", Speak.USAGE), Map.entry("transcribe", Transcribe.USAGE), Map.entry("see", See.USAGE),
             Map.entry("server", Server.USAGE), Map.entry("test", SmokeTest.USAGE), Map.entry("info", Info.USAGE));
@@ -80,6 +81,7 @@ public final class Main {
             BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
             return switch (cmd) {
                 case "pull" -> new Pull(hub, RepoIndex.standard(), out, err, in, terminal()).run(a);
+                case "search" -> Search.standard(out).run(a);
                 case "list" -> { noArgs(a); yield Listing.run(hub, out); }
                 case "rm" -> Remove.run(a, hub, out);
                 case "chat" -> Chat.run(a, hub, in, out, err);

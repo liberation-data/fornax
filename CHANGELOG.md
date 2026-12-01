@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `fornax search <words>` finds models in the catalogue, then public GGUF repos on Hugging Face (with no token sent).
 - Studio's backend: a clip's first frame of any size is cropped about its centre to the clip's shape and scaled with Lanczos
   before the engine has it, which scaled it by nearest neighbour (two-stage's draft still does, from twice its size), and a phone's picture is turned the right way up (EXIF),
   for the vision models too. One with a side under 64 pixels, or longer than 2.4 times its width, is refused.

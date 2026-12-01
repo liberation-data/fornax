@@ -99,6 +99,7 @@ a repo (`org/name`) stops at once, as listing its files needs the Hub.
 
 ```sh
 fornax list            # each alias: downloaded, partly downloaded or not; sizes; other GGUF models in the cache
+fornax search qwen coder   # the catalogue, then public GGUF repos on Hugging Face, which Fornax hasn't checked
 fornax rm flux2-klein  # delete a model's files from the cache, keeping any another downloaded model uses
 ```
 
