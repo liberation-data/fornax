@@ -115,6 +115,8 @@ class GgufWeightsTest {
         p = file("m.gguf", 32, 192, new T("token_embd.weight", 0), new T("blk.0.a", 96), new T("output_norm.weight", 128));
         assertEquals(32 + 96, GgufWeights.wanted(p));
         assertEquals(32, GgufWeights.onGpu(p));
+        number("llama.block_count", 1);   // one of its own that stays on the CPU: the embeddings aren't there in its place
+        assertEquals(32, GgufWeights.wanted(file("m.gguf", 32, 192, new T("blk.0.a", 0), new T("token_embd.weight", 32), new T("output.weight", 128, 34))));
         assertEquals(0, GgufWeights.wanted(file("m.gguf", 32, 64, new T("output.weight", 0))));   // nothing known of its layers
         long most = 4L << 30;
         for (long size : new long[]{most, most + 32}) {   // past 4 GiB it may not be
@@ -139,6 +141,16 @@ class GgufWeightsTest {
         assertEquals(960, GgufWeights.onGpu(first));
         Files.delete(dir.resolve("m-00002-of-00002.gguf"));
         assertEquals(0, GgufWeights.onGpu(first));
+    }
+
+    /** A name that says it is one of none, which the list of a split model's files would be empty for. */
+    @Test void aFileNamedAsOneOfNoneIsTheWholeModel() throws IOException {
+        architecture("llama");
+        number("llama.block_count", 1);
+        Path p = file("m-00001-of-00000.gguf", 32, 64, new T("blk.0.a", 0));
+        assertEquals(List.of(p), GgufWeights.files(p));
+        assertEquals(64, GgufWeights.onGpu(p));
+        assertEquals(true, GgufWeights.kvOfEveryLayer(p));
     }
 
     @Test void theNamesOfASplitModelsFilesAreInPlainDigits() {

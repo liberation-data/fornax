@@ -130,7 +130,7 @@ final class GgufWeights {
                 int next = java.util.Arrays.binarySearch(sorted, from) + 1;
                 long to = next < sorted.length ? sorted[next] : size - data;
                 if (to < from || to > size - data) throw new IOException("a tensor past the end of the file");
-                if (ON_GPU.contains(types.get(t))) out.add(new Tensor(names.get(t), to - from));
+                out.add(new Tensor(names.get(t), ON_GPU.contains(types.get(t)) ? to - from : 0));
             }
         }
     }

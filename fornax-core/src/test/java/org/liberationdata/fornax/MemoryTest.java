@@ -308,6 +308,8 @@ class MemoryTest {
         put("proc/meminfo", Files.readString(root.resolve("proc/meminfo")) + "SwapFree:  " + 8 * GB / 1024 + " kB\n");
         put("proc/spl/kstat/zfs/arcstats", "size 4 " + 60 * GB + "\n");
         assertEquals(Optional.of(new Memory.Room(64 * GB, 64 * GB, 20 * GB)), Memory.room(root, false));   // never more than there is
+        put("proc/spl/kstat/zfs/arcstats", "c_min 4 " + 2 * GB + "\nsize 4 " + GB + "\n");
+        room(20, 64, false);   // a cache that hasn't grown to its least has nothing to give, and takes nothing
         put("proc/spl/kstat/zfs/arcstats", "size 4 what\n");
         room(20, 64, false);
     }
