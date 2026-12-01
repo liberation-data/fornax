@@ -58,7 +58,7 @@ if command -v jbang >/dev/null 2>&1; then
     echo "fornax skills: Fornax4j $VERSION isn't downloaded. Ask first, then: --allow-downloads info" >&2
     exit 65
   fi
-  if [ ! -x "$JAVA_HOME/bin/javac" ] && ! command -v javac >/dev/null 2>&1 && [ ! -x "${JBANG_DIR:-$HOME/.jbang}/currentjdk/bin/javac" ]; then
+  if [ ! -x "${JAVA_HOME:-/nonexistent}/bin/javac" ] && ! command -v javac >/dev/null 2>&1 && [ ! -x "${JBANG_DIR:-$HOME/.jbang}/currentjdk/bin/javac" ]; then
     echo "fornax skills: JBang would have to download a JDK. Ask first, then: --allow-downloads info" >&2
     exit 65
   fi
