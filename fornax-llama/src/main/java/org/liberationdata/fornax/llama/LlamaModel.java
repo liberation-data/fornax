@@ -776,7 +776,7 @@ public final class LlamaModel implements AutoCloseable {
     /**
      * About how much memory the KV cache of {@code contextTokens} tokens takes for this GGUF (F16 keys and values in
      * every layer, as llama.cpp's default), read from its header without loading it: what a model with slots adds,
-     * {@code slots} times its context, besides its weights. Models with sliding-window or recurrent layers take less.
+     * {@code slots} times its context, besides its weights. Models whose layers are recurrent or share theirs take less.
      * It loads the engine library in this JVM, as {@link #mediaMarker()} does, even when every model is isolated.
      * @throws IllegalStateException if the file can't be read as a GGUF
      */

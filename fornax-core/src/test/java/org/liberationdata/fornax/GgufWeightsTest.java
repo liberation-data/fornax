@@ -202,4 +202,38 @@ class GgufWeightsTest {
             assertEquals(false, GgufWeights.kvOfEveryLayer(file("m.gguf", 32, 64, new T("blk.0.a", 0))), k);
         }
     }
+
+    /** Layers that predict ahead have no cache, but are in the estimate, which may be a third over. */
+    @Test void aKvCacheOfFewerThanThreeQuartersOfTheLayersIsNotEveryLayers() throws IOException {
+        for (int ahead : new int[]{1, 2, 3}) {
+            number("qwen3.nextn_predict_layers", ahead);
+            number("qwen3.block_count", 8);
+            architecture("qwen3");   // in any order
+            assertEquals(ahead <= 2, GgufWeights.kvOfEveryLayer(file("m.gguf", 32, 64, new T("blk.0.a", 0))), ahead + " ahead");
+        }
+    }
+
+    @Test void theArchitectureIsTheFirstFilesOfASplitModel() throws IOException {
+        for (String first : List.of("qwen35", "llama")) {
+            architecture(first);
+            Path p = file("m-00001-of-00002.gguf", 32, 64, new T("blk.0.a", 0));
+            architecture(first.equals("llama") ? "qwen35" : "llama");
+            file("m-00002-of-00002.gguf", 32, 64, new T("blk.1.a", 0));
+            assertEquals(first.equals("llama"), GgufWeights.kvOfEveryLayer(p), first);
+        }
+    }
+
+    /** What must be on the GPU, which is what refuses, doesn't depend on the architecture's name. */
+    @Test void anArchitectureOfAnyLengthOrTypeIsPassedOver() throws IOException {
+        architecture("llama".repeat(1 << 18));
+        number("llama.block_count", 1);
+        Path p = file("long.gguf", 32, 64, new T("blk.0.a", 0));
+        assertEquals(64, GgufWeights.onGpu(p));
+        assertEquals(false, GgufWeights.kvOfEveryLayer(p));
+        key("general.architecture", 9); u32(8); u64(1); str("llama");
+        number("llama.block_count", 1);
+        p = file("array.gguf", 32, 64, new T("blk.0.a", 0));
+        assertEquals(64, GgufWeights.onGpu(p));
+        assertEquals(false, GgufWeights.kvOfEveryLayer(p));
+    }
 }

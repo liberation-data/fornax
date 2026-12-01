@@ -65,13 +65,13 @@ final class GgufWeights {
 
     /**
      * Whether the KV cache is every layer's at one size, as it is estimated: an architecture llama.cpp's source says so
-     * of, whose layers have the same number of heads. Not known to be, for any other or when the files can't be read.
+     * of, whose layers have the same number of heads, all but a quarter at most a cache. Not known to be, for any other or when the files can't be read.
      */
     static boolean kvOfEveryLayer(Path gguf) {
         try {
             long[] layers = new long[4];
-            for (Path f : files(gguf)) read(f, new ArrayList<>(), layers);
-            return layers[2] == 1 && layers[3] == 0;
+            read(files(gguf).get(0), new ArrayList<>(), layers);   // llama.cpp goes by the first file's keys
+            return layers[2] == 1 && layers[3] == 0 && layers[1] <= layers[0] / 4;   // those that predict ahead have none
         } catch (IOException | IllegalArgumentException | ArithmeticException e) {
             return false;
         }
@@ -95,7 +95,9 @@ final class GgufWeights {
                     else if (ofModel(key, ".block_count")) layers[0] = v;
                     else if (ofModel(key, ".nextn_predict_layers")) layers[1] = v;
                 } else if (type == STRING && key.equals("general.architecture")) {
-                    if (KV_OF_EVERY_LAYER.contains(in.string())) layers[2] = 1;
+                    long n = in.length();
+                    if (n > 64) in.skip(n);
+                    else if (KV_OF_EVERY_LAYER.contains(in.string(n))) layers[2] = 1;
                 } else {
                     if (type == ARRAY && (ofModel(key, ".attention.head_count") || ofModel(key, ".attention.head_count_kv"))) layers[3] = 1;
                     in.skipValue(type);
@@ -140,8 +142,9 @@ final class GgufWeights {
             return n;
         }
 
-        String string() throws IOException {
-            long n = length();
+        String string() throws IOException { return string(length()); }
+
+        String string(long n) throws IOException {
             if (n > MAX_STRING) throw new IOException("a string of " + n + " bytes");
             byte[] b = new byte[(int) n];
             in.readFully(b);
