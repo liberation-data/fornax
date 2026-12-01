@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Whether Fornax's latest release is out everywhere (RELEASING.md): Fornax Studio's latest release is that version, with
-# its downloads, and the JBang catalog and the skills plugin on main name it. Exits 0 when all do, or while the release is less than a day old
-# (GRACE_HOURS, 24); 1 when something is behind; 2 when it couldn't check. Reads only; needs curl and jq.
+# its downloads, and the JBang catalog and the skills plugin on main name it. Exits 0 when all do, or while the release
+# is less than a day old (GRACE_HOURS, 24); 1 when something is behind; 2 when it couldn't check. Reads only; needs curl and jq.
 # GITHUB_TOKEN, when set, is for the API's rate limit. RELEASE_TRAIN_API and RELEASE_TRAIN_RAW are for the test.
 set -uo pipefail
 api=${RELEASE_TRAIN_API:-https://api.github.com}

@@ -41,7 +41,8 @@ set_up 23; plugin 1.2.2; expect 0 "still under way"
 set_up; plugin ''; expect 2 "skills plugin's script isn't as expected"
 set_up; rm "$P/fornax"; expect 2 "skills plugin's script didn't download"
 # the script that is here is one it can read
-cp "$here/../plugins/fornax4j/scripts/fornax" "$P/fornax"; release "v$(sed -n 's/^VERSION=.*:-\(.*\)}$/\1/p' "$P/fornax")" 1 > "$F/latest"; expect 0 ""
+set_up; cp "$here/../plugins/fornax4j/scripts/fornax" "$P/fornax"; v=$(sed -n 's/^VERSION=.*:-\(.*\)}$/\1/p' "$P/fornax")
+release "v$v" 25 > "$F/latest"; release "v$v" 1 "${all[@]}" > "$S/latest"; catalog "org.fornax4j:fornax-cli:$v"; expect 0 "are on it"
 # the token goes to the API, and to nothing else
 mkdir "$d/bin"; printf '#!/bin/sh\necho "$@" >> "%s"; exec "%s" "$@"\n' "$d/curls" "$(command -v curl)" > "$d/bin/curl"; chmod +x "$d/bin/curl"
 set_up; PATH=$d/bin:$PATH GITHUB_TOKEN=fake expect 0 "are on it"

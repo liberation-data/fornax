@@ -17,7 +17,7 @@ if [ -n "$allow" ]; then
 else
   export HF_HUB_OFFLINE=1
   # JBang's launcher script fetches a JDK or JBang itself with curl or wget, before --offline counts: give those nowhere to go.
-  export https_proxy=http://127.0.0.1:9 http_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 no_proxy= NO_PROXY=
+  export https_proxy=http://127.0.0.1:9 http_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 no_proxy='' NO_PROXY=''
 fi
 
 # "0.3.2" or "0.3.2-SNAPSHOT" is new enough; anything unreadable isn't.
@@ -53,10 +53,8 @@ if command -v jbang >/dev/null 2>&1; then
   fi
   repo=${JBANG_REPO:-$HOME/.m2/repository}
   jar=org/fornax4j/fornax-cli/$VERSION/fornax-cli-$VERSION.jar
-  # Maven's settings can put the repository elsewhere; JBang follows them.
-  set_repo=$(awk -F'[<>]' '/<localRepository>/ { print $3; exit }' "$HOME/.m2/settings.xml" 2>/dev/null)
-  case "$set_repo" in '${user.home}'*) set_repo=$HOME${set_repo#'${user.home}'} ;; esac
-  if [ ! -f "$repo/$jar" ] && [ ! -f "$set_repo/$jar" ]; then
+  # Maven's settings can put the repository elsewhere, in more ways than this can read: then JBang's --offline decides.
+  if [ ! -f "$repo/$jar" ] && ! grep -q localRepository "$HOME/.m2/settings.xml" 2>/dev/null; then
     echo "fornax skills: Fornax4j $VERSION isn't downloaded. Ask first, then: --allow-downloads info" >&2
     exit 65
   fi

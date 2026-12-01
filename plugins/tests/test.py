@@ -49,6 +49,11 @@ class Runner(unittest.TestCase):
     W = [{"calls": [{"name": "w", "args": {"city": "X"}}]}]
     def test_right_call(self): self.expect("PASS", self.W, say(calls=[call(city="X", n=1)]))
     def test_wrong_arg(self): self.expect("FAIL", self.W, say(calls=[call(city="Y")]), why="expected")
+    def test_half_an_emoji(self):
+        # cut in two by the clip, and sent as half of one, in a run whose successor must still be saved
+        for text in ("a" * 299 + "\U0001F600 bye", "\ud83d"):
+            o, w = self.go([{"no_calls": True, "matches": "^zz$"}], [say(text), say("zz")], runs=2); self.assertEqual(o, "FAIL", w)
+            self.assertEqual([r["outcome"] for r in self.results], ["FAIL", "PASS"]); self.assertNotIn("Unfinished", self.report)
     def test_wrong_tool(self): self.expect("FAIL", self.W, say(calls=[call("x")]))
     def test_wrong_tool_without_args(self): self.expect("FAIL", [{"calls": [{"name": "w"}]}], say(calls=[call("x")]))
     def test_unknown_tool(self): self.expect("FAIL", self.W, say(calls=[call("zz", city="X")]), why="isn't among")
@@ -266,8 +271,11 @@ class Scripts(unittest.TestCase):
         self.assertEqual(p.returncode, 64); self.assertEqual((d/"n").read_text(), "x\n")
     def test_maven_settings_repository(self):
         d = pathlib.Path(tempfile.mkdtemp()); (d/".m2").mkdir(); j = d/"else/org/fornax4j/fornax-cli/0.3.2/fornax-cli-0.3.2.jar"; j.parent.mkdir(parents=True); j.touch()
-        (d/".m2/settings.xml").write_text("<settings>\n <localRepository>${user.home}/else</localRepository>\n</settings>")
-        o = self.wrap(["list"], jbang=True, env={"HOME": str(d), "JBANG_REPO": str(d/"no")}); self.assertIn("--offline", o[1])
+        for path in ("${user.home}/else", "${env.HOME}/else", "\n/else\n"):
+            (d/".m2/settings.xml").write_text(f"<settings>\n<!-- <localRepository>/path/to</localRepository> -->\n<localRepository>{path}</localRepository></settings>")
+            o = self.wrap(["list"], jbang=True, env={"HOME": str(d), "JBANG_REPO": str(d/"no")}); self.assertIn("--offline", o[1], path)
+        (d/".m2/settings.xml").write_text("<settings/>")
+        self.assertEqual(self.wrap(["list"], jbang=True, env={"HOME": str(d), "JBANG_REPO": str(d/"no")})[0], 65)
     def test_no_jdk_means_ask(self): self.assertEqual(self.wrap(["list"], jbang=True, jar=True, javac=False)[0], 65)
     def test_agreed_download_goes_online(self):
         self.assertIn("off= --java", self.wrap(["--allow-downloads", "list"], jbang=True, env={"HF_HUB_OFFLINE": "1"})[1])

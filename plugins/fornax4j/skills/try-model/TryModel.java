@@ -542,7 +542,7 @@ public class TryModel {
         for (Result r : results)
             raw.add(Json.obj("model", r.model, "case", r.id, "run", (long) r.run, "seed", r.seed, "outcome", r.outcome.name(),
                     "why", r.why, "seconds", r.seconds, "completion_tokens", r.tokens, "exchanges", r.exchanges));
-        Files.writeString(dir.resolve("results.json"), Json.write(Json.obj("cases_sha256", hash, "finished", done, "notes", notes, "results", raw)));
+        write(dir.resolve("results.json"), Json.write(Json.obj("cases_sha256", hash, "finished", done, "notes", notes, "results", raw)));
 
         var ids = new LinkedHashSet<String>();
         var models = new LinkedHashSet<String>();
@@ -572,7 +572,7 @@ public class TryModel {
         if (!bad.isEmpty()) md.append("\n## What didn't pass\n\n");
         for (Result r : bad) md.append("- ").append(r.outcome).append(' ').append(r.model).append(' ').append(r.id)
                 .append(" #").append(r.run).append(": ").append(r.why.replace("\n", " ")).append('\n');
-        Files.writeString(dir.resolve("report.md"), md);
+        write(dir.resolve("report.md"), md.toString());
     }
 
     static boolean greedy(Map<String, Object> request) {
@@ -661,6 +661,8 @@ public class TryModel {
     }
 
     static String tail(Path p) throws IOException { String s = new String(Files.readAllBytes(p), StandardCharsets.UTF_8).strip(); return s.substring(Math.max(0, s.length() - 280)); }
+    /** Replaces half an emoji (a clipped reply, or a model's own escapes), which writeString throws on. */
+    static void write(Path p, String s) throws IOException { Files.write(p, s.getBytes(StandardCharsets.UTF_8)); }
     static String clip(String s) { return s.length() > 300 ? s.substring(0, 300) + "..." : s; }
     static long num(Object o) { return o instanceof Number n ? n.longValue() : 0; }
 
