@@ -92,17 +92,30 @@ class GgufWeightsTest {
         long gib = 1L << 30, all = 5 * gib + 96;
         number("llama.block_count", 1);
         Path p = file("m.gguf", 32, all, new T("blk.0.a", 0), new T("blk.0.ffn_gate_exps", 64), new T("token_embd.weight", 5 * gib + 64));
-        assertEquals(64, GgufWeights.wanted(p));   // past 4 GiB it may be read as it is used
+        assertEquals(64 + 32, GgufWeights.wanted(p));   // past 4 GiB it may be read as it is used
         number("llama.block_count", 1);
         p = file("m.gguf", 32, 4 * gib + 96, new T("blk.0.a", 0), new T("blk.0.ffn_gate_exps", 64), new T("token_embd.weight", 4 * gib + 64));
-        assertEquals(4 * gib + 64, GgufWeights.wanted(p));
+        assertEquals(4 * gib + 64 + 32, GgufWeights.wanted(p));
         var gpu = java.util.Optional.of(true);
         long files = Files.size(p);
-        assertEquals(new Memory.Need(64, files + 300, 4 * gib + 64 + 300), MemoryCheck.need(p, -1, gpu, files, 100, 200));
+        assertEquals(new Memory.Need(64, files + 300, 4 * gib + 64 + 32 + 300), MemoryCheck.need(p, -1, gpu, files, 100, 200));
         for (int some : new int[]{0, 5}) assertEquals(new Memory.Need(0, files + 300), MemoryCheck.need(p, some, gpu, files, 100, 200));
         assertEquals(new Memory.Need(0, files + 300), MemoryCheck.need(p, -1, java.util.Optional.empty(), files, 100, 200));
         Files.writeString(p, "not one");
         assertEquals(new Memory.Need(0, 307), MemoryCheck.need(p, -1, gpu, 7, 100, 200));   // nothing known of its layers
+    }
+
+    /** llama.cpp puts it there with the layers, and where it is the token embeddings, a copy of those. */
+    @Test void theOutputMatrixIsWantedOnTheGpuToo() throws IOException {
+        number("llama.block_count", 1);
+        Path p = file("m.gguf", 32, 192, new T("token_embd.weight", 0), new T("blk.0.a", 96), new T("output.weight", 128));
+        assertEquals(32 + 64, GgufWeights.wanted(p));
+        assertEquals(32, GgufWeights.onGpu(p));   // it refuses nothing
+        number("llama.block_count", 1);
+        p = file("m.gguf", 32, 192, new T("token_embd.weight", 0), new T("blk.0.a", 96), new T("output_norm.weight", 128));
+        assertEquals(32 + 96, GgufWeights.wanted(p));
+        assertEquals(32, GgufWeights.onGpu(p));
+        assertEquals(0, GgufWeights.wanted(file("m.gguf", 32, 64, new T("output.weight", 0))));   // nothing known of its layers
     }
 
     @Test void aTypeThatStaysOnTheCpuIsNotCounted() throws IOException {

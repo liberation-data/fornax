@@ -49,7 +49,10 @@ final class GgufWeights {
     /** The bytes; 0 when the files can't be read as a GGUF model's, so nothing is known. */
     static long onGpu(Path gguf) { return onGpu(gguf, LARGEST); }
 
-    /** What is wanted there rather than certain to be: with the tensors up to 4 GiB, as a mixture of experts' are, which most drivers allow. */
+    /**
+     * What is wanted there rather than certain to be: with the tensors up to 4 GiB, as a mixture of experts' are, which most
+     * drivers allow, and the output matrix, which is the token embeddings again where a model has none of its own.
+     */
     static long wanted(Path gguf) { return onGpu(gguf, LAZY); }
 
     private static long onGpu(Path gguf, long largest) {
@@ -61,6 +64,10 @@ final class GgufWeights {
             for (Tensor t : all) {
                 Matcher m = LAYER.matcher(t.name);
                 if (m.matches() && Long.parseLong(m.group(1)) < end && t.bytes <= largest) bytes += t.bytes;
+            }
+            if (largest > LARGEST && bytes > 0) {
+                String output = all.stream().anyMatch(t -> t.name.equals("output.weight")) ? "output.weight" : "token_embd.weight";
+                for (Tensor t : all) if (t.name.equals(output) && t.bytes <= largest) bytes += t.bytes;
             }
             return bytes;
         } catch (IOException | IllegalArgumentException | ArithmeticException e) {
