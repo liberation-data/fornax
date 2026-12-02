@@ -585,6 +585,21 @@ class FornaxHubTest {
         assertEquals(plan.bytes(), hub.evict(set).bytesFreed());
     }
 
+    @Test void aPendingNoteWithoutItsPartialFilePlansNothing() throws Exception {
+        var set = set("one", Part.of("a", REPO, "big.gguf"));
+        Path pending = cache.resolve(".locks/models--test-org--Model-GGUF").resolve("c".repeat(64) + ".pending");
+        Files.createDirectories(pending.getParent());
+        Files.writeString(pending, "big.gguf\n2000\n");
+        FornaxHub hub = hub();
+
+        EvictionPlan plan = hub.planEviction(set);
+        assertEquals(List.of(), plan.files());
+        assertEquals(0, plan.bytes());
+        Eviction e = hub.evict(set);
+        assertEquals(List.of(), e.removed());
+        assertFalse(Files.exists(pending), "the stale note goes all the same");
+    }
+
     @Test void evictRemovesOnlyTheSourceThePartResolvesTo() throws Exception {
         var first = fake.add("first/repo", "te.safetensors", 1_000, true);
         var second = fake.add("second/repo", "te.safetensors", 2_000, true);
