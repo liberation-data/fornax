@@ -194,7 +194,8 @@ public final class ModelCatalog {
                 .withAliases("image:qwen-image-2512"));
         l.add(ModelSet.of("qwen-image-edit", Kind.IMAGE, "Qwen-Image-Edit 2511", "stable-diffusion.cpp",
                 QWEN_IMAGE_EDIT.part("diffusion_model", "split_files/diffusion_models/qwen_image_edit_2511_bf16.safetensors", "ae42d927b5fac4f278b9a894554c727e619727a63622976f2d95625be4bce08c"),
-                QWEN_IMAGE_VAE, QWEN_VL));
+                QWEN_IMAGE_VAE, QWEN_VL)
+                .withAliases("image:qwen-image-edit"));
         // Z-Image Turbo: distilled, 8 steps at CFG 1; the FLUX.1 VAE, and the Qwen3 4B text encoder klein uses too
         l.add(ModelSet.of("z-image-turbo", Kind.IMAGE, "Z-Image Turbo", "stable-diffusion.cpp",
                 Z_IMAGE.part("diffusion_model", "split_files/diffusion_models/z_image_turbo_bf16.safetensors", "2407613050b809ffdff18a4ac99af83ea6b95443ecebdf80e064a79c825574a6"),

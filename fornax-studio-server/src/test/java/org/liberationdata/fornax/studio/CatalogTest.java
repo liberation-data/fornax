@@ -168,6 +168,19 @@ class CatalogTest {
         }
     }
 
+    /** Each image preset is the catalogue's set by its alias, so the studio's downloads find it, and says what refs it takes. */
+    @Test void imagePresetsAreTheCataloguesSetsByTheirAliases() {
+        for (var m : new Catalog(root).imagePresets()) {
+            var set = org.liberationdata.fornax.hub.ModelCatalog.require(m.id());
+            assertEquals(set.title(), m.name(), m.id());
+            assertEquals(m.parts().stream().map(p -> p.role() + " " + p.repo() + "/" + p.file()).toList(),
+                    set.parts().stream().map(p -> p.role() + " " + p.primary().repo() + "/" + p.primary().file()).toList(), m.id());
+            String refs = org.liberationdata.fornax.hub.ModelCatalog.needsRefImage(set) ? "required"
+                    : org.liberationdata.fornax.hub.ModelCatalog.takesRefImages(set) ? "optional" : null;
+            assertEquals(refs, m.defaults().get("refImages"), m.id());
+        }
+    }
+
     @Test void ltxWithoutItsAudioVaeIsAnotherModel() throws Exception {
         var ltx = new Catalog(root).find("video:ltx-2.5-distilled").orElseThrow();
         assertEquals(Catalog.Kind.video, ltx.kind());
