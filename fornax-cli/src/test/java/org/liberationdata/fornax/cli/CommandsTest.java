@@ -65,6 +65,10 @@ class CommandsTest {
         assertTrue(err.toString().contains("this writes a .png file"), err.toString());
         assertEquals(2, run("image", "qwen-image-edit", "make it night"));
         assertTrue(err.toString().contains("give it with --ref FILE"), err.toString());
+        var png = tmp.resolve("ref.png");
+        javax.imageio.ImageIO.write(new BufferedImage(32, 32, BufferedImage.TYPE_INT_RGB), "png", png.toFile());
+        assertEquals(2, run("image", "z-image-turbo", "a fox", "--ref", png.toString()));
+        assertTrue(err.toString().contains("z-image-turbo takes no reference image"), err.toString());
         assertEquals(2, run("image", "flux2-klein", "a fox", "--nope"));
         assertEquals(2, run("song"));
         assertEquals(2, run("song", "ace-step-turbo"));

@@ -38,7 +38,7 @@ final class Image {
               --steps N            default 20 (8 for z-image-turbo and ernie-image-turbo)
               --cfg X              guidance scale (default 4.0 for flux2-klein, 2.5 for the Qwen-Image models, 1.0 for the Turbos)
               --seed N             default random; the seed is printed, to make the same image again
-              --ref FILE           an image to edit (qwen-image-edit needs one)
+              --ref FILE           an image to edit (qwen-image-edit needs one; flux2-klein may have one)
               --force              load it even if it looks too big for the memory there is""".formatted(Models.ids(Kind.IMAGE));
 
     /** What to draw, with every default filled in. */
@@ -53,6 +53,8 @@ final class Image {
         var set = ModelCatalog.byName(spec);   // its defaults, and a missing --ref, before anything is downloaded
         if (set.isPresent() && set.get().kind() == Kind.IMAGE && needsRef(set.get()) && ref == null)
             throw new UsageException(set.get().id() + " edits an image: give it with --ref FILE");
+        if (set.isPresent() && set.get().kind() == Kind.IMAGE && !ModelCatalog.takesRefImages(set.get()) && ref != null)
+            throw new UsageException(set.get().id() + " takes no reference image: drop --ref");
         Job job = job(a, set.filter(m -> m.kind() == Kind.IMAGE).orElse(null), prompt, ref);
         Path file = OutFile.choose(a.option("out", null), Path.of(""), "image.png", ".png");
         var m = Models.fetch(spec, Kind.IMAGE, "image", false, hub, err, Main.terminal());
