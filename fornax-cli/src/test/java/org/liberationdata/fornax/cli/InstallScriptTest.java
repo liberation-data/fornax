@@ -80,10 +80,13 @@ class InstallScriptTest {
         var pb = new ProcessBuilder("sh", script.toString()).redirectErrorStream(true);
         Map<String, String> e = pb.environment();
         for (String v : List.of("FORNAX_JAVA", "FORNAX_HOME", "FORNAX_BIN_DIR", "FORNAX_VERSION", "XDG_DATA_HOME",
-                "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES", "XDG_CONFIG_HOME", "FORNAX_TEST_ROOT")) e.remove(v);
+                "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES", "XDG_CONFIG_HOME", "FORNAX_TEST_ROOT",
+                "FORNAX_TEST_JAVA_HOME")) e.remove(v);
         e.put("HOME", home.toString());
         e.put("JAVA_HOME", Path.of(LauncherTest.java()).getParent().getParent().toString());
         e.put("FORNAX_DIST_URL", "file://" + dist);
+        // A stand-in for the Mac's java_home that finds nothing, so no test reaches the machine's real Javas
+        e.put("FORNAX_TEST_JAVA_HOME", script(tmp.resolve("no-java-home/java_home"), "exit 1\n").toString());
         e.putAll(env);
         Process p = pb.start();
         String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
@@ -275,6 +278,44 @@ class InstallScriptTest {
         Run rosetta = install(Map.of("PATH", path, "FAKE_OS", "Darwin", "FAKE_ARCH", "x86_64", "FAKE_ROSETTA", "1"));
         assertEquals(0, rosetta.code(), rosetta.output());
         assertTrue(rosetta.output().contains("for macos-aarch64-metal"), rosetta.output());
+    }
+
+    /** The same environment, with one more variable set. */
+    static Map<String, String> withEnv(Map<String, String> env, String key, String value) {
+        var out = new java.util.HashMap<>(env);
+        out.put(key, value);
+        return out;
+    }
+
+    @Test
+    void suggestsTheMacsOtherJavaOnlyWhenItsNewEnough() throws Exception {
+        // A Mac (uname and sysctl stood in for), whose Java 17 is too old, and whose java_home finds a JDK at jdk
+        Path fake = tmp.resolve("fake");
+        script(fake.resolve("uname"), "case \"$1\" in -s) echo \"$FAKE_OS\" ;; -m) echo \"$FAKE_ARCH\" ;; esac\n");
+        script(fake.resolve("sysctl"), "echo \"$FAKE_ROSETTA\"\n");
+        String path = fake + ":" + System.getenv("PATH");
+        Path java17 = script(tmp.resolve("java17"), "echo 'openjdk version \"17.0.2\" 2022-01-18' >&2\n");
+        Map<String, String> mac = Map.of("PATH", path, "FAKE_OS", "Darwin", "FAKE_ARCH", "arm64",
+                "FORNAX_JAVA", java17.toString());
+
+        // java_home answers with a folder whose java is 23, so the script suggests it
+        Path jdk23 = tmp.resolve("jdk23");
+        script(jdk23.resolve("bin/java"), "echo 'openjdk version \"23\" 2024-09-17' >&2\n");
+        Path home23 = script(tmp.resolve("java_home23/java_home"), "echo '" + jdk23 + "'\n");
+        Run good = install(withEnv(mac, "FORNAX_TEST_JAVA_HOME", home23.toString()));
+        assertEquals(0, good.code(), good.output());
+        assertTrue(good.output().contains("This Mac has one at " + jdk23 + ": export JAVA_HOME=\"" + jdk23 + "\""), good.output());
+        assertFalse(good.output().contains("sdk install java"), good.output());
+
+        // java_home answers with a folder whose java is 21, which fornax can't run on, so the script lists the installs instead
+        Path jdk21 = tmp.resolve("jdk21");
+        script(jdk21.resolve("bin/java"), "echo 'openjdk version \"21.0.12\" 2024-07-16' >&2\n");
+        Path home21 = script(tmp.resolve("java_home21/java_home"), "echo '" + jdk21 + "'\n");
+        Run old = install(withEnv(mac, "FORNAX_TEST_JAVA_HOME", home21.toString()));
+        assertEquals(0, old.code(), old.output());
+        assertFalse(old.output().contains("This Mac has one"), old.output());
+        assertTrue(old.output().contains("sdk install java"), old.output());
+        assertTrue(old.output().contains("brew install openjdk"), old.output());
     }
 
     @Test
