@@ -33,6 +33,7 @@ class HfCacheTest {
         link("org/Model-GGUF", "c1", "sub/b.json", "b");
         Path dangling = root.resolve("models--org--Model-GGUF/snapshots/c2/partial.gguf");
         Files.createSymbolicLink(dangling, Path.of("../../blobs/not-there"));
+        Files.writeString(root.resolve("models--org--Model-GGUF/snapshots/c2/c.gguf.copying"), "half");   // a copy not yet whole
         Files.createDirectories(root.resolve("models--org--Model-GGUF/refs"));
         Files.writeString(root.resolve("models--org--Model-GGUF/refs/main"), "c2");
         link("another/one", "c", "x.bin", "x");
