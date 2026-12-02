@@ -37,6 +37,11 @@ class StudioServerTest {
         put(cache, "black-forest-labs/FLUX.2-klein-base-4b-fp8", "flux-2-klein-base-4b-fp8.safetensors");
         put(cache, "Comfy-Org/flux2-dev", "split_files/vae/flux2-vae.safetensors");
         put(cache, "Comfy-Org/z_image_turbo", "split_files/text_encoders/qwen_3_4b.safetensors");
+        put(cache, "Comfy-Org/z_image_turbo", "split_files/diffusion_models/z_image_turbo_bf16.safetensors");
+        put(cache, "Comfy-Org/z_image_turbo", "split_files/vae/ae.safetensors");
+        put(cache, "Comfy-Org/Qwen-Image-Edit_ComfyUI", "split_files/diffusion_models/qwen_image_edit_2511_bf16.safetensors");
+        put(cache, "Comfy-Org/Qwen-Image_ComfyUI", "split_files/vae/qwen_image_vae.safetensors");
+        put(cache, "Comfy-Org/Qwen-Image_ComfyUI", "split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors");
         for (String f : List.of("Qwen3-Embedding-0.6B-Q8_0.gguf", "acestep-v15-turbo-Q8_0.gguf", "vae-BF16.gguf")) {
             put(cache, "Serveurperso/ACE-Step-1.5-GGUF", f);
         }
@@ -269,6 +274,35 @@ class StudioServerTest {
                 HttpResponse.BodyHandlers.ofByteArray());
         assertEquals("image/png", png.headers().firstValue("Content-Type").orElse(""));
         assertEquals((byte) 0x89, png.body()[0]);
+    }
+
+    /** Reference images go to the engine as OpenAI's images-edit request has them: one, or a list, beside the prompt. */
+    @Test void referenceImagesReachTheEngine() throws Exception {
+        String one = call("POST", "/api/image", "{\"model\": \"image:qwen-image-edit\", \"prompt\": \"make it night\", \"steps\": 1,"
+                + "\"width\": 256, \"height\": 256, \"image\": \"" + pngDataUrl(300, 200) + "\"}").body();
+        assertEquals(1L, event(one, "done").get("refImages"), one);
+        String two = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"both together\", \"steps\": 1,"
+                + "\"width\": 256, \"height\": 256, \"image\": [\"" + pngDataUrl(64, 64) + "\", \"" + pngDataUrl(80, 40) + "\"]}").body();
+        assertEquals(2L, event(two, "done").get("refImages"), two);
+        String none = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"alone\", \"steps\": 1,"
+                + "\"width\": 256, \"height\": 256}").body();
+        assertEquals(0L, event(none, "done").get("refImages"), "klein's are optional: " + none);
+    }
+
+    @Test void aModelThatEditsNeedsAReferenceAndOneThatDrawsTakesNone() throws Exception {
+        var missing = call("POST", "/api/image", "{\"model\": \"image:qwen-image-edit\", \"prompt\": \"make it night\"}");
+        assertEquals(400, missing.statusCode());
+        assertTrue(missing.body().contains("Qwen-Image-Edit 2511 edits an image: add a reference image"), missing.body());
+        var unwanted = call("POST", "/api/image", "{\"model\": \"image:z-image-turbo\", \"prompt\": \"a cat\", \"image\": \""
+                + pngDataUrl(64, 64) + "\"}");
+        assertEquals(400, unwanted.statusCode());
+        assertTrue(unwanted.body().contains("takes no reference image"), unwanted.body());
+        String five = String.join(",", java.util.Collections.nCopies(5, "\"" + pngDataUrl(32, 32) + "\""));
+        var many = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"image\": [" + five + "]}");
+        assertEquals(400, many.statusCode());
+        assertTrue(many.body().contains("at most 4 reference images"), many.body());
+        var junk = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"image\": [\"\"]}");
+        assertEquals(400, junk.statusCode());
     }
 
     @Test void songServesTheWavWithRanges() throws Exception {

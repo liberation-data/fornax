@@ -174,13 +174,19 @@ final class Catalog {
         String qwenVl = "split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors";
         return List.of(
                 preset("image:flux2-klein", Kind.image, "FLUX.2 [klein] base 4B", "stable-diffusion.cpp",
-                        Json.obj("width", 768L, "height", 768L, "steps", 12L, "cfg", 4.0),
+                        refImages("flux2-klein", Json.obj("width", 768L, "height", 768L, "steps", 12L, "cfg", 4.0)),
                         part("diffusion_model", "black-forest-labs/FLUX.2-klein-base-4b-fp8", "flux-2-klein-base-4b-fp8.safetensors"),
                         part("vae", "Comfy-Org/flux2-dev", "split_files/vae/flux2-vae.safetensors"),
                         part("llm", "Comfy-Org/z_image_turbo", "split_files/text_encoders/qwen_3_4b.safetensors")),
                 preset("image:qwen-image-2512", Kind.image, "Qwen-Image 2512", "stable-diffusion.cpp",
                         Json.obj("width", 1024L, "height", 1024L, "steps", 20L, "cfg", 2.5),
                         part("diffusion_model", "Comfy-Org/Qwen-Image_ComfyUI", "split_files/diffusion_models/qwen_image_2512_fp8_e4m3fn.safetensors"),
+                        part("vae", "Comfy-Org/Qwen-Image_ComfyUI", "split_files/vae/qwen_image_vae.safetensors"),
+                        anyPart("llm", "Comfy-Org/Qwen-Image_ComfyUI", qwenVl, "Comfy-Org/HunyuanVideo_1.5_repackaged", qwenVl)),
+                // edits a reference image, which it needs; Qwen-Image's VAE and text encoder
+                preset("image:qwen-image-edit", Kind.image, "Qwen-Image-Edit 2511", "stable-diffusion.cpp",
+                        refImages("qwen-image-edit", Json.obj("width", 1024L, "height", 1024L, "steps", 20L, "cfg", 2.5)),
+                        part("diffusion_model", "Comfy-Org/Qwen-Image-Edit_ComfyUI", "split_files/diffusion_models/qwen_image_edit_2511_bf16.safetensors"),
                         part("vae", "Comfy-Org/Qwen-Image_ComfyUI", "split_files/vae/qwen_image_vae.safetensors"),
                         anyPart("llm", "Comfy-Org/Qwen-Image_ComfyUI", qwenVl, "Comfy-Org/HunyuanVideo_1.5_repackaged", qwenVl)),
                 // distilled: 8 steps, no guidance
@@ -194,6 +200,16 @@ final class Catalog {
                         part("diffusion_model", "unsloth/ERNIE-Image-Turbo-GGUF", "ernie-image-turbo-Q8_0.gguf"),
                         part("vae", "Comfy-Org/flux2-dev", "split_files/vae/flux2-vae.safetensors"),
                         part("llm", "unsloth/Ministral-3-3B-Instruct-2512-GGUF", "Ministral-3-3B-Instruct-2512-Q8_0.gguf")));
+    }
+
+    /**
+     * An image preset's defaults, with "refImages" as the catalogue's set takes them ({@link ModelCatalog#takesRefImages}):
+     * "required" for one that edits a picture, "optional" for one that may compose from some, and absent for the rest.
+     */
+    private static Map<String, Object> refImages(String set, Map<String, Object> defaults) {
+        ModelSet m = ModelCatalog.require(set);
+        if (ModelCatalog.takesRefImages(m)) defaults.put("refImages", ModelCatalog.needsRefImage(m) ? "required" : "optional");
+        return defaults;
     }
 
     List<Model> songPresets() {

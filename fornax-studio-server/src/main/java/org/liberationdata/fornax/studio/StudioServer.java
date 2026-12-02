@@ -45,7 +45,7 @@ import java.util.regex.Pattern;
  * POST /api/models/unload {id}     unloads it ({"id": "*"} unloads every model not in use)
  * POST /api/chat                   streams a reply (server-sent events: status, token, done | error)
  * POST /api/chat/tools             the tool-calling demo through chatJson (status, token, assistant, tool, done | error)
- * POST /api/image                  generates an image (status, progress, done | error)
+ * POST /api/image                  generates an image, from reference images too (status, progress, done | error)
  * POST /api/song                   generates a song, with ACE-Step or YuE2 (status, done | error)
  * POST /api/video                  generates a video clip with sound, with LTX-2.5 (status, progress, done | error)
  * POST /api/inspect                asks a vision model about an image, free text or to a JSON schema (status, token, done | error)
@@ -361,7 +361,12 @@ public final class StudioServer {
         }
     }
 
-    /** {"model", "prompt", "width", "height", "steps", "cfg", "seed"}: the preset's defaults for those left out. */
+    /**
+     * {"model", "prompt", "width", "height", "steps", "cfg", "seed", "image"}: the preset's defaults for those left out.
+     * {@code image} is the reference images, as OpenAI's images-edit request has them beside its prompt: one data: URL, or
+     * a list of up to {@link #MAX_REF_IMAGES}. A model that edits a picture needs one, and one that takes none refuses them
+     * (the preset's "refImages" default says which).
+     */
     private void image(HttpExchange ex) throws IOException {
         Map<String, Object> req = body(ex);
         var m = studio.model(Json.str(req, "model", ""), Catalog.Kind.image);
@@ -376,7 +381,8 @@ public final class StudioServer {
         if (width % 16 != 0 || height % 16 != 0 || width < 256 || height < 256 || width > 2048 || height > 2048) {
             throw new IllegalArgumentException("width and height are multiples of 16, from 256 to 2048");
         }
-        var request = new DiffusionModel.Request(prompt, width, height, steps, cfg, seed);
+        List<BufferedImage> refs = refImages(req, m);
+        var request = new DiffusionModel.Request(prompt, width, height, steps, cfg, seed).withRefImages(refs);
 
         try (var sse = new Sse(ex)) {
             try (var lease = leaseSaying(sse, m, Engines.Painter.class)) {
@@ -387,11 +393,33 @@ public final class StudioServer {
                 ImageIO.write(img, "png", studio.outputs().resolve(name).toFile());
                 sse.send("done", Json.obj("url", "/api/outputs/" + name, "file", studio.outputs().resolve(name).toString(),
                         "width", width, "height", height, "steps", steps, "cfg", cfg, "seed", seed, "seconds", seconds,
-                        "secondsPerStep", seconds / Math.max(1, steps), "stub", studio.stubbed(Catalog.Kind.image)));
+                        "secondsPerStep", seconds / Math.max(1, steps), "refImages", refs.size(), "stub", studio.stubbed(Catalog.Kind.image)));
             } catch (RuntimeException | LinkageError e) {
                 sse.send("error", Json.obj("message", message(e)));
             }
         }
+    }
+
+    /** The most reference images an image request may send. */
+    static final int MAX_REF_IMAGES = 4;
+    /** A reference image's longest side as the engine gets it: a larger one is scaled down, keeping its shape. */
+    static final int REF_IMAGE_MAX_SIDE = 2048;
+
+    /** An image request's reference images ({@code image}), checked against what the model takes, before any is decoded. */
+    private static List<BufferedImage> refImages(Map<String, Object> req, Catalog.Model m) throws IOException {
+        List<Object> given = req.get("image") instanceof String one ? List.of(one) : Json.list(req, "image");
+        String takes = Json.str(m.defaults(), "refImages", "");
+        if (given.isEmpty() && takes.equals("required"))
+            throw new IllegalArgumentException(m.name() + " edits an image: add a reference image");
+        if (!given.isEmpty() && takes.isEmpty()) throw new IllegalArgumentException(m.name() + " takes no reference image");
+        if (given.size() > MAX_REF_IMAGES) throw new IllegalArgumentException("at most " + MAX_REF_IMAGES + " reference images");
+        List<BufferedImage> refs = new ArrayList<>();
+        for (Object data : given) {
+            BufferedImage img = data instanceof String s ? image(s) : null;
+            if (img == null) throw new IllegalArgumentException("a reference image is empty or not a data: URL");
+            refs.add(fit(img, REF_IMAGE_MAX_SIDE));
+        }
+        return refs;
     }
 
     /**

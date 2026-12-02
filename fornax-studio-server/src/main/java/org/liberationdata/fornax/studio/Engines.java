@@ -397,6 +397,12 @@ final class Engines {
                     line.append(w).append(' ');
                 }
                 g.drawString(line.toString(), r.width() / 16, y);
+                // the reference images, small along the bottom, so a test or a screenshot sees they reached the engine
+                int side = r.width() / 5, x = r.width() / 16;
+                for (BufferedImage ref : r.refImages()) {
+                    g.drawImage(ref, x, r.height() - side - r.height() / 16, side, side, null);
+                    x += side + r.width() / 32;
+                }
                 g.dispose();
                 return img;
             }

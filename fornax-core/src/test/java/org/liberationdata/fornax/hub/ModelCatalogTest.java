@@ -129,4 +129,11 @@ class ModelCatalogTest {
     }
 
     private static List<String> roles(String name) { return ModelCatalog.require(name).parts().stream().map(Part::role).toList(); }
+
+    @Test void qwenImageEditNeedsAReferenceImageAndKleinMayHaveSome() {
+        for (ModelSet m : ModelCatalog.of(Kind.IMAGE)) {
+            assertEquals(m.id().equals("qwen-image-edit"), ModelCatalog.needsRefImage(m), m.id());
+            assertEquals(m.id().equals("qwen-image-edit") || m.id().equals("flux2-klein"), ModelCatalog.takesRefImages(m), m.id());
+        }
+    }
 }

@@ -107,7 +107,7 @@ final class Image {
     static int steps(ModelSet m) { return ModelCatalog.imageSteps(m); }
 
     /** Whether the model edits an image rather than drawing one from nothing. */
-    static boolean needsRef(ModelSet m) { return m.id().equals("qwen-image-edit"); }
+    static boolean needsRef(ModelSet m) { return ModelCatalog.needsRefImage(m); }
 
     /** An image set's files as the engine takes them. */
     static DiffusionModel.Config config(Map<String, Path> files) {

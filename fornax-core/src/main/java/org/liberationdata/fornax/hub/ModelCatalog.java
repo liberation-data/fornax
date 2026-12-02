@@ -110,6 +110,18 @@ public final class ModelCatalog {
     /** The steps an image set takes, where a request doesn't say: 20, or 8 for the distilled Turbos. */
     public static int imageSteps(ModelSet m) { return distilled(m) ? 8 : 20; }
 
+    /**
+     * Whether an image set edits a picture rather than drawing one from nothing, so a request without a reference image
+     * is refused: Qwen-Image-Edit.
+     */
+    public static boolean needsRefImage(ModelSet m) { return m.id().equals("qwen-image-edit"); }
+
+    /**
+     * Whether an image set takes reference images ({@code DiffusionModel.Request.withRefImages}): one it edits or composes
+     * from. Qwen-Image-Edit needs one ({@link #needsRefImage}); FLUX.2 [klein] may have them. Others draw from the prompt alone.
+     */
+    public static boolean takesRefImages(ModelSet m) { return needsRefImage(m) || m.id().equals("flux2-klein"); }
+
     private static boolean distilled(ModelSet m) { return m.id().equals("z-image-turbo") || m.id().equals("ernie-image-turbo"); }
 
     private static List<ModelSet> build() {
