@@ -20,7 +20,7 @@ A request is plain values: text, images, audio, numbers. Native code opens only 
 - Plain prompts that happen to contain those markers are refused; escaped markers pass.
 
 ## Known limits
-- `TtsModel`'s `@PATH` is open to whoever an application lets choose the voice, 0.3.2 included, until it has an explicit form.
+- `TtsModel`'s `@PATH` is open to whoever an application lets choose the voice, 0.3.3 included, until it has an explicit form.
 - A diffusers directory allows everything inside it.
 
 ## Revisit if
