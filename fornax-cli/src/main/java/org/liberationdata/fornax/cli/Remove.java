@@ -52,8 +52,9 @@ final class Remove {
             return 0;
         }
         if (!breaks.isEmpty() && !a.has("yes")) {
-            String why = "removing " + m.id() + " also deletes files " + breaks + " needs, so "
-                    + (plan.breaks().size() == 1 ? "it" : "they") + " would have to be pulled again.";
+            boolean one = plan.breaks().size() == 1;
+            String why = "removing " + m.id() + " also deletes files " + breaks + (one ? " needs, so it" : " need, so they")
+                    + " would have to be pulled again.";
             if (!interactive) throw new Main.Failure(why + " See them with fornax rm " + m.id()
                     + " --dry-run; remove them anyway with --yes.");
             out.print(why + " Remove them? [y/N] ");

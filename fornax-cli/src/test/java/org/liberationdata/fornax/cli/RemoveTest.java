@@ -6,6 +6,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelFolders;
+import org.liberationdata.fornax.hub.ModelSet;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
@@ -13,6 +14,7 @@ import java.io.PrintStream;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
@@ -91,6 +93,19 @@ class RemoveTest {
         assertTrue(said().contains("ace-step-turbo will need pulling again"), said());
         assertFalse(available("ace-step"));
         assertFalse(available("ace-step-turbo"));
+    }
+
+    @Test
+    void twoBrokenModelsAreBothNamed() throws Exception {
+        var turbo = ModelCatalog.require("ace-step-turbo");
+        var copy = new ModelSet("ace-step-turbo-copy", turbo.kind(), turbo.title(), turbo.engine(), turbo.parts(),
+                turbo.license(), turbo.gated(), List.of());
+        List<ModelSet> catalogue = new ArrayList<>(ModelCatalog.all());
+        catalogue.add(copy);
+        hub = FornaxHub.builder().cacheRoot(root.resolve("hub")).modelFolders(ModelFolders.none()).offline(true)
+                .catalogue(catalogue).build();
+        var e = assertThrows(Main.Failure.class, () -> rm("", false, "ace-step"));
+        assertTrue(e.getMessage().contains("ace-step-turbo, ace-step-turbo-copy need, so they would"), e.getMessage());
     }
 
     @Test
