@@ -798,7 +798,10 @@ class FornaxHubTest {
         assertThrows(IllegalArgumentException.class, () -> new ModelSet.Source(REPO, "m.gguf", commit, "abc"));
         assertThrows(IllegalArgumentException.class, () -> new ModelSet.Source(REPO, "m.gguf", commit, "A".repeat(64)));
         assertTrue(new ModelSet.Source(REPO, "m.gguf", commit, "b".repeat(64)).pinned());
-        assertFalse(new ModelSet.Source(REPO, "m.gguf", "main", "b".repeat(64)).pinned(), "a branch follows the repo");
+        var branch = assertThrows(IllegalArgumentException.class, () -> new ModelSet.Source(REPO, "m.gguf", "main", "b".repeat(64)),
+                "a branch follows the repo, so no one hash is its file");
+        assertTrue(branch.getMessage().contains("needs a commit"), branch.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> new ModelSet.Source(REPO, "m.gguf", "refs/pr/1", "b".repeat(64)));
         assertFalse(new ModelSet.Source(REPO, "m.gguf", commit).pinned(), "no hash to check it against");
     }
 
