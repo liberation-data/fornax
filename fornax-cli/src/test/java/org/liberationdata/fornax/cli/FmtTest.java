@@ -28,5 +28,10 @@ class FmtTest {
                 1_500_000_000, 3_000_000_000L, 10_000_000);
         assertEquals("  [2/3] flux2-vae.safetensors   50%  500 MB / 1.0 GB  10.0 MB/s  2:30 left", PullLine.line(p, false));
         assertEquals("  [2/3] flux2-vae.safetensors   50%  500 MB / 1.0 GB  10.0 MB/s", PullLine.line(p, true));
+
+        // where links fail: the copy's bytes, said to be a copy, with no download rate or time left
+        var copying = new PullProgress(set, part, 1, 3, PullProgress.Phase.COPYING, 500_000_000, 1_000_000_000,
+                3_000_000_000L, 3_000_000_000L, 10_000_000);
+        assertEquals("  [2/3] flux2-vae.safetensors   50%  500 MB / 1.0 GB  copying into the cache", PullLine.line(copying, false));
     }
 }

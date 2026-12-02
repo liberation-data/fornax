@@ -74,6 +74,7 @@ final class PullLine implements PullListener {
         long have = p.bytesDone(), total = p.bytesTotal();
         if (total > 0) b.append(String.format(Locale.ROOT, "  %3d%%  %s / %s", Math.min(100, have * 100 / total), Fmt.bytes(have), Fmt.bytes(total)));
         else b.append("  ").append(Fmt.bytes(have));
+        if (p.phase() == PullProgress.Phase.COPYING) return b.append("  copying into the cache").toString();   // not the download's rate
         if (p.bytesPerSecond() > 0) b.append("  ").append(Fmt.bytes((long) p.bytesPerSecond())).append("/s");
         if (!done) p.eta().ifPresent(eta -> b.append("  ").append(Fmt.seconds(eta.toMillis() / 1000.0)).append(" left"));
         return b.toString();

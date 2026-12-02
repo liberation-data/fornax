@@ -369,7 +369,10 @@ public final class FornaxHub {
                 Files.move(part, blob, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
                 Files.deleteIfExists(cache.pending(repo, etag));
             }
-            Path file = cache.link(repo, item.commit(), s.file(), etag, n -> progress.event(index, Phase.COPYING, n, item.size(), n <= COPY_CHUNK));
+            Path file = cache.link(repo, item.commit(), s.file(), etag, n -> {
+                cancel.check();   // a copy deletes what it made when this throws
+                progress.event(index, Phase.COPYING, n, item.size(), n <= COPY_CHUNK);
+            });
             if (!CacheLayout.isCommit(s.revision())) cache.writeRef(repo, s.revision(), item.commit());
             progress.event(index, Phase.DONE, item.size() >= 0 ? item.size() : sizeOf(blob), item.size(), true);
             return file;
@@ -377,6 +380,7 @@ public final class FornaxHub {
     }
 
     private void checkDisk(PullPlan plan) throws IOException {
+        if (plan.complete()) return;   // before the links probe, which writes: a read-only cache with it all is fine
         long need = plan.bytesToDownload();
         if (!cache.links())   // each file fetched is copied into its snapshot too, beside its blob
             need += plan.items().stream().filter(PullPlan.Item::needed).mapToLong(i -> Math.max(0, i.size())).sum();
@@ -482,8 +486,9 @@ public final class FornaxHub {
      * Removes the set's files from the Hugging Face cache. For each part, only the source it resolves to there (the
      * one {@link #find} and {@link #status} report) is removed, not the same file published in its other sources'
      * repos, which Fornax did not pull for this set: that source's entries in every snapshot of its repo, then each blob
-     * they pointed at unless another snapshot entry still points at it. Any partial download a Fornax pull left of the
-     * part, from whichever source, goes too. A part
+     * they pointed at unless another snapshot entry still points at it (a pinned source's blob of its sha256 counts as
+     * pointed at: where links fail, the entry is a copy, and a pull stopped while copying leaves only the blob). Any
+     * partial download a Fornax pull left of the part, from whichever source, goes too. A part
      * is kept whole when a set in {@code others} that is on disk (has a part present that this set doesn't share)
      * uses the same file: evicting ACE-Step turbo keeps the VAE that ACE-Step XL, also downloaded, needs. A set all of
      * whose files this one shares (ACE-Step turbo, evicting ACE-Step) isn't kept whole, so call
@@ -597,7 +602,9 @@ public final class FornaxHub {
         Set<PinnedBlob> pinnedBlobs = new LinkedHashSet<>();
         for (Part part : set.parts()) {
             if (sharedWithAnother(set, part, others)) { kept.add(part); continue; }
-            Optional<Source> resolved = part.sources().stream().filter(s -> cache.find(s).isPresent()).findFirst();
+            Optional<Source> resolved = part.sources().stream().filter(s -> cache.find(s).isPresent()).findFirst()
+                    .or(() -> part.sources().stream()   // only its blob: a pull stopped before (or while) linking it
+                            .filter(s -> s.pinned() && Files.isRegularFile(cache.blob(s.repo(), s.sha256()))).findFirst());
             if (resolved.isPresent() && gone.add(new Gone(resolved.get().repo(), resolved.get().file()))) {
                 Source s = resolved.get();
                 String repo = s.repo();
@@ -608,6 +615,8 @@ public final class FornaxHub {
                         for (Path snap : l.toList()) {
                             Path entry = snap.resolve(s.file());
                             if (Files.exists(entry, LinkOption.NOFOLLOW_LINKS)) entries.add(new Entry(repo, entry, cache.blobOf(repo, entry)));
+                            Path copying = CacheLayout.copying(entry);   // a copy a killed pull didn't finish
+                            if (Files.isRegularFile(copying, LinkOption.NOFOLLOW_LINKS)) entries.add(new Entry(repo, copying, null));
                         }
                     }
                 }

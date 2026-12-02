@@ -58,16 +58,31 @@ public final class HfCache {
      * {@link FornaxHub} finds it, so that what an engine loads is what the hub's status calls present. A file in
      * {@link ModelCatalog} is the one it is pinned to: its commit's, or the blob of its sha256 in another snapshot, and
      * not another version at that path. Any other is in the snapshot {@code refs/main} names, else any.
+     *
+     * @throws IllegalArgumentException when {@code repo} isn't {@code org/name} or {@code path} leaves the repo, as
+     *         {@link Source} has them
      */
     public static Optional<Path> find(Path root, String repo, String path) {
         return ModelCatalog.source(repo, path).orElseGet(() -> new Source(repo, path)).in(root);
     }
 
-    /** Like {@link #find} but fails with the {@code hf download} command that would fetch the file. */
+    /**
+     * Like {@link #find} but fails with the {@code hf download} command that would fetch the file: at the commit the
+     * catalogue pins it to, since another version at that path isn't it.
+     */
     public static Path require(String repo, String path) {
         return find(repo, path).orElseThrow(() -> new IllegalStateException(
                 "Not in the Hugging Face cache (" + root() + "): " + repo + " " + path
-                        + "\n  fetch it with: hf download " + repo + " " + path));
+                        + "\n  fetch it with: " + downloadCommand(repo, path)));
+    }
+
+    /**
+     * The {@code hf download} command for files of {@code repo}: at the commit the catalogue pins them to, when they are
+     * catalogue files (a repo's files are all at one commit), so what it fetches is what {@link #find} looks for.
+     */
+    public static String downloadCommand(String repo, String... paths) {
+        String revision = paths.length == 0 ? "" : ModelCatalog.source(repo, paths[0]).map(s -> " --revision " + s.revision()).orElse("");
+        return "hf download " + repo + " " + String.join(" ", paths) + revision;
     }
 
     /** The first of several (repo, path) pairs that is present; pairs are given flat: repo1, path1, repo2, path2... */
@@ -93,7 +108,7 @@ public final class HfCache {
     /**
      * Every complete file of {@code repo} in the cache at {@code root}, by its path in the repo, in path order. A path in
      * several snapshots is the one in the snapshot {@code refs/main} names, else in the first other. A link whose blob
-     * isn't there (a download still in progress) doesn't count.
+     * isn't there (a download still in progress) doesn't count, nor does a copy into the snapshot not yet whole.
      */
     public static Map<String, Path> files(Path root, String repo) {
         Path snapshots = root.resolve("models--" + repo.replace("/", "--")).resolve("snapshots");
@@ -111,7 +126,8 @@ public final class HfCache {
                     .toList();
             for (Path snap : snaps) {
                 try (Stream<Path> w = Files.walk(snap)) {
-                    for (Path f : w.filter(Files::isRegularFile).sorted().toList())   // follows links; drops dangling ones
+                    for (Path f : w.filter(Files::isRegularFile).filter(x -> !x.getFileName().toString().endsWith(".copying"))
+                            .sorted().toList())   // follows links; drops dangling ones, and a copy not yet whole
                         byPath.putIfAbsent(snap.relativize(f).toString().replace('\\', '/'), f);
                 }
             }

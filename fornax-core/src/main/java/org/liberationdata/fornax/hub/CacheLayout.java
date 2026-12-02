@@ -101,7 +101,7 @@ final class CacheLayout {
                 links = false;
             }
         }
-        Path part = file.resolveSibling(file.getFileName() + ".copying");
+        Path part = copying(file);
         try (InputStream in = Files.newInputStream(blob); OutputStream out = Files.newOutputStream(part)) {
             byte[] buf = new byte[FornaxHub.COPY_CHUNK];
             long done = 0;
@@ -116,6 +116,9 @@ final class CacheLayout {
         Files.move(part, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         return file;
     }
+
+    /** Where {@link #link} copies a snapshot entry before moving it into place; a JVM killed mid-copy leaves it. */
+    static Path copying(Path entry) { return entry.resolveSibling(entry.getFileName() + ".copying"); }
 
     /**
      * Whether a snapshot entry here can be a symbolic link to its blob. Not on Windows without Developer Mode, where

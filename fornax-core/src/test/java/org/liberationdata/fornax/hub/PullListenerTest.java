@@ -29,10 +29,13 @@ class PullListenerTest {
             PullListener log = PullListener.logging();
             log.progress(new PullProgress(set, part, 0, 1, Phase.DOWNLOADING, 0, -1, 0, -1, 0));
             log.progress(new PullProgress(set, part, 0, 1, Phase.DOWNLOADING, 10, -1, 10, -1, 5));   // within ten seconds: quiet
+            log.progress(new PullProgress(set, part, 0, 1, Phase.COPYING, 4, 10, 10, 10, 5));
+            log.progress(new PullProgress(set, part, 0, 1, Phase.COPYING, 10, 10, 10, 10, 5));   // once per part
             log.progress(new PullProgress(set, part, 0, 1, Phase.DONE, 10, 10, 10, 10, 5));
         } finally {
             jul.removeHandler(h);
         }
-        assertEquals(List.of("Downloading m: o/r m.gguf", "m: m.gguf done"), lines);
+        assertEquals(List.of("Downloading m: o/r m.gguf", "m: copying m.gguf into the cache's snapshot (links fail on this disk)",
+                "m: m.gguf done"), lines);
     }
 }

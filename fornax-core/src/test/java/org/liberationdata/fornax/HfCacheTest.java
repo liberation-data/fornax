@@ -63,6 +63,14 @@ class HfCacheTest {
     }
 
     @Test
+    void theDownloadCommandForACatalogueFileFetchesItsPinnedCommit() {
+        Source pinned = ModelCatalog.require("qwen3-0.6b").parts().get(0).primary();
+        assertEquals("hf download " + pinned.repo() + " " + pinned.file() + " --revision " + pinned.revision(),
+                HfCache.downloadCommand(pinned.repo(), pinned.file()), "main may have another version at that path");
+        assertEquals("hf download org/Model-GGUF a.gguf", HfCache.downloadCommand("org/Model-GGUF", "a.gguf"));
+    }
+
+    @Test
     void aFileOutsideTheCatalogueIsInAnySnapshotRefsMainFirst() throws Exception {
         link("org/Model-GGUF", "c1", "a.gguf", "old");
         Path main = link("org/Model-GGUF", "c2", "a.gguf", "new");

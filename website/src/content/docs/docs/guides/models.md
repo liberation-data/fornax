@@ -101,7 +101,7 @@ It has what a progress bar needs:
 
 | Field | |
 |---|---|
-| `phase()` | `CHECKING` (asking the Hub for the file's size and hash), `PRESENT` (already on disk), `WAITING` (another pull is downloading this file), `DOWNLOADING`, `DONE` |
+| `phase()` | `CHECKING` (asking the Hub for the file's size and hash), `PRESENT` (already on disk), `WAITING` (another pull is downloading this file), `DOWNLOADING`, `COPYING` (copying the file into its snapshot, on a disk where it can't be a link, such as Windows without Developer Mode), `DONE` |
 | `part()`, `index()`, `count()` | which part, and how many there are |
 | `bytesDone()`, `bytesTotal()` | this part's bytes on disk, and its size |
 | `setBytesDone()`, `setBytesTotal()` | the same for all the parts this pull downloads. Parts that were already on disk are not counted |
@@ -221,7 +221,8 @@ e.kept();   // parts left in place because another model on disk uses the same f
 ```
 
 `evict` removes the set's files from the Hugging Face cache: the file's entry in every snapshot of its repo, then the
-blob that entry pointed to, and any partial download of it. A part that more than one repo publishes is removed only
+blob that entry pointed to (for a pinned file, the blob of its sha256, even where the entry is a copy), and any partial
+download of it. A part that more than one repo publishes is removed only
 from the repo it was found in (the one `find` and `status` report): evicting `qwen-image` removes its text encoder
 from the Qwen-Image repo, and leaves the copy in the HunyuanVideo repo, which other tools may use. It keeps:
 
