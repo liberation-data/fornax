@@ -116,16 +116,15 @@ final class CacheLayout {
         for (String c : order) {
             Path p = snapshotFile(s.repo(), c, s.file());
             if (!Files.isRegularFile(p)) continue;   // follows the link; a dangling one doesn't count
-            if (!commit || isBlob(p, s.sha256())) return Optional.of(p);
+            if (!commit || isBlob(s.repo(), p, s.sha256())) return Optional.of(p);
         }
         return Optional.empty();
     }
 
-    /** Whether the snapshot file {@code p} is a link to the blob named {@code sha256} (a copy, where links failed, isn't known to be). */
-    private static boolean isBlob(Path p, String sha256) {
-        try {
-            return Files.isSymbolicLink(p) && p.toRealPath().getFileName().toString().equals(sha256);
-        } catch (IOException e) { return false; }
+    /** Whether the snapshot entry links to the blob named {@code sha256} (a copy, where links failed, isn't known to be it). */
+    private boolean isBlob(String repo, Path entry, String sha256) {
+        try { return blob(repo, sha256).toAbsolutePath().normalize().equals(blobOf(repo, entry)); }
+        catch (IOException e) { return false; }
     }
 
     /** A download in progress for {@code path} of {@code repo}: its etag and expected size, from the .pending note. */

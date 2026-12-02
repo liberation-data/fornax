@@ -52,9 +52,10 @@ import java.util.stream.Stream;
  *       {@link ModelFolders} (a ComfyUI models folder, say), so weights already on the machine are used where they
  *       are.</li>
  *   <li><b>Pull</b> what is missing into the Hugging Face cache, in the layout {@code huggingface_hub} uses, so Python
- *       tools see the files too. A pull resumes an interrupted download, checks each file's hash against the Hub's,
- *       reports progress, can be cancelled, waits for another process downloading the same file instead of
- *       downloading it twice, sends a token for gated repos, and checks free disk space before it starts.</li>
+ *       tools see the files too. A pull resumes an interrupted download, checks each file's hash against the Hub's
+ *       (or, for a {@link Source} that names its sha256, against that), reports progress, can be cancelled, waits
+ *       for another process downloading the same file instead of downloading it twice, sends a token for gated repos,
+ *       and checks free disk space before it starts.</li>
  *   <li><b>Status</b>: each part present, partly downloaded or missing, from the disk alone.</li>
  *   <li><b>Evict</b> a set's files from the cache, keeping blobs that another snapshot or set still uses.</li>
  * </ul>
@@ -237,7 +238,7 @@ public final class FornaxHub {
         }
         for (Source s : part.sources()) {
             for (CacheLayout.Pending pending : cache.pendings(s.repo())) {
-                if (!pending.path().equals(s.file())) continue;
+                if (!isOf(pending, s)) continue;
                 Path incomplete = cache.incomplete(s.repo(), pending.etag());
                 if (Files.isRegularFile(incomplete))   // sizeOrZero: the pull may finish, and move it, meanwhile
                     return new PartStatus(part, State.PARTIAL, incomplete, Where.HF_CACHE, sizeOrZero(incomplete), pending.size());
@@ -246,11 +247,21 @@ public final class FornaxHub {
         return new PartStatus(part, State.MISSING, null, null, 0, -1);
     }
 
+    /**
+     * Whether a partial download is of the source's file: its path, and for a source with a sha256 that hash too, as
+     * another version of the file at that path (a branch's newer one) is not what a pull of this source resumes.
+     */
+    private static boolean isOf(CacheLayout.Pending pending, Source s) {
+        return pending.path().equals(s.file()) && (s.sha256() == null || s.sha256().equals(pending.etag()));
+    }
+
     // ---- plan and pull ----
 
     /**
      * What a pull would download: present parts as they are, and for each missing part its primary source's commit,
-     * size and hash from the Hub (one HEAD request each), and what an interrupted pull left of it.
+     * size and hash from the Hub (one HEAD request each), and what an interrupted pull left of it. A pinned source
+     * ({@link Source#pinned()}) whose blob is already in the cache needs no request: it is planned as on disk, for the
+     * pull to link into the commit's snapshot, offline too.
      */
     public PullPlan plan(ModelSet set) throws IOException { return plan(set, PullListener.NONE, new Cancel()); }
 
@@ -266,6 +277,11 @@ public final class FornaxHub {
                 continue;
             }
             Source s = p.primary();
+            if (s.pinned() && Files.isRegularFile(cache.blob(s.repo(), s.sha256()))) {   // no snapshot links it (or one has a copy)
+                long size = sizeOf(cache.blob(s.repo(), s.sha256()));
+                items.add(new PullPlan.Item(p, null, s, s.revision(), s.sha256(), size, size));
+                continue;
+            }
             if (offline) throw new HubException(Reason.OFFLINE, s.repo(), set.id() + ": " + s.repo() + " " + s.file()
                     + " is not on disk, and HF_HUB_OFFLINE is set.");
             listener.progress(new PullProgress(set, p, i, parts.size(), Phase.CHECKING, 0, -1, 0, -1, 0));
@@ -581,7 +597,7 @@ public final class FornaxHub {
             }
             for (Source s : part.sources()) {
                 for (CacheLayout.Pending p : cache.pendings(s.repo())) {
-                    if (!p.path().equals(s.file())) continue;
+                    if (!isOf(p, s)) continue;
                     partials.add(new Partial(s.repo(), p.etag()));
                     repos.add(s.repo());   // to prune its folder
                 }

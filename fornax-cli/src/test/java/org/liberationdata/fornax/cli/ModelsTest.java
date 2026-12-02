@@ -29,10 +29,16 @@ class ModelsTest {
         return FornaxHub.builder().cacheRoot(cache).modelFolders(ModelFolders.none()).offline(true).build();
     }
 
-    /** A file in the hub layout: a blob, and a snapshot link to it. */
+    /**
+     * A file in the hub layout: a blob, and a snapshot link to it. A catalogue file's blob is named its sha256, so the
+     * catalogue's pin takes the link for it, from whichever commit.
+     */
     static void put(Path cache, String repo, String file) throws Exception {
         Path repoDir = cache.resolve("models--" + repo.replace("/", "--"));
-        Path blob = repoDir.resolve("blobs/" + file + ".blob");
+        String name = org.liberationdata.fornax.hub.ModelCatalog.all().stream().flatMap(m -> m.parts().stream())
+                .flatMap(p -> p.sources().stream()).filter(s -> s.repo().equals(repo) && s.file().equals(file))
+                .map(s -> s.sha256()).findFirst().orElse(file + ".blob");
+        Path blob = repoDir.resolve("blobs/" + name);
         Files.createDirectories(blob.getParent());
         Files.writeString(blob, file);
         Path snap = repoDir.resolve("snapshots/abc/" + file);

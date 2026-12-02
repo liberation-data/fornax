@@ -81,7 +81,9 @@ A pull:
   the other started.
 - **verifies.** Each file is checked against the hash the Hub gives for it: the SHA-256 of an LFS file (the
   `X-Linked-Etag` header), or the git blob hash of a small file. If the hash does not match, the file is deleted and the
-  pull fails with `HubException` (reason `CHECKSUM_MISMATCH`).
+  pull fails with `HubException` (reason `CHECKSUM_MISMATCH`). A `Source` with its own SHA-256 (every catalogue file
+  has one) is checked against that instead: if the Hub gives another, the pull fails with the same reason before it
+  downloads anything.
 - **checks free space first.** Before it downloads anything, the pull adds up what it still needs to fetch. If that
   would leave less than 1 GB free on the cache's disk, it fails with reason `DISK_SPACE`. Change the margin with
   `FornaxHub.builder().reserveBytes(...)`.

@@ -29,8 +29,8 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
     /**
      * Where a file comes from: a path in a Hugging Face repo at a revision (a branch, tag or commit; usually
      * {@code "main"}). A 40-character commit pins the file; a branch follows the repo. With the file's sha256 as well,
-     * a download is checked against it rather than against the hash the Hub gives at the time, and a copy already on
-     * disk from another commit of the repo, with that hash, is the file too ({@link ModelCatalog}'s are all so).
+     * a download is checked against it rather than against the hash the Hub gives at the time, and the blob of that
+     * hash, already in the cache from another commit of the repo, is the file too ({@link ModelCatalog}'s are all so).
      *
      * @param sha256 the file's sha256 at {@code revision}, in lower-case hex; null to take the Hub's
      */

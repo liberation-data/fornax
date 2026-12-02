@@ -749,6 +749,43 @@ class FornaxHubTest {
         assertEquals(State.MISSING, hub().status(changed).state(), "another file at that path");
     }
 
+    @Test void aPinnedFileWhoseBlobNoSnapshotLinksIsLinkedWithoutTheHub() throws Exception {
+        var f = fake.add(REPO, "model.gguf", 2_000, true);
+        Path onMain = hub().pull(set("main", Part.of("m", REPO, "model.gguf")), PullListener.NONE).get("m");
+        Files.delete(onMain);
+        Files.copy(cache.resolve("models--test-org--Model-GGUF/blobs").resolve(f.etag()), onMain);   // where links fail
+        String later = "1".repeat(40);
+        var pinned = set("pinned", new Part("m", List.of(new ModelSet.Source(REPO, "model.gguf", later, f.etag()))));
+        assertEquals(State.MISSING, hub().status(pinned).state(), "a copy isn't known to be that file");
+
+        int heads = fake.heads.get();
+        Path p = hub(fake.token).offline(true).build().pull(pinned, PullListener.NONE).get("m");
+        assertEquals(cache.resolve("models--test-org--Model-GGUF/snapshots").resolve(later).resolve("model.gguf"), p);
+        assertArrayEquals(f.content(), Files.readAllBytes(p));
+        assertEquals(heads, fake.heads.get(), "no request");
+        assertEquals(1, fake.gets(f), "not downloaded again");
+        assertEquals(State.PRESENT, hub().status(pinned).state());
+    }
+
+    @Test void aPinnedFilesPartialIsOnlyADownloadOfItsHash() throws Exception {
+        String commit = "1".repeat(40), other = "c".repeat(64), mine = "d".repeat(64);
+        Path incomplete = cache.resolve("models--test-org--Model-GGUF/blobs").resolve(other + ".incomplete");
+        Files.createDirectories(incomplete.getParent());
+        Files.write(incomplete, new byte[300]);
+        Path pending = cache.resolve(".locks/models--test-org--Model-GGUF").resolve(other + ".pending");
+        Files.createDirectories(pending.getParent());
+        Files.writeString(pending, "big.gguf\n2000\n");   // another version of the file, half downloaded
+        var pinned = set("pinned", new Part("m", List.of(new ModelSet.Source(REPO, "big.gguf", commit, mine))));
+        var itsOwn = set("own", new Part("m", List.of(new ModelSet.Source(REPO, "big.gguf", commit, other))));
+        FornaxHub hub = hub();
+
+        assertEquals(State.MISSING, hub.status(pinned).state());
+        assertEquals(State.PARTIAL, hub.status(itsOwn).state());
+        assertEquals(List.of(), hub.planEviction(pinned).files());
+        hub.evict(pinned);
+        assertTrue(Files.exists(incomplete), "another version's partial stays");
+    }
+
     @Test void aSourcesHashIsASha256() {
         String commit = "a".repeat(40);
         assertThrows(IllegalArgumentException.class, () -> new ModelSet.Source(REPO, "m.gguf", commit, "abc"));
