@@ -73,7 +73,13 @@ public final class FornaxHub {
     private static final Duration LOCK_POLL = Duration.ofMillis(200);
     private static final long PROGRESS_EVERY_NANOS = 100_000_000L;
 
+    /** What {@link CacheLayout#link} copies at a time where links fail; a copy's first chunk is always reported. */
+    static final int COPY_CHUNK = 1 << 20;
+
     private final CacheLayout cache;
+
+    /** The cache's layout, for tests in this package. */
+    CacheLayout cacheLayout() { return cache; }
     private final ModelFolders folders;
     private final HubHttp http;
     private final long reserveBytes;
@@ -363,7 +369,7 @@ public final class FornaxHub {
                 Files.move(part, blob, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
                 Files.deleteIfExists(cache.pending(repo, etag));
             }
-            Path file = cache.link(repo, item.commit(), s.file(), etag);
+            Path file = cache.link(repo, item.commit(), s.file(), etag, n -> progress.event(index, Phase.COPYING, n, item.size(), n <= COPY_CHUNK));
             if (!CacheLayout.isCommit(s.revision())) cache.writeRef(repo, s.revision(), item.commit());
             progress.event(index, Phase.DONE, item.size() >= 0 ? item.size() : sizeOf(blob), item.size(), true);
             return file;
@@ -372,6 +378,8 @@ public final class FornaxHub {
 
     private void checkDisk(PullPlan plan) throws IOException {
         long need = plan.bytesToDownload();
+        if (!cache.links())   // each file fetched is copied into its snapshot too, beside its blob
+            need += plan.items().stream().filter(PullPlan.Item::needed).mapToLong(i -> Math.max(0, i.size())).sum();
         if (need == 0) return;
         Files.createDirectories(cache.root());
         var store = Files.getFileStore(cache.root());
@@ -408,9 +416,9 @@ public final class FornaxHub {
                 if (startNanos < 0) startNanos = System.nanoTime();
                 if (bytes > done[i]) transferred += bytes - done[i];   // less: the server restarted the file from 0
             }
-            if (items.get(i).needed()) done[i] = bytes;
+            if (items.get(i).needed() && phase != Phase.COPYING) done[i] = bytes;   // a copy's bytes aren't the download's
             long now = System.nanoTime();
-            boolean phaseEvent = phase != Phase.DOWNLOADING && phase != Phase.WAITING;
+            boolean phaseEvent = phase != Phase.DOWNLOADING && phase != Phase.WAITING && phase != Phase.COPYING;
             if (!always && !phaseEvent && now - lastEvent < PROGRESS_EVERY_NANOS) return;
             lastEvent = now;
             double rate = startNanos < 0 ? 0 : transferred / Math.max(1e-3, (now - startNanos) / 1e9);
@@ -489,6 +497,7 @@ public final class FornaxHub {
         long freed = 0;
         Map<String, Set<Path>> candidates = new LinkedHashMap<>();
         for (String repo : d.repos()) candidates.put(repo, new LinkedHashSet<>());
+        for (PinnedBlob b : d.pinnedBlobs()) candidates.get(b.repo()).add(b.blob());
         for (Entry e : d.entries()) {
             if (e.blob() != null) candidates.get(e.repo()).add(e.blob());
             else if (Files.isRegularFile(e.path(), LinkOption.NOFOLLOW_LINKS)) freed += sizeOrZero(e.path());
@@ -539,6 +548,7 @@ public final class FornaxHub {
             if (e.blob() != null) blobs.computeIfAbsent(e.repo(), r -> new LinkedHashSet<>()).add(e.blob());
             else if (Files.isRegularFile(e.path(), LinkOption.NOFOLLOW_LINKS)) bytes += sizeOrZero(e.path());
         }
+        for (PinnedBlob b : d.pinnedBlobs()) blobs.computeIfAbsent(b.repo(), r -> new LinkedHashSet<>()).add(b.blob());
         for (var e : blobs.entrySet()) {
             Set<Path> stillUsed = blobsLinked(e.getKey(), entries);
             for (Path blob : e.getValue()) {
@@ -563,13 +573,17 @@ public final class FornaxHub {
     }
 
     /** What an eviction deletes, found before deleting anything, for {@link #evict} to delete and {@link #planEviction} to show. */
-    private record Doomed(List<Part> kept, Set<Gone> gone, List<Entry> entries, Set<Partial> partials, Set<String> repos) {}
+    private record Doomed(List<Part> kept, Set<Gone> gone, List<Entry> entries, Set<Partial> partials, Set<String> repos,
+                          Set<PinnedBlob> pinnedBlobs) {}
 
     /** A file whose entries go from every snapshot of its repo. */
     private record Gone(String repo, String file) {}
 
     /** A snapshot entry, and the blob it links to (null for a file copied into the snapshot). */
     private record Entry(String repo, Path path, Path blob) {}
+
+    /** A pinned file's blob, named by its sha256: where links fail, its snapshot entries are copies, which name no blob. */
+    private record PinnedBlob(String repo, Path blob) {}
 
     /** A partial download Fornax left. */
     private record Partial(String repo, String etag) {}
@@ -580,6 +594,7 @@ public final class FornaxHub {
         List<Entry> entries = new ArrayList<>();
         Set<Partial> partials = new LinkedHashSet<>();   // two parts with one source find its partial twice
         Set<String> repos = new LinkedHashSet<>();
+        Set<PinnedBlob> pinnedBlobs = new LinkedHashSet<>();
         for (Part part : set.parts()) {
             if (sharedWithAnother(set, part, others)) { kept.add(part); continue; }
             Optional<Source> resolved = part.sources().stream().filter(s -> cache.find(s).isPresent()).findFirst();
@@ -596,6 +611,7 @@ public final class FornaxHub {
                         }
                     }
                 }
+                if (s.sha256() != null) pinnedBlobs.add(new PinnedBlob(repo, cache.blob(repo, s.sha256()).toAbsolutePath().normalize()));
             }
             for (Source s : part.sources()) {
                 for (CacheLayout.Pending p : cache.pendings(s.repo())) {
@@ -605,7 +621,7 @@ public final class FornaxHub {
                 }
             }
         }
-        return new Doomed(kept, gone, entries, partials, repos);
+        return new Doomed(kept, gone, entries, partials, repos, pinnedBlobs);
     }
 
     /** The blobs of repo that a snapshot entry, other than those in {@code except}, links to. */

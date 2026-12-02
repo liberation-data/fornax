@@ -43,7 +43,7 @@ final class PullLine implements PullListener {
             case CHECKING -> {}
             case PRESENT -> end("  " + label(p) + "  " + Fmt.bytes(p.bytesTotal()) + "  (already downloaded)");
             case WAITING -> end("  " + label(p) + "  waiting for another download of the same file");
-            case DOWNLOADING -> {
+            case DOWNLOADING, COPYING -> {
                 long now = System.nanoTime();
                 if (now - lastDraw < (terminal ? 200_000_000L : 5_000_000_000L)) return;
                 lastDraw = now;

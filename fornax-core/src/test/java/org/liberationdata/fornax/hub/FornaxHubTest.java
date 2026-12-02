@@ -832,6 +832,44 @@ class FornaxHubTest {
         assertFalse(new ModelSet.Source(REPO, "m.gguf", commit).pinned(), "no hash to check it against");
     }
 
+    @Test void whereLinksFailAPullCopiesCountingTheCopyAndSayingSo() throws Exception {
+        int size = 3_000_000;
+        var f = fake.add(REPO, "model.gguf", size, true);
+        var set = set("one", Part.of("m", REPO, "model.gguf"));
+
+        FornaxHub full = hub(fake.token).reserveBytes(Long.MAX_VALUE / 2).build();
+        full.cacheLayout().copyInsteadOfLinking();
+        var e = assertThrows(HubException.class, () -> full.pull(set, PullListener.NONE));
+        assertEquals(Reason.DISK_SPACE, e.reason());
+        assertTrue(e.getMessage().contains("needs " + FornaxHub.bytes(2L * size)), "the download and its copy: " + e.getMessage());
+
+        FornaxHub h = hub();
+        h.cacheLayout().copyInsteadOfLinking();
+        List<PullProgress> seen = new ArrayList<>();
+        Path p = h.pull(set, seen::add).get("m");
+        assertFalse(Files.isSymbolicLink(p));
+        assertArrayEquals(f.content(), Files.readAllBytes(p));
+        assertTrue(seen.stream().anyMatch(x -> x.phase() == Phase.COPYING), "the copy is reported");
+        assertEquals(Phase.DONE, seen.get(seen.size() - 1).phase());
+        assertFalse(Files.exists(p.resolveSibling("model.gguf.copying")), "a copy is moved into place");
+    }
+
+    @Test void evictingAPinnedFileThatWasCopiedFreesItsBlobToo() throws Exception {
+        var f = fake.add(REPO, "model.gguf", 2_000, true);
+        var pinned = set("pinned", new Part("m", List.of(new ModelSet.Source(REPO, "model.gguf", FakeHub.commit(REPO), f.etag()))));
+        FornaxHub h = hub();
+        h.cacheLayout().copyInsteadOfLinking();
+        h.pull(pinned, PullListener.NONE);
+        Path blob = cache.resolve("models--test-org--Model-GGUF/blobs").resolve(f.etag()).toAbsolutePath().normalize();
+        assertTrue(Files.isRegularFile(blob));
+
+        var plan = h.planEviction(pinned, List.of());
+        assertTrue(plan.files().stream().anyMatch(x -> x.toAbsolutePath().normalize().equals(blob)), "its blob is in the plan");
+        h.evict(pinned, List.of());
+        assertFalse(Files.exists(blob), "no snapshot links it, but it is the pinned file's");
+        assertEquals(State.MISSING, h.status(pinned).state());
+    }
+
     @Test void aRevisionOrHubCommitThatLeavesTheCacheIsRefused() {
         assertThrows(IllegalArgumentException.class, () -> new ModelSet.Source(REPO, "m.gguf", "../../../outside"));
         assertThrows(IllegalArgumentException.class, () -> new ModelSet.Source(REPO, "m.gguf", "/etc/x"));

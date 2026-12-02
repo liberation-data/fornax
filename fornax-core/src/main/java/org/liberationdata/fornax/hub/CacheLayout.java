@@ -3,6 +3,8 @@ package org.liberationdata.fornax.hub;
 import org.liberationdata.fornax.hub.ModelSet.Source;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystemException;
@@ -15,6 +17,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.LongConsumer;
 import java.util.stream.Stream;
 
 /**
@@ -33,6 +36,8 @@ import java.util.stream.Stream;
  */
 final class CacheLayout {
     private final Path root;
+    /** Whether links work here; null until {@link #links()} has tried. */
+    private volatile Boolean links;
 
     CacheLayout(Path root) { this.root = root; }
 
@@ -77,17 +82,70 @@ final class CacheLayout {
     }
 
     /** Points {@code snapshots/<commit>/<path>} at {@code blobs/<etag>} with a relative symlink, or a copy where links fail. */
-    Path link(String repo, String commit, String path, String etag) throws IOException {
+    Path link(String repo, String commit, String path, String etag) throws IOException { return link(repo, commit, path, etag, n -> {}); }
+
+    /**
+     * {@link #link(String, String, String, String)}, with {@code copied} told the bytes copied so far when links fail
+     * here and the blob is copied instead. A copy is made beside the entry and moved into place, so an interrupted one
+     * is never taken for the file.
+     */
+    Path link(String repo, String commit, String path, String etag, LongConsumer copied) throws IOException {
         Path file = snapshotFile(repo, commit, path), blob = blob(repo, etag);
         Files.createDirectories(file.getParent());
         Files.deleteIfExists(file);
-        try {
-            Files.createSymbolicLink(file, file.getParent().relativize(blob));
-        } catch (UnsupportedOperationException | FileSystemException e) {
-            Files.copy(blob, file, StandardCopyOption.REPLACE_EXISTING);
+        if (links()) {
+            try {
+                Files.createSymbolicLink(file, file.getParent().relativize(blob));
+                return file;
+            } catch (UnsupportedOperationException | FileSystemException e) {
+                links = false;
+            }
         }
+        Path part = file.resolveSibling(file.getFileName() + ".copying");
+        try (InputStream in = Files.newInputStream(blob); OutputStream out = Files.newOutputStream(part)) {
+            byte[] buf = new byte[FornaxHub.COPY_CHUNK];
+            long done = 0;
+            for (int n; (n = in.read(buf)) > 0; ) {
+                out.write(buf, 0, n);
+                copied.accept(done += n);
+            }
+        } catch (IOException | RuntimeException e) {
+            Files.deleteIfExists(part);
+            throw e;
+        }
+        Files.move(part, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         return file;
     }
+
+    /**
+     * Whether a snapshot entry here can be a symbolic link to its blob. Not on Windows without Developer Mode, where
+     * {@link #link} copies the blob instead, so a file takes its size twice: a pull counts it when it checks free space.
+     * Found once, by making a link in the cache.
+     */
+    boolean links() throws IOException {
+        Boolean l = links;
+        if (l != null) return l;
+        Files.createDirectories(root);
+        Path dir = Files.createTempDirectory(root, ".fornax-links-");
+        try {
+            Path target = Files.createFile(dir.resolve("target"));
+            try {
+                Files.createSymbolicLink(dir.resolve("link"), target.getFileName());
+                l = true;
+            } catch (UnsupportedOperationException | FileSystemException e) {
+                l = false;
+            }
+        } finally {
+            Files.deleteIfExists(dir.resolve("link"));
+            Files.deleteIfExists(dir.resolve("target"));
+            Files.deleteIfExists(dir);
+        }
+        links = l;
+        return l;
+    }
+
+    /** For tests: as on a disk where links fail. */
+    void copyInsteadOfLinking() { links = false; }
 
     /**
      * The file in a snapshot of the source's repo. A commit revision is that snapshot only, unless the source has the
