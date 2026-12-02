@@ -39,7 +39,7 @@ class Runner(unittest.TestCase):
         (d/"c.json").write_text(json.dumps({"tools": TOOLS, "cases": [case], **suite}))
         p = subprocess.run([*JAVA, str(d/"c.json"), "--model", "m", "--runs", str(runs), "--out", str(d/"o"),
             "--base-url", f"http://127.0.0.1:{self.s.server_port}/v1", *extra], capture_output=True, text=True, timeout=60, env={**os.environ, **env})
-        self.p, self.report = p, (d/"o/report.md").read_text() if (d/"o/report.md").exists() else ""
+        self.d, self.p, self.report = d, p, (d/"o/report.md").read_text() if (d/"o/report.md").exists() else ""
         if p.returncode == 2: return "USAGE", p.stderr
         r = json.loads((d/"o/results.json").read_text())["results"]
         self.results = r
@@ -135,7 +135,14 @@ class Runner(unittest.TestCase):
     def test_string_result_is_sent_as_is(self):
         self.go([dict(self.W[0], results={"w": "plain"}), {"contains": ["a"]}], [say(calls=[call(city="X")]), say("a")]); self.assertEqual(seen[1]["messages"][-1]["content"], "plain")
     def test_key_and_url(self):
-        auth.clear(); self.go([{"no_calls": True}], [say("a")], env={"TRY_MODEL_API_KEY": "k"}); self.assertEqual(auth, [("/v1/chat/completions", "Bearer k")])
+        k = "".join(map(chr, range(33, 127))); auth.clear(); self.go([{"no_calls": True}], [say("a")], env={"TRY_MODEL_API_KEY": k}); self.assertEqual(auth, [("/v1/chat/completions", "Bearer " + k)])
+    def test_key_that_cannot_be_sent(self):
+        for k in ("sk-a\nMARKER", "sk-a\rMARKER", "\ufeffMARKER", "\u201cMARKER\u201d", "MARKER\n", "MARKER x", "a\x1bMARKER", "a\x07MARKER", "MARKER\x7f", "a\x85MARKER", "a\x9bMARKER", "MARKER\xe9"):
+            with self.subTest(repr(k)):
+                auth.clear(); o, w = self.go([{"no_calls": True}], [say("a")], env={"TRY_MODEL_API_KEY": k, "LC_ALL": "C.UTF-8"})
+                self.assertEqual((o, auth), ("USAGE", []))
+                self.assertIn("TRY_MODEL_API_KEY", w); self.assertFalse((self.d/"o").exists())   # so the same command works once the key is right
+                self.assertNotIn("MARKER", self.p.stdout + self.p.stderr + self.report)
     def test_stops_at_the_failed_step(self):
         self.expect("FAIL", [dict(self.W[0]), {"contains": ["a"]}], say(calls=[call(city="Y")]), say("a")); self.assertEqual(len(seen), 1)
     def test_unknown_alone_is_no_success(self):
@@ -290,6 +297,9 @@ class Scripts(unittest.TestCase):
         self.assertIn("proxy=,,,,", self.wrap(["--allow-downloads", "list"], jbang=True)[1])
     def test_path_before_jbang(self): self.assertEqual(self.wrap(["list"], "0.3.2", jbang=True, jar=True)[1], "path off=1 list")
     def test_version_override(self): self.assertIn("fornax-cli:9.9.9 list", self.wrap(["--allow-downloads", "list"], jbang=True, env={"FORNAX_SKILLS_VERSION": "9.9.9"})[1])
+    def test_wrapper_passes_argument_files_on_unread(self):
+        d = pathlib.Path(tempfile.mkdtemp()); (d/"f").write_text("rm x")
+        self.assertEqual(self.wrap([f"@{d}/f"], "0.3.2")[1], f"path off=1 @{d}/f")
     def test_never_deletes(self):
         for a in (["rm", "x"], ["--allow-downloads", "rm", "x"], ["rm"]):
             for kw in ({"jbang": True, "jar": True}, {}): self.assertEqual(self.wrap(a, "0.3.2", **kw)[:2], (67, ""))
@@ -309,9 +319,13 @@ class Scripts(unittest.TestCase):
         words = "a&b=c $(x) \"'"
         self.assertEqual(self.search("--allow-search", words), (0, '[{"id":"a/b"}]\n'))
         self.assertEqual(self.sent[0], "-q"); self.assertIn("search=" + words, self.sent); self.assertEqual(self.sent[-1], "https://huggingface.co/api/models")
-        self.assertNotIn("hf_secret", " ".join(self.sent)); self.assertEqual([a for a in self.sent if a.startswith("-")], ["-q", "-sS", "--proto", "--max-time", "--max-filesize", "-G", "--data-urlencode", "-d", "-d", "-d", "-d", "-d", "-w", "--url"])
+        self.assertNotIn("hf_secret", " ".join(self.sent)); self.assertEqual([a for a in self.sent if a.startswith("-")], ["-q", "-sS", "-g", "--proto", "--max-time", "--max-filesize", "-G", "--data-urlencode", "-d", "-d", "-d", "-d", "-d", "-w", "--url"])
         self.search("--allow-search", "x", env={"HF_ENDPOINT": "http://h:1/"}); self.assertEqual(self.sent[-1], "http://h:1/api/models")
     def test_search_refuses(self):
+        # an @ after the host: a password's unencoded / ? or # cut the host short, and curl would name part of it
+        for e in ("https://tok/en@hub.example", "https://u:12/pw@hub.example", "http://u:p?w@h", "https://u:p#w@h"): self.assertEqual(self.search("--allow-search", "x", env={"HF_ENDPOINT": e})[0], 2); self.assertIsNone(self.sent, e)
+        self.search("--allow-search", "x", env={"HF_ENDPOINT": "https://u:p%2Fw@h/"}); self.assertEqual(self.sent[-1], "https://u:p%2Fw@h/api/models")
+        self.search("--allow-search", "x", env={"HF_ENDPOINT": "https://u:p[w}@h"}); self.assertEqual(self.sent[-1], "https://u:p[w}@h/api/models"); self.assertIn("-g", self.sent)   # no glob
         for e in ("huggingface.co", "-K/etc/x", "file:///etc/passwd"): self.assertEqual(self.search("--allow-search", "x", env={"HF_ENDPOINT": e})[0], 2); self.assertIsNone(self.sent, e)
         self.assertEqual(self.search("--allow-search", "x" * 201)[0], 2); self.assertIsNone(self.sent)
         self.assertEqual(self.search("--allow-search", "x" * 200)[0], 0)
@@ -428,6 +442,13 @@ http.server.HTTPServer(("127.0.0.1",int(sys.argv[sys.argv.index("--port")+1])),H
     def test_server_options_and_key(self):
         d, p = self.start('echo "$*" > @/args; echo "key=$FORNAX_API_KEY" >> @/args; exit 1', extra=("--ctx", "77", "--budget-gb", "9"), env={"FORNAX_API_KEY": "k"}); p.communicate(timeout=40)
         a = (d/"args").read_text(); self.assertIn("--ctx 77 --budget-gb 9", a); self.assertIn("key=\n", a)
+    def test_key_is_not_for_our_own_server(self):
+        for k in ("MARKER", "MARKER\nx"):   # one that can't be sent doesn't matter here
+            b = 'echo "key=$TRY_MODEL_API_KEY." > @/env\n' + self.FAKE.replace("MODE", 'open("@/auth","a").write(str(self.headers.get("Authorization")))')
+            d, p = self.start(b, env={"TRY_MODEL_API_KEY": k}); out = p.communicate(timeout=40)[0]
+            self.assertEqual(p.returncode, 0, out); self.assertEqual((d/"env").read_text(), "key=.\n"); self.assertEqual((d/"auth").read_text(), "None")
+            for f in (d/"o").iterdir(): self.assertNotIn("MARKER", f.read_text())
+            self.assertNotIn("MARKER", out)
     def test_dead_server_is_reported(self):
         d, p = self.start("echo no such model; exit 1"); out = p.communicate(timeout=30)[0]
         self.assertEqual(p.returncode, 1); self.assertIn("no such model", out); self.assertIn("wasn't fully tested", (d/"o/report.md").read_text())

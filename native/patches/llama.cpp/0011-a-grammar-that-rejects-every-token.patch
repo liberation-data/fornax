@@ -1,0 +1,199 @@
+When a grammar accepted none of the model's tokens, the sampler still chose one, and if that was an end of generation the
+grammar refuses, GGML_ABORT ended the process. Both fail the request now, as does any other choice the grammar refuses, and
+what common_sampler_init has made is freed when it throws.
+
+--- a/common/sampling.cpp
++++ b/common/sampling.cpp
+@@ -13,6 +13,7 @@
+ #include <cmath>
+ #include <cstring>
+ #include <random>
++#include <stdexcept>
+ #include <unordered_map>
+ #include <vector>
+ 
+@@ -214,11 +215,19 @@ struct common_sampler * common_sampler_init(
+ 
+     lparams.no_perf = params.no_perf;
+ 
++    // owned until the common_sampler takes them: what follows can throw
++    llama_sampler_ptr grmr_owned;
++    llama_sampler_ptr rbudget_owned;
++    llama_sampler_ptr chain_owned(llama_sampler_chain_init(lparams));
++
+     llama_sampler * grmr = nullptr;
+     llama_sampler * rbudget = nullptr;
+-    llama_sampler * chain = llama_sampler_chain_init(lparams);
++    llama_sampler * chain = chain_owned.get();
+ 
+-    std::vector<llama_sampler *> samplers;
++    // those the chain has not taken yet
++    struct owned_samplers : std::vector<llama_sampler *> {
++        ~owned_samplers() { for (auto * smpl : *this) { llama_sampler_free(smpl); } }
++    } samplers;
+ 
+     const std::string & grammar_str = common_grammar_value(params.grammar);
+     if (grammar_str.compare(0, 11, "%llguidance") == 0) {
+@@ -283,6 +292,7 @@ struct common_sampler * common_sampler_init(
+              }
+         }
+     }
++    grmr_owned.reset(grmr);
+     if (!grmr && !grammar_str.empty()) {
+         throw std::runtime_error("failed to parse grammar");
+     }
+@@ -315,7 +325,7 @@ struct common_sampler * common_sampler_init(
+         } catch (std::exception &e) {
+             LOG_ERR("%s: error initializing grammar sampler for grammar:\n%s\n\nGeneration prompt:\n'%s'\n", __func__,
+                 common_grammar_value(params.grammar).c_str(), params.generation_prompt.c_str());
+-            throw e;
++            throw;
+         }
+     }
+ 
+@@ -327,6 +337,7 @@ struct common_sampler * common_sampler_init(
+             params.reasoning_budget_end,
+             params.reasoning_budget_forced,
+             params.reasoning_budget_tokens < 0 ? INT_MAX : params.reasoning_budget_tokens);
++        rbudget_owned.reset(rbudget);
+ 
+         for (const auto & token : prefill_tokens) {
+             llama_sampler_accept(rbudget, token);
+@@ -423,8 +434,9 @@ struct common_sampler * common_sampler_init(
+         GGML_ASSERT(false && "unknown mirostat version");
+     }
+ 
+-    for (auto * smpl : samplers) {
++    for (auto *& smpl : samplers) {
+         llama_sampler_chain_add(chain, smpl);
++        smpl = nullptr;
+     }
+ 
+     if (grmr && params.backend_sampling) {
+@@ -451,6 +463,10 @@ struct common_sampler * common_sampler_init(
+         /* .rng     = */ std::mt19937(llama_sampler_get_seed(chain) ^ 0x9e3779b9u),
+     };
+ 
++    grmr_owned.release();
++    rbudget_owned.release();
++    chain_owned.release();
++
+     return result;
+ }
+ 
+@@ -611,6 +627,33 @@ struct llama_sampler * common_sampler_get(const struct common_sampler * gsmpl) {
+     return gsmpl->chain;
+ }
+ 
++static bool grammar_allows(llama_sampler * grmr, llama_token id) {
++    llama_token_data       single_token_data       = { id, 1.0f, 0.0f };
++    llama_token_data_array single_token_data_array = { &single_token_data, 1, -1, false };
++
++    llama_sampler_apply(grmr, &single_token_data_array);
++
++    return single_token_data_array.data[0].logit != -INFINITY;
++}
++
++// after the grammar is applied, before a choice is made: with every candidate rejected, the chain would still pick one
++static void require_candidate(const llama_token_data_array & cur_p) {
++    for (size_t i = 0; i < cur_p.size; ++i) {
++        if (cur_p.data[i].logit > -INFINITY) { // false for NaN too
++            return;
++        }
++    }
++
++    throw std::runtime_error("the grammar accepts none of the model's tokens here");
++}
++
++// after the choice: it has to be one the grammar allows (NaN logits, or a bias against all it allows, can leave one that is not)
++static void require_allowed(llama_sampler * grmr, llama_token id) {
++    if (!grammar_allows(grmr, id)) {
++        throw std::runtime_error("the sampled token does not fit the grammar");
++    }
++}
++
+ llama_token common_sampler_sample(struct common_sampler * gsmpl, struct llama_context * ctx, int idx, bool grammar_first) {
+     llama_synchronize(ctx);
+ 
+@@ -653,6 +696,7 @@ llama_token common_sampler_sample(struct common_sampler * gsmpl, struct llama_co
+ 
+     if (grammar_first && grammar_should_apply(gsmpl)) {
+         llama_sampler_apply(grmr, &cur_p);
++        require_candidate(cur_p);
+     }
+ 
+     llama_sampler_apply(chain, &cur_p);
+@@ -660,20 +704,15 @@ llama_token common_sampler_sample(struct common_sampler * gsmpl, struct llama_co
+     id = cur_p.data[cur_p.selected].id;
+ 
+     if (grammar_first || !grammar_should_apply(gsmpl)) {
++        if (grammar_should_apply(gsmpl)) {
++            require_allowed(grmr, id);
++        }
+         return id;
+     }
+ 
+     // check if it the sampled token fits the grammar (grammar-based rejection sampling)
+-    {
+-        llama_token_data       single_token_data       = { id, 1.0f, 0.0f };
+-        llama_token_data_array single_token_data_array = { &single_token_data, 1, -1, false };
+-
+-        llama_sampler_apply(grmr, &single_token_data_array);
+-
+-        const bool is_valid = single_token_data_array.data[0].logit != -INFINITY;
+-        if (is_valid) {
+-            return id;
+-        }
++    if (grammar_allows(grmr, id)) {
++        return id;
+     }
+ 
+     // resampling:
+@@ -684,6 +723,7 @@ llama_token common_sampler_sample(struct common_sampler * gsmpl, struct llama_co
+ 
+     if (grammar_should_apply(gsmpl)) {
+         llama_sampler_apply(grmr,  &cur_p);
++        require_candidate(cur_p);
+     }
+ 
+     llama_sampler_apply(chain, &cur_p);
+@@ -692,6 +732,10 @@ llama_token common_sampler_sample(struct common_sampler * gsmpl, struct llama_co
+ 
+     id = cur_p.data[cur_p.selected].id;
+ 
++    if (grammar_should_apply(gsmpl)) {
++        require_allowed(grmr, id);
++    }
++
+     return id;
+ }
+ 
+--- a/src/llama-grammar.cpp
++++ b/src/llama-grammar.cpp
+@@ -1771,7 +1771,8 @@ void llama_grammar_accept_impl(struct llama_grammar & grammar, llama_token token
+                 return;
+             }
+         }
+-        GGML_ABORT("fatal error");
++        // an error, as any other token the grammar does not accept: an abort would end the process
++        throw std::runtime_error("the grammar does not accept the end of generation here");
+     }
+ 
+     llama_grammar_accept_token(grammar, token, piece);
+--- a/src/llama-sampler.cpp
++++ b/src/llama-sampler.cpp
+@@ -2780,7 +2780,13 @@ static struct llama_sampler * llama_sampler_init_grammar_impl(
+     auto * ctx = new llama_sampler_grammar;
+ 
+     if (grammar_str != nullptr && grammar_str[0] != '\0') {
+-        llama_grammar * grammar = llama_grammar_init_impl(vocab, grammar_str, grammar_root, lazy, trigger_patterns, num_trigger_patterns, trigger_tokens, num_trigger_tokens);
++        llama_grammar * grammar = nullptr;
++        try {
++            grammar = llama_grammar_init_impl(vocab, grammar_str, grammar_root, lazy, trigger_patterns, num_trigger_patterns, trigger_tokens, num_trigger_tokens);
++        } catch (...) { // a trigger pattern std::regex cannot compile
++            delete ctx;
++            throw;
++        }
+         *ctx = {
+             /* .vocab        = */ vocab,
+             /* .grammar_str  = */ grammar_str,

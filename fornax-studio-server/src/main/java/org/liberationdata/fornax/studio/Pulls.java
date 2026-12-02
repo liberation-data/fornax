@@ -38,6 +38,7 @@ final class Pulls {
     private final List<ModelSet> sets;
     /** A hub for a token (null: the hub's own, from HF_TOKEN or the token file). */
     private final Function<String, FornaxHub> hubs;
+    /** The Hub's address for a gated repo's terms, or null when it isn't usable. */
     private final URI endpoint;
     private final Map<String, Pull> active = new ConcurrentHashMap<>();
     /** The token the desktop app gave from its keychain ({@link #token(String)}); in memory only. */
@@ -50,15 +51,28 @@ final class Pulls {
         volatile PullProgress last;
     }
 
+    /**
+     * {@code endpoint} is the hubs' address, for gated repos' {@code termsUrl}, without its user name and password
+     * ({@link RepoIndex#endpoint(URI)}). One that isn't usable, or null, doesn't stop the studio: the catalogue lists
+     * what is on disk without a {@code termsUrl}, and the hubs refuse each plan or pull, as {@link FornaxHub.Builder#endpoint} says.
+     */
     Pulls(List<ModelSet> sets, Function<String, FornaxHub> hubs, URI endpoint) {
         this.sets = List.copyOf(sets);
         this.hubs = hubs;
-        this.endpoint = URI.create(endpoint.toString().replaceAll("/+$", ""));
+        URI usable = null;
+        try { if (endpoint != null) usable = RepoIndex.endpoint(endpoint); }
+        catch (IllegalArgumentException refused) { /* each use of the Hub says so */ }
+        this.endpoint = usable;
     }
 
-    /** Fornax's catalogue, into the catalog's cache and model folders, from HF_ENDPOINT (or huggingface.co). */
+    /**
+     * Fornax's catalogue, into the catalog's cache and model folders, from HF_ENDPOINT (or huggingface.co). An unusable
+     * HF_ENDPOINT doesn't stop it: the hubs read it themselves and refuse each use of the Hub, without repeating it.
+     */
     static Pulls standard(Catalog catalog) {
-        URI endpoint = RepoIndex.endpoint();
+        URI endpoint = null;
+        try { endpoint = RepoIndex.endpoint(); }
+        catch (IllegalArgumentException refused) { /* the hubs refuse it, at each use of the Hub */ }
         return new Pulls(ModelCatalog.all(), hubs(catalog, endpoint), endpoint);
     }
 
@@ -207,12 +221,13 @@ final class Pulls {
     Map<String, Object> failure(String id, Throwable t) {
         var data = Json.obj("id", id, "message", t.getMessage() != null ? t.getMessage() : t.toString(), "reason",
                 t instanceof HubException h ? h.reason().name() : "IO");
-        if (t instanceof HubException h && h.reason() == HubException.Reason.ACCESS_DENIED && h.repo() != null)
+        if (t instanceof HubException h && h.reason() == HubException.Reason.ACCESS_DENIED && h.repo() != null && endpoint != null)
             data.put("termsUrl", termsUrl(h.repo()));
         return data;
     }
 
-    private String termsUrl(String repo) { return endpoint + "/" + repo; }
+    /** The repo's page, where its terms are accepted; null when the Hub's address isn't usable. */
+    private String termsUrl(String repo) { return endpoint == null ? null : endpoint + "/" + repo; }
 
     private static Map<String, Object> progress(PullProgress p) {
         return Json.obj("id", p.set().id(), "role", p.part().role(), "file", p.part().primary().file(),

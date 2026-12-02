@@ -75,6 +75,7 @@ configure(subprojects.findAll { !(it.name in pomOnly) }) {
         jvmArgs '--enable-native-access=ALL-UNNAMED'
         systemProperty 'fornax.library.path', nativeDir.absolutePath
         testLogging { events 'passed', 'skipped', 'failed'; showStandardStreams = true }
+        environment 'FORNAX_TEST_SECRET', 'not a secret'   // what WorkerTest shows a worker isn't given
     }
 
     if (name != 'fornax-core' && !name.startsWith('fornax-natives-')) dependencies { api project(':fornax-core') }

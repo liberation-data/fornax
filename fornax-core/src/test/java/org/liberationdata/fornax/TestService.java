@@ -31,6 +31,12 @@ public final class TestService implements WorkerService {
     @Override public byte[] call(String method, byte[] args, Call call, Consumer<byte[]> events) {
         return switch (method) {
             case "echo" -> args;
+            case "env" -> new Wire.Out().string(String.join("\n", System.getenv().keySet())).toBytes();
+            case "var" -> new Wire.Out().string(System.getenv(new Wire.In(args).string())).toBytes();
+            case "limits" -> {
+                try { yield new Wire.Out().string(java.nio.file.Files.readString(java.nio.file.Path.of("/proc/self/limits"))).toBytes(); }
+                catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
+            }
             case "pid" -> new Wire.Out().longValue(ProcessHandle.current().pid()).toBytes();
             case "sharedPayloads" -> new Wire.Out().longValue(Frames.SHARED_PAYLOADS.get()).toBytes();
             case "big" -> pattern(new Wire.In(args).integer());

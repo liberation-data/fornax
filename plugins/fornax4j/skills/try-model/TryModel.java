@@ -92,6 +92,7 @@ public class TryModel {
         if (models.isEmpty()) throw new Usage("no --model");
         if ((fornax == null) == (base == null)) throw new Usage("give one of --fornax and --base-url");
 
+        if (base != null) key = key();
         Path dir = Path.of(out);
         if (Files.exists(dir)) throw new Usage(out + " exists already; choose another --out");
         Files.createDirectories(dir);
@@ -208,13 +209,23 @@ public class TryModel {
         return new Result(model, id, run + 1, seed, outcome, why, (System.nanoTime() - t0) / 1e9, tokens, log, timedOut);
     }
 
+    /** The key to send: null for a server this starts, which needs none. */
+    static String key;
+
+    /** The API key, if it's set. The HTTP client's own refusal of one would quote it, so it's refused here, without it. */
+    static String key() {
+        String key = System.getenv("TRY_MODEL_API_KEY");
+        if (key != null && !key.chars().allMatch(c -> c > ' ' && c < 127))
+            throw new Usage("TRY_MODEL_API_KEY holds a character that can't be sent: a space, a line break, or something other than plain ASCII");
+        return key;
+    }
+
     static Map<String, Object> post(String url, Map<String, Object> body, int timeout, List<Object> log)
             throws IOException, InterruptedException {
         var entry = Json.obj("request", Json.parse(Json.write(body)));
         log.add(entry);
         var req = HttpRequest.newBuilder(URI.create(url + "/chat/completions")).timeout(Duration.ofSeconds(timeout))
                 .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(Json.write(body)));
-        String key = System.getenv("TRY_MODEL_API_KEY");
         if (key != null) req.header("Authorization", "Bearer " + key);
         HttpResponse<String> r;
         try {
@@ -604,6 +615,7 @@ public class TryModel {
             var pb = new ProcessBuilder(fornax, "server", "-m", model, "--port", "" + port, "--ctx", "" + ctx, "--budget-gb", "" + budget)
                     .redirectErrorStream(true).redirectOutput(log.toFile());
             pb.environment().remove("FORNAX_API_KEY");
+            pb.environment().remove("TRY_MODEL_API_KEY");
             Server server;
             synchronized (LOCK) {
                 if (stopping) throw new IOException("stopped");

@@ -83,12 +83,13 @@ public final class FornaxHub {
     private FornaxHub(Builder b) {
         this.cache = new CacheLayout(b.cacheRoot != null ? b.cacheRoot : HfCache.root());
         this.folders = b.folders != null ? b.folders : ModelFolders.configured();
-        URI endpoint = b.endpoint != null ? b.endpoint : defaultEndpoint();
+        // refused at the Hub's first use, not here: what is on disk is still served
+        RepoIndex.Endpoint endpoint = RepoIndex.Endpoint.of(() -> b.endpoint != null ? RepoIndex.endpoint(b.endpoint) : RepoIndex.endpoint());
         HubToken.Found found = b.tokenSet ? null : HubToken.found().orElse(null);
         String token = found != null ? found.token() : b.token;
         String tokenFrom = found != null ? found.from() : b.tokenFrom;
         HttpClient client = b.httpClient != null ? b.httpClient : HubHttp.defaultClient();
-        this.http = new HubHttp(URI.create(endpoint.toString().replaceAll("/+$", "")), token, tokenFrom, client, b.retryDelay);
+        this.http = new HubHttp(endpoint, token, tokenFrom, client, b.retryDelay);
         this.reserveBytes = b.reserveBytes;
         this.offline = b.offline != null ? b.offline : envFlag("HF_HUB_OFFLINE");
         this.catalogue = b.catalogue != null ? List.copyOf(b.catalogue) : ModelCatalog.all();
@@ -165,7 +166,7 @@ public final class FornaxHub {
      * once it has been downloaded.
      *
      * @throws IllegalArgumentException for a name that is neither (a URL says which reference to use instead), or a
-     *         tag that matches several files
+     *         tag that matches several files, or when the Hub is needed and its address is unusable ({@link Builder#endpoint})
      * @throws HubException for a repo or tag that isn't there, and as {@link #pull} throws
      */
     public Map<String, Path> fetch(String ref, PullListener listener) throws IOException {
@@ -284,6 +285,7 @@ public final class FornaxHub {
      *
      * @throws HubException for a gated repo without access, a missing file, a hash mismatch or too little disk
      * @throws IOException  when the connection fails and keeps failing after retries
+     * @throws IllegalArgumentException when a part is missing and the Hub's address is unusable ({@link Builder#endpoint})
      */
     public Map<String, Path> pull(ModelSet set, PullListener listener) throws IOException {
         return pull(set, listener, new Cancel());
@@ -676,11 +678,6 @@ public final class FornaxHub {
         return String.format(Locale.ROOT, v < 10 ? "%.1f %s" : "%.0f %s", v, units[u]);
     }
 
-    private static URI defaultEndpoint() {
-        String ep = System.getenv("HF_ENDPOINT");
-        return URI.create(ep == null || ep.isBlank() ? "https://huggingface.co" : ep.trim());
-    }
-
     private static boolean envFlag(String name) {
         String v = System.getenv(name);
         return v != null && Set.of("1", "true", "yes", "on").contains(v.trim().toLowerCase(Locale.ROOT));
@@ -708,7 +705,12 @@ public final class FornaxHub {
         /** Folders searched after the cache (default {@link ModelFolders#configured()}). */
         public Builder modelFolders(ModelFolders folders) { this.folders = folders; return this; }
 
-        /** The Hub (default {@code HF_ENDPOINT}, else https://huggingface.co): a mirror, or a test server. */
+        /**
+         * The Hub (default {@code HF_ENDPOINT}, else https://huggingface.co): a mirror, or a test server. Its user name
+         * and password are dropped ({@link RepoIndex#endpoint(URI)}). One that isn't usable (no host) doesn't stop the
+         * hub being built, or serving what is on disk: each use of the Hub (a listing, a HEAD or a download) throws
+         * {@link IllegalArgumentException} with a message that doesn't repeat it, as for an unusable HF_ENDPOINT.
+         */
         public Builder endpoint(URI endpoint) { this.endpoint = endpoint; return this; }
 
         /** The access token for gated or private repos; null for none. Default: {@link HubToken#find()}. */

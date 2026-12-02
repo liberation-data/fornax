@@ -7,6 +7,7 @@
 #include "mtmd-helper.h"
 #include "sampling.h"
 #include "gguf.h"
+#include "fornax_llama_vocab.h"
 
 #include <algorithm>
 #include <cmath>
@@ -604,7 +605,8 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
     });
 }
 
-// Process-wide setup (once), then the model's weights. The caller creates the context.
+// Process-wide setup (once), then the model's weights. The caller creates the context. A model whose vocabulary would
+// end the process (fornax_llama_vocab.h) is refused: before llama.cpp loads it, when its header says so, or after.
 fornax_llama * load_model(const char * model_path, int n_gpu_layers) {
     static bool inited = false;
     if (!inited) {
@@ -617,6 +619,7 @@ fornax_llama * load_model(const char * model_path, int n_gpu_layers) {
         llama_backend_init();
         inited = true;
     }
+    if (std::string why = fornax_vocab::header_refusal(model_path); !why.empty()) { g_err = why; return nullptr; }
     auto * h = new fornax_llama();
     llama_model_params mp = llama_model_default_params();
     mp.n_gpu_layers = n_gpu_layers < 0 ? 999 : n_gpu_layers;
@@ -624,6 +627,12 @@ fornax_llama * load_model(const char * model_path, int n_gpu_layers) {
     h->model = llama_model_load_from_file(model_path, mp);
     if (!h->model) { g_err = std::string("unable to load model: ") + model_path; delete h; return nullptr; }
     h->vocab = llama_model_get_vocab(h->model);
+    if (std::string why = fornax_vocab::loaded_refusal(h->vocab, model_path); !why.empty()) {
+        g_err = why;
+        llama_model_free(h->model);
+        delete h;
+        return nullptr;
+    }
     return h;
 }
 

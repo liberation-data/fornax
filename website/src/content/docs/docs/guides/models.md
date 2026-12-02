@@ -266,6 +266,21 @@ hub.pull(mine, PullListener.NONE);
 
 A `Source` can pin a revision: `new ModelSet.Source(repo, file, "<40-character commit>")`. Without one, it uses `main`.
 
+## Trusting a model file
+
+A model file is read by native code in your process, so trust it as you would a native library: a file from a source
+you don't know can end the process. Two things protect you:
+
+- **Pin what you load.** A revision that is a commit, `owner/repo@<commit>` or `new ModelSet.Source(repo, file, commit)`,
+  fixes the file's contents, and each download is checked against the hash the Hub gives for it. Without a revision, a
+  model follows the repo's `main`, which the repo's owner can change; the catalogue's sets do too.
+- **Load files you don't trust in a worker.** With [isolation](/docs/guides/isolation/), the worst such a file can do is
+  fail its own call, and the next call starts a new worker. A worker runs as your user, with your files and network:
+  it contains a crash, and it isn't a sandbox.
+
+A server that loads models its callers name, as [`fornax-server --allow-downloads`](/docs/guides/openai-server/#models)
+does, should run them in workers unless you trust every caller.
+
 ## Settings
 
 | Setting | |

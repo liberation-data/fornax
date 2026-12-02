@@ -290,6 +290,33 @@ class FornaxHubTest {
         assertEquals(List.of(), fake.cdnAuth, "the token stays with the Hub");
     }
 
+    /**
+     * A Hub address without a host, user and password and all, doesn't stop the hub being built: what is in the cache
+     * is served, and each use of the Hub refuses the address without repeating it.
+     */
+    @Test void anUnusableEndpointServesTheCacheAndIsRefusedWhenTheHubIsNeeded() throws Exception {
+        fake.add(REPO, "model-Q8_0.gguf", 1_000, true);
+        var set = set("one", Part.of("model", REPO, "model-Q8_0.gguf"));
+        Map<String, Path> files = hub().pull(set, PullListener.NONE);
+        int heads = fake.heads.get();
+        String password = "pa55-in-the-endpoint";
+        var bad = hub(null).endpoint(java.net.URI.create("someone:" + password + "@hub.example")).build();
+        assertFalse(bad.toString().contains(password), bad.toString());
+        assertEquals(files, bad.pull(set, PullListener.NONE));
+        assertEquals(files.get("model"), bad.fetch(REPO + ":Q8_0", PullListener.NONE).get("gguf"));
+        assertEquals(State.PRESENT, bad.status(set).state());
+        var missing = set("two", Part.of("model", OTHER, "vae.gguf"));
+        for (org.junit.jupiter.api.function.Executable use : List.<org.junit.jupiter.api.function.Executable>of(
+                () -> bad.plan(missing), () -> bad.pull(missing, PullListener.NONE), () -> bad.fetch(OTHER + ":Q4_K_M", PullListener.NONE),
+                () -> bad.pullAsync(missing, PullListener.NONE).result().join())) {
+            Throwable e = assertThrows(RuntimeException.class, use);
+            if (e instanceof java.util.concurrent.CompletionException c) e = c.getCause();
+            assertInstanceOf(IllegalArgumentException.class, e);
+            assertEquals("a Hub's URL has a host, as https://huggingface.co has", e.getMessage());
+        }
+        assertEquals(heads, fake.heads.get());
+    }
+
     @Test void aMissingFileOrRepoIsNotFound() {
         fake.add(REPO, "model.gguf", 10, true);
         var file = assertThrows(HubException.class, () -> hub().pull(set("x", Part.of("m", REPO, "nope.gguf")), PullListener.NONE));

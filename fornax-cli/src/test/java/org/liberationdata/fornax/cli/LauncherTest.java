@@ -74,6 +74,25 @@ class LauncherTest {
         assertTrue(bad.output().contains("Java 22 or newer"), bad.output());
     }
 
+    /**
+     * HF_ENDPOINT may hold a user and password: fornax info shows the Hub without them, and of a value that isn't a URL
+     * says only that it is unusable, without failing.
+     */
+    @Test
+    void infoShowsNoPasswordOfTheEndpoint() throws Exception {
+        String password = "pa55-in-the-endpoint";
+        Path fornax = install().resolve("bin/fornax");
+        Run r = run(fornax, Map.of("HF_ENDPOINT", "https://someone:" + password + "@hub.example:8443/m/"), "info");
+        assertEquals(0, r.code(), r.output());
+        assertTrue(r.output().contains("Hub       https://hub.example:8443/m,"), r.output());
+        for (String bad : List.of("someone:" + password + "@hub.example", "https://someone:" + password + "@hub example")) {
+            r = run(fornax, Map.of("HF_ENDPOINT", bad), "info");
+            assertEquals(0, r.code(), r.output());
+            assertFalse(r.output().contains(password), r.output());
+            assertTrue(r.output().contains("Hub       unusable: HF_ENDPOINT isn't a URL"), r.output());
+        }
+    }
+
     @Test
     void saysWhenTheJarsAreMissing() throws Exception {
         Path rendered = render(Map.of("@FORNAX_CLI_LIB@", tmp.resolve("nowhere").toString()));

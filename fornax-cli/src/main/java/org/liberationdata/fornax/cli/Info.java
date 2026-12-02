@@ -66,7 +66,10 @@ final class Info {
         out.println("Cache     " + root + " (" + source() + ")"
                 + (Files.isDirectory(root) ? ": " + repos.size() + " repos, " + Fmt.bytes(bytes) : ": doesn't exist yet"));
         if (!hub.modelFolders().dirs().isEmpty()) out.println("Folders   " + hub.modelFolders().dirs() + " (FORNAX_MODEL_DIRS)");
-        out.println("Hub       " + RepoIndex.endpoint() + ", token " + (HubToken.find().isPresent()
+        String endpoint;   // one that isn't usable is said so, never repeated: it may hold a password
+        try { endpoint = RepoIndex.endpoint().toString(); }
+        catch (IllegalArgumentException e) { endpoint = "unusable: " + e.getMessage() + " (models on disk still work)"; }
+        out.println("Hub       " + endpoint + ", token " + (HubToken.find().isPresent()
                 ? "set (HF_TOKEN or " + HubToken.tokenFile() + ")" : "not set (HF_TOKEN, or `hf auth login`)"));
         return 0;
     }

@@ -93,18 +93,16 @@ final class Frames {
             this.channel = channel; this.sharedDir = sharedDir; this.threshold = threshold; this.prefix = prefix;
         }
 
-        /** Sends a frame, waiting for any other sender on this channel. */
+        /**
+         * Sends a frame, waiting for any other sender on this channel. Not for a thread that may be interrupted: the
+         * channel of an interrupted write is closed, and with it the connection of everyone else who uses it.
+         */
         void send(byte type, long id, long ref, String name, byte[] payload) throws IOException {
-            send(type, id, ref, name, payload, true);
+            write(prepare(type, id, ref, name, payload));
         }
 
-        /**
-         * Sends a small frame unless another sender is mid-write: for the heartbeat, which must never block behind a
-         * worker that has stopped reading. Returns whether it sent.
-         */
-        boolean trySend(byte type, long id) throws IOException { return send(type, id, 0, null, null, false); }
-
-        private boolean send(byte type, long id, long ref, String name, byte[] payload, boolean wait) throws IOException {
+        /** The frame, its payload in shared memory if it is a big one. A failure here has sent nothing. */
+        ByteBuffer[] prepare(byte type, long id, long ref, String name, byte[] payload) throws IOException {
             if (payload == null) payload = EMPTY;
             Wire.Out head = new Wire.Out();
             head.integer(type).longValue(id).longValue(ref).string(name == null ? "" : name);
@@ -112,7 +110,11 @@ final class Frames {
             if (payload.length > threshold) {
                 Mapped slot = claim(payload.length);
                 if (slot != null) {
-                    MemorySegment.copy(payload, 0, slot.segment(), JAVA_BYTE, HEADER, payload.length);
+                    try { MemorySegment.copy(payload, 0, slot.segment(), JAVA_BYTE, HEADER, payload.length); }
+                    catch (Throwable t) {   // a full /dev/shm faults as it is written: the sender goes on, so the slot is given back
+                        STATE.setVolatile(slot.segment(), 0L, 0);
+                        throw t;
+                    }
                     head.integer(SLOT).string(slot.name()).integer(payload.length);
                 } else {
                     String file = prefix + "x" + files.incrementAndGet();
@@ -126,15 +128,16 @@ final class Frames {
                 body = ByteBuffer.wrap(payload);
             }
             byte[] h = head.toBytes();
-            ByteBuffer[] frame = {ByteBuffer.allocate(4 + h.length).putInt(h.length + body.remaining()).put(h).flip(), body};
-            if (wait) sending.lock();
-            else if (!sending.tryLock()) return false;
+            return new ByteBuffer[] {ByteBuffer.allocate(4 + h.length).putInt(h.length + body.remaining()).put(h).flip(), body};
+        }
+
+        void write(ByteBuffer[] frame) throws IOException {
+            sending.lock();
             try {
                 while (frame[0].hasRemaining() || frame[1].hasRemaining()) channel.write(frame);
             } finally {
                 sending.unlock();
             }
-            return true;
         }
 
         void error(long id, Throwable t) throws IOException { send(ERROR, id, 0, null, encodeError(t)); }
@@ -264,7 +267,7 @@ final class Frames {
              Arena arena = Arena.ofConfined()) {
             MemorySegment m = fc.map(FileChannel.MapMode.READ_WRITE, 0, payload.length, arena);
             MemorySegment.copy(payload, 0, m, JAVA_BYTE, 0, payload.length);
-        } catch (IOException | RuntimeException e) {
+        } catch (Throwable e) {
             Files.deleteIfExists(file);
             throw e;
         }
