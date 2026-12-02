@@ -1,9 +1,9 @@
 ---
 title: API overview
-description: The public classes of each Fornax module, what they're for, and how to build the Javadoc.
+description: The public classes of each Fornax4j module, what they're for, and how to build the Javadoc.
 ---
 
-Fornax's public API is small: one model class per engine, plus a few shared helpers. This page lists it by module.
+Fornax4j's public API is small: one model class per engine, plus a few shared helpers. This page lists it by module.
 For every method and parameter, build the Javadoc from a clone:
 
 ```sh
@@ -25,7 +25,7 @@ Package `org.liberationdata.fornax`. The engine modules depend on it.
 | `hub.ModelRef` | a model reference, `owner/repo[@revision][:tag]`: `parse`, `tryParse`, `pick`. See [By reference](/docs/guides/models/#by-reference) |
 | `hub.ModelReferences` | what an engine's constructor does with a path or reference: `locate(model, engine)`, `path(model, engine)` for one file, `set(name, engine, runs)` for a catalogue set, `check(model, engine)` (its refusals, before any request), `isPath`, `file` |
 | `hub.ModelSet` | a model as a set of files by role: `id`, `kind`, `title`, `engine`, `parts`, `license`, `gated`, `aliases`; `Part` (role and sources), `Source` (repo, file, revision) |
-| `hub.ModelCatalog` | the models Fornax's examples, CLI and Studio use: `all()`, `of(kind)`, `byName`, `require` |
+| `hub.ModelCatalog` | the models Fornax4j's examples, CLI and Studio use: `all()`, `of(kind)`, `byName`, `require` |
 | `hub.ModelFolders` | folders searched after the cache (a ComfyUI `models/`): `configured()`, `find(part)` |
 | `hub.PullProgress`, `PullTask`, `PullPlan`, `ModelStatus`, `Eviction`, `EvictionPlan`, `HubException`, `HubToken` | a pull's progress, a background pull, its sizes, what is on disk, what eviction did or would do, failures by reason, and where the token comes from |
 | `ModelPool` | keeps models loaded within a memory budget: `acquire(key, sizeBytes, loader)` returns a `Lease`; `unload`, `unloadAll`, `entries`, `loadedBytes`, `sizeOf(Path...)`. See [ModelPool and memory](/docs/guides/model-pool/) |
@@ -65,7 +65,7 @@ Package `org.liberationdata.fornax.llama`. See [Language models](/docs/guides/la
 | `LlamaModel.EmbedOptions` | `prefix`, `normalize`; `DEFAULT`, `query(task)` (Qwen3-Embedding's instruction format), `gemmaQuery(task)` and `gemmaDocument()` (EmbeddingGemma's prefixes), `withPrefix`, `withNormalize` |
 | `LlamaModel.Message` | `role`, `content`, `images` and `audio`; `system(...)`, `user(...)`, `user(text, images...)`, `user(text, audio...)`, `assistant(...)` |
 | `LlamaModel.Image` | packed RGB: `of(BufferedImage)`, `read(Path)`, `decode(bytes)` |
-| `LlamaModel.Weights` | the models Fornax knows by name: `QWEN3_4B`, `QWEN3_VL_4B`, `PADDLEOCR_VL`, `MEDGEMMA_4B`, `OCRIA_1`, `QWEN3_EMBEDDING_0_6B`, `EMBEDDINGGEMMA_2`, `QWEN3_RERANKER_0_6B`, `QWEN3_RERANKER_4B`, `QWEN3_ASR_0_6B`, `QWEN3_ASR_1_7B`; `named(...)`, `vision()`, `audio()`, `model()`, `mmproj()`, `downloaded()`, `downloadCommand()` |
+| `LlamaModel.Weights` | the models Fornax4j knows by name: `QWEN3_4B`, `QWEN3_VL_4B`, `PADDLEOCR_VL`, `MEDGEMMA_4B`, `OCRIA_1`, `QWEN3_EMBEDDING_0_6B`, `EMBEDDINGGEMMA_2`, `QWEN3_RERANKER_0_6B`, `QWEN3_RERANKER_4B`, `QWEN3_ASR_0_6B`, `QWEN3_ASR_1_7B`; `named(...)`, `vision()`, `audio()`, `model()`, `mmproj()`, `downloaded()`, `downloadCommand()` |
 | `Json` | just enough JSON to read `chatJson` replies: `parse`, `get(doc, path...)`, `quote` |
 | `LlamaModel.Options` | `maxTokens`, `temperature`, `topP`, `minP`, `seed`, `thinking`; `DEFAULT`, `withSeed`, `withMaxTokens`, `withTemperature`, `withThinking` |
 | `LlamaModel.Result` | `text` (the answer alone), `promptTokens`, `generatedTokens`, `reasoning` (the model's reasoning, apart from the answer; empty when none) |
@@ -82,7 +82,7 @@ Package `org.liberationdata.fornax.tts`. See [Speech](/docs/guides/speech/).
 | `speak(text, voice)`, `(text, voice, onChunk)`, `(text, voice, options, onChunk)` | speech as `Audio`, optionally streamed in chunks; a voice of `@clip.wav` speaks like that clip |
 | `voices()`, `sampleRate()`, `cancel()` | the built-in voices (the default first), the output rate, and stopping a streaming call |
 | `speakAsync(text, voice, options[, subscriber])`, `speakStream(text, voice, options)` | `speak` on the model's own thread, optionally streaming chunks to a `Flow.Subscriber`; `streamOn(executor, bufferSize)` |
-| `TtsModel.Weights` | the models Fornax knows by name: `KOKORO`, `ZONOS3`, `LFM3_AUDIO`, `TINY_VOCA`, `CHATTERBOX_TURBO`, `SOPRANO`, `VOXCPM2`, `QWEN3_TTS`; `named(...)`, `vision()`, `model()`, `mmproj()`, `downloaded()`, `downloadCommand()` |
+| `TtsModel.Weights` | the models Fornax4j knows by name: `KOKORO`, `ZONOS3`, `LFM3_AUDIO`, `TINY_VOCA`, `CHATTERBOX_TURBO`, `SOPRANO`, `VOXCPM2`, `QWEN3_TTS`; `named(...)`, `vision()`, `model()`, `mmproj()`, `downloaded()`, `downloadCommand()` |
 | `TtsModel.Options` | `lang`, `temperature`, `seed`, `speed`, `maxFrames`; `DEFAULT` and a `with...` for each |
 
 ## fornax-sd
@@ -139,7 +139,7 @@ Package `org.liberationdata.fornax.whisper`. See [Speech to text](/docs/guides/s
 | `WhisperModel` | a Whisper model: `new WhisperModel(Weights)`, `(path)`, `(path, alignment)` or `(path, alignment, gpu)`; a path or model reference |
 | `transcribe(audio[, options][, listener])` | a `Transcript` from `Audio` at any rate, or from 16 kHz mono `float[]` |
 | `multilingual()`, `type()`, `cancel()` | English-only or not, the model size, and stopping a call from another thread |
-| `WhisperModel.Weights` | the models Fornax knows by name: `LARGE_V3_TURBO`, `LARGE_V3_TURBO_Q8_0`, `BASE_EN`; `named(...)`, `path()`, `downloaded()`, `alignment` |
+| `WhisperModel.Weights` | the models Fornax4j knows by name: `LARGE_V3_TURBO`, `LARGE_V3_TURBO_Q8_0`, `BASE_EN`; `named(...)`, `path()`, `downloaded()`, `alignment` |
 | `WhisperModel.Alignment` | the DTW alignment heads for a model size (`LARGE_V3_TURBO`, `BASE_EN`, ...), or `NONE` |
 | `WhisperModel.Options` | `language`, `translate`, `initialPrompt`, `threads`, `beamSize`, `temperature`, `conditionOnPreviousText`, `suppressNonSpeech`, `temperatureIncrement`, `entropyThreshold`, `logProbThreshold`, `noSpeechThreshold`, `vad`; `DEFAULT` and a `with...` for each |
 | `WhisperModel.Vad` | voice activity detection: `Vad.of(path)` or `Vad.of(VadWeights)`, then `withThreshold`, `withMinSpeechMs`, `withMinSilenceMs`, `withMaxSpeechSeconds`, `withSpeechPadMs`, `withOverlapSeconds` |
@@ -158,7 +158,7 @@ Package `org.liberationdata.fornax.demucs`. See [Stem separation](/docs/guides/s
 | `separate(audio[, options][, progress])` | `Stems` from `Audio` at any rate, at its rate and length |
 | `separateAsync(audio[, options, progress])`, `cancel()` | the same on the model's own thread, as a `CompletableFuture`; `cancel()` stops it between segments (it throws `CancellationException`) |
 | `name()`, `backend()`, `sources()`, `sampleRate()` | the checkpoint, the ggml backend, the stem names in order, and the model's own rate (44100) |
-| `DemucsModel.Weights` | the models Fornax knows by name: `HTDEMUCS`, `HTDEMUCS_F16`, `HTDEMUCS_6S`, `HTDEMUCS_FT`; `named(...)`, `path()`, `downloaded()` |
+| `DemucsModel.Weights` | the models Fornax4j knows by name: `HTDEMUCS`, `HTDEMUCS_F16`, `HTDEMUCS_6S`, `HTDEMUCS_FT`; `named(...)`, `path()`, `downloaded()` |
 | `DemucsModel.Options` | `shifts`, `overlap`, `seed`; `DEFAULT` and a `with...` for each |
 | `DemucsModel.Progress` | `update(done, total)`, segment passes, as the separation runs |
 | `Stems` | `names()`, `get(name)`, `vocals()`, `backing()` (every stem but the vocals), `mix()`, `asMap()`, `sampleRate()` |

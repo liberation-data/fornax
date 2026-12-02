@@ -94,6 +94,31 @@ export function studioRelease(): Promise<StudioRelease | undefined> {
     return studio;
 }
 
+export const FORNAX_REPO = 'liberation-data/fornax4j';
+
+/** The fornax command's latest release: its version and its release page. */
+export interface CliRelease {
+    version: string;
+    url: string;
+}
+
+async function fetchCliRelease(): Promise<CliRelease | undefined> {
+    const release = await githubJson(`repos/${FORNAX_REPO}/releases/latest`);
+    // A release whose zips aren't attached yet isn't one install.sh can install.
+    const zips = Array.isArray(release?.assets) && release.assets.some((a: Asset) => /^fornax-cli-.*\.zip$/.test(a.name));
+    return zips && /^v?\d/.test(release.tag_name) && typeof release.html_url === 'string'
+        ? { version: release.tag_name.replace(/^v/, ''), url: release.html_url }
+        : undefined;
+}
+
+let cli: Promise<CliRelease | undefined> | undefined;
+
+/** The release install.sh installs, fetched once per build; undefined if GitHub can't say, and the page shows no version. */
+export function cliRelease(): Promise<CliRelease | undefined> {
+    cli ??= fetchCliRelease().catch(() => undefined);
+    return cli;
+}
+
 /** An installer for Linux and the terminal command that installs it. */
 export interface LinuxInstall {
     kind: 'rpm' | 'deb';

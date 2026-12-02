@@ -1,11 +1,11 @@
 ---
 title: Set up on your platform
-description: Fornax step by step for each platform - Linux with Vulkan or ROCm, macOS with Metal, NVIDIA with CUDA - and where Windows stands.
+description: Fornax4j step by step for each platform - Linux with Vulkan or ROCm, macOS with Metal, NVIDIA with CUDA - and where Windows stands.
 ---
 
 import { Steps } from '@astrojs/starlight/components';
 
-Find your machine below and follow its steps. On Linux with any GPU, and on an Apple silicon Mac, you add Fornax from Maven Central
+Find your machine below and follow its steps. On Linux with any GPU, and on an Apple silicon Mac, you add Fornax4j from Maven Central
 and you're done. ROCm and CUDA mean building the engines once for your GPU.
 
 | Platform | GPU | Natives | State |
@@ -39,7 +39,7 @@ The quickest path, and the one to pick unless you need ROCm or CUDA. Linux x86-6
 1. **Check the GPU driver.** Desktop Fedora and Ubuntu ship it. `vulkaninfo --summary` should list your GPU; if it
    doesn't, follow [Installing GPU drivers](/docs/gpu-drivers/).
 
-2. **Add Fornax to your build**: an engine module and the Linux natives jar. With Gradle:
+2. **Add Fornax4j to your build**: an engine module and the Linux natives jar. With Gradle:
 
    ```kotlin
    dependencies {
@@ -59,7 +59,7 @@ The quickest path, and the one to pick unless you need ROCm or CUDA. Linux x86-6
 ## Linux: AMD with ROCm
 
 ROCm (HIP) is faster than Vulkan for video on AMD, and has no compute timeout for long jobs. Its libraries are built
-for your GPU's architecture and link the ROCm you installed, so you build Fornax's engines once on your machine. It
+for your GPU's architecture and link the ROCm you installed, so you build Fornax4j's engines once on your machine. It
 passes the test suite on a Radeon 8060S every night.
 
 <Steps>
@@ -89,7 +89,7 @@ passes the test suite on a Radeon 8060S every night.
    HIP_ARCH=gfx1100 native/build.sh hip    # your architecture from step 2
    ```
 
-4. **Add the engine modules, without a natives jar,** and point Fornax at your libraries:
+4. **Add the engine modules, without a natives jar,** and point Fornax4j at your libraries:
 
    ```kotlin
    dependencies {
@@ -105,21 +105,21 @@ passes the test suite on a Radeon 8060S every night.
 
    Give a full path. `FORNAX_LIBRARY_PATH` works too. Either one takes priority over a natives jar on the classpath.
 
-5. **Check it found the GPU.** If ROCm finds no GPU, Fornax stops with an error that says what to check
+5. **Check it found the GPU.** If ROCm finds no GPU, Fornax4j stops with an error that says what to check
    (`rocminfo`, the `render` group), rather than running on the CPU.
 
 </Steps>
 
-[Choosing a GPU backend](/docs/guides/gpu-backends/#hip-rocm) has what Fornax has learned on HIP so far.
+[Choosing a GPU backend](/docs/guides/gpu-backends/#hip-rocm) has what Fornax4j has learned on HIP so far.
 
 ## macOS, with Metal
 
-macOS 13.3 or newer, on Apple silicon (Intel Macs aren't supported). Nothing to install: Metal is part of macOS. Fornax runs its test
+macOS 13.3 or newer, on Apple silicon (Intel Macs aren't supported). Nothing to install: Metal is part of macOS. Fornax4j runs its test
 suite on an Apple M2 Max every night.
 
 <Steps>
 
-1. **Add Fornax to your build**, with the macOS natives jar:
+1. **Add Fornax4j to your build**, with the macOS natives jar:
 
    ```kotlin
    dependencies {
@@ -135,7 +135,7 @@ suite on an Apple M2 Max every night.
 
 ## NVIDIA, with CUDA
 
-NVIDIA GPUs run Fornax through Vulkan today, with the published Linux natives: start [there](#linux-amd-intel-or-nvidia-with-vulkan).
+NVIDIA GPUs run Fornax4j through Vulkan today, with the published Linux natives: start [there](#linux-amd-intel-or-nvidia-with-vulkan).
 A CUDA build is possible but hasn't been tested yet; reports are welcome.
 
 <Steps>
@@ -143,7 +143,7 @@ A CUDA build is possible but hasn't been tested yet; reports are welcome.
 1. **Install the CUDA toolkit** (with cuBLAS), with `CUDA_PATH` pointing at it, and the build tools from the ROCm
    steps above.
 
-2. **Build and point Fornax at the libraries**, as for ROCm:
+2. **Build and point Fornax4j at the libraries**, as for ROCm:
 
    ```sh
    git checkout v0.3.2 && native/build.sh cuda
@@ -158,12 +158,12 @@ There's no Windows natives jar yet, but `native/build.sh` builds the engines as 
 UCRT64 shell (experimental: CI builds the CPU and Vulkan backends, loads both from Java, and generates text with a
 small model on each, in process and in an isolated worker JVM; with no GPU on the runners, the Vulkan build runs on
 Mesa's software Vulkan driver, lavapipe, named with `GGML_VK_VISIBLE_DEVICES=0`: lavapipe is a CPU, so without that
-Fornax refuses it, as it would any Vulkan build with no GPU). Load them with
+Fornax4j refuses it, as it would any Vulkan build with no GPU). Load them with
 `-Dfornax.library.path` and the full path of `build\native\windows-x86_64-<backend>`. Published natives follow in
 [#121](https://github.com/liberation-data/fornax4j/issues/121).
 
 Set `git config --global core.autocrlf false` before cloning, in Git for Windows and in MSYS2's git (which clones
-the engines): with Windows line endings, Fornax's patches to the engines don't apply. Then, in the UCRT64 shell:
+the engines): with Windows line endings, Fornax4j's patches to the engines don't apply. Then, in the UCRT64 shell:
 
 ```sh
 pacman -S git mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,vulkan-devel,shaderc,spirv-headers}

@@ -3,7 +3,7 @@ title: The fornax command
 description: Fetch models with fornax pull, see what is on disk, chat with a language model, make images, songs and speech, transcribe audio, ask about images and serve models over an OpenAI-compatible API from a terminal, and how fornax is installed and launched.
 ---
 
-`fornax` is Fornax's command-line tool. It fetches models into the Hugging Face cache and runs them without any code:
+`fornax` is Fornax4j's command-line tool. It fetches models into the Hugging Face cache and runs them without any code:
 
 ```sh
 fornax pull qwen3-4b                                 # an alias from Fornax's catalogue: every file the model needs
@@ -64,7 +64,7 @@ fornax image flux2-klein "a brick kiln at dusk"      # like chat, downloads the 
   export PATH="$PWD/fornax-cli/build/install/fornax-cli/bin:$PATH"
   ```
 
-  The distribution's `lib/` holds the Fornax jars and the natives jar for each platform built in `build/native/`.
+  The distribution's `lib/` holds the Fornax4j jars and the natives jar for each platform built in `build/native/`.
   `-Pfornax.cli.nativesVersion=0.3.2` takes this platform's natives jar from Maven Central instead. Copy the
   `fornax-cli` folder anywhere; `bin/fornax` can also be reached through a symlink.
 

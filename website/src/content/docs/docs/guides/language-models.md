@@ -30,7 +30,7 @@ The first argument is a path to a `.gguf` file, or a model by name:
 - **a catalogue alias**, such as `qwen3-4b` or `qwen3-vl-4b`, which brings the model's mmproj too (see
   [Downloading models](/docs/guides/models/)).
 
-The first time, Fornax downloads the model into the Hugging Face cache, logging its progress (through
+The first time, Fornax4j downloads the model into the Hugging Face cache, logging its progress (through
 `System.Logger` `org.liberationdata.fornax.hub`). After that, the model loads from the cache with no network, under
 `HF_HUB_OFFLINE` too. A path that names an existing file is always a path, and a URL is refused with the reference to
 use instead. To download ahead of time, run `fornax pull unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M` or
@@ -172,7 +172,7 @@ token limit).
 The second argument streams the message's `content` as it is generated (not its reasoning, and not tool calls), or
 pass `null`. `cancel()` works here as it does for `chat`, including while the model reasons or writes a tool call.
 
-Fornax has no JSON library of its own on `main`; the examples below use Jackson, but any JSON library works.
+Fornax4j has no JSON library of its own on `main`; the examples below use Jackson, but any JSON library works.
 
 ### A reply that follows a JSON schema
 
@@ -252,7 +252,7 @@ while ("tool_calls".equals(reply.get("finish_reason").asText())) {
 System.out.println(reply.at("/message/content").asText());
 ```
 
-Every tool call has an `id` (Fornax numbers them `call_0`, `call_1`, ... when the model doesn't give one), which your
+Every tool call has an `id` (Fornax4j numbers them `call_0`, `call_1`, ... when the model doesn't give one), which your
 `tool` message refers back to. How well a model picks tools and fills in arguments is up to the model; small models
 do best with few tools and clear descriptions.
 

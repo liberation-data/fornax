@@ -1,16 +1,16 @@
 ---
 title: Maven and Gradle
-description: Add Fornax to a Maven or Gradle build from Maven Central - the org.fornax4j engine modules, the natives jar for each platform, and how a GPU backend is chosen.
+description: Add Fornax4j to a Maven or Gradle build from Maven Central - the org.fornax4j engine modules, the natives jar for each platform, and how a GPU backend is chosen.
 ---
 
-From the first release, Fornax is on Maven Central under the group **`org.fornax4j`**. A build needs two things: an
+From the first release, Fornax4j is on Maven Central under the group **`org.fornax4j`**. A build needs two things: an
 engine module, and the **natives jar** for your platform, which holds the engines' native libraries. Your app then
 needs no native build of its own.
 
 For a complete app to copy, see [`samples/hello-fornax`](https://github.com/liberation-data/fornax4j/tree/main/samples/hello-fornax):
 a standalone Gradle and Maven project that streams a chat reply from Qwen3 4B. Fetch the model, then run
-`./gradlew run` or `mvn -q compile exec:java`. To try it against a Fornax you built, `./gradlew publishToMavenLocal`
-in the Fornax repository and run the sample with `-PfornaxLocal=true -PfornaxVersion=0.3.3-SNAPSHOT` (Gradle) or
+`./gradlew run` or `mvn -q compile exec:java`. To try it against a Fornax4j you built, `./gradlew publishToMavenLocal`
+in the Fornax4j repository and run the sample with `-PfornaxLocal=true -PfornaxVersion=0.3.3-SNAPSHOT` (Gradle) or
 `-Dfornax.version=0.3.3-SNAPSHOT` (Maven).
 
 ## The artifacts
@@ -100,9 +100,9 @@ version from the BOM).
 
 ## Running
 
-Run with `--enable-native-access=ALL-UNNAMED`, as for any Fornax app.
+Run with `--enable-native-access=ALL-UNNAMED`, as for any Fornax4j app.
 
-The first time an engine loads, Fornax extracts its library from the natives jar into a per-version cache and loads it
+The first time an engine loads, Fornax4j extracts its library from the natives jar into a per-version cache and loads it
 from there:
 
 - Linux: `~/.cache/fornax/<version>/<platform>/` (`$XDG_CACHE_HOME/fornax/...` when that is set)
@@ -110,7 +110,7 @@ from there:
 
 Move the cache with `-Dfornax.cache.dir` or `FORNAX_CACHE_DIR`. Each copy is written to a temporary file and moved into
 place, so several JVMs starting at once never load a half-written library, and a copy is reused for as long as it
-matches the jar's. A directory Fornax creates is yours alone (0700), and one of yours
+matches the jar's. A directory Fornax4j creates is yours alone (0700), and one of yours
 that others may write to has that taken away. One that belongs to someone else (other than root), that others may write
 to and you can't change, or that others could replace (a directory above it is theirs, or is writable by them and not
 sticky) is refused, so give each user a cache of their own, somewhere only they can write.
@@ -120,9 +120,9 @@ sticky) is refused, so give each user a cache of their own, somewhere only they 
 Each natives jar is one platform and one GPU backend, so **the jar you add is the choice**.
 
 - Natives jars for different platforms can sit side by side. To ship one build for every platform, add both;
-  Fornax loads the one for the machine it runs on.
+  Fornax4j loads the one for the machine it runs on.
 - If jars for several backends of the same platform are on the classpath, `-Dfornax.backend=vulkan` (or the
-  `FORNAX_BACKEND` environment variable) picks one. Otherwise Fornax prefers Metal, then CUDA, HIP, Vulkan and the CPU,
+  `FORNAX_BACKEND` environment variable) picks one. Otherwise Fornax4j prefers Metal, then CUDA, HIP, Vulkan and the CPU,
   in that order.
 - For HIP (ROCm), CUDA or anything else without a natives jar, build the libraries yourself
   ([Choosing a GPU backend](/docs/guides/gpu-backends/)) and point `-Dfornax.library.path` at them. An explicit path

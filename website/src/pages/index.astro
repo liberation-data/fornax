@@ -19,14 +19,14 @@ import logo from '../assets/logo.png';
 import studioDesktop from '../assets/studio-desktop.png';
 import { existsSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { STUDIO, repoStars, studioInstalls, studioRelease, studioRepoPublic, studioUrl } from '../lib/github';
+import { STUDIO, cliRelease, repoStars, studioInstalls, studioRelease, studioRepoPublic, studioUrl } from '../lib/github';
 import Share from '../components/Share.astro';
 
 const REPO = 'https://github.com/liberation-data/fornax4j';
 
 // Fornax Studio's latest release and the installers it attached, for the download buttons in the Studio section. None
 // (the repository still private, no release yet, or GitHub out of reach): the section says they are on their way.
-const [studio, studioPublic] = await Promise.all([studioRelease(), studioRepoPublic()]);
+const [studio, studioPublic, cli] = await Promise.all([studioRelease(), studioRepoPublic(), cliRelease()]);
 /* The nav's GitHub menu, as on drivine.org: each repo with its stars (left out when GitHub can't say). */
 const [fornaxStars, studioStars] = await Promise.all([repoStars('liberation-data/fornax4j'), studioPublic ? repoStars(STUDIO.repo) : Promise.resolve(undefined)]);
 const stars = (n?: number) => (!n ? '' : `★ ${n.toLocaleString('en')}`);
@@ -61,7 +61,7 @@ const PLAYLIST = 'public/video/hls/index.m3u8';
 const playlist = existsSync(PLAYLIST) ? readFileSync(PLAYLIST, 'utf8') : undefined;
 const seconds = playlist ? Math.round([...playlist.matchAll(/#EXTINF:([\d.]+)/g)].reduce((sum, [, it]) => sum + Number(it), 0)) : 128;
 const VIDEO = {
-    title: 'Fornax in two minutes',
+    title: 'Fornax4j in two minutes',
     length: `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`,
     spoken: `${Math.floor(seconds / 60)} minutes ${seconds % 60} seconds`,
     hls: playlist ? v('/video/hls/index.m3u8') : undefined,
@@ -70,7 +70,7 @@ const VIDEO = {
     end: existsSync('public/video/explainer-end.jpg') ? v('/video/explainer-end.jpg') : undefined,
     captions: existsSync('public/video/explainer.vtt') ? v('/video/explainer.vtt') : undefined,
     share: 'https://fornax4j.org/#video',
-    shareText: 'Fornax: open generative models inside your JVM.',
+    shareText: 'Fornax4j: open generative models inside your JVM.',
 };
 // The poster, from video.sh's JPEG (1920x1080, ~650 KB), as AVIF, WebP and JPEG at the player's widths, as the splash
 // is: the browser takes the smallest that fills the player, and, the player being below the fold, only when it nears.
@@ -203,7 +203,7 @@ Fornax breathes warm flame—
 crackling, ancient, deep in stone,
 life forged in stillness.`;
 const QS_STEPS: [string, string, string][] = [
-    ['add', 'Add Fornax', 'The BOM, an engine and the natives for your machine.'],
+    ['add', 'Add Fornax4j', 'The BOM, an engine and the natives for your machine.'],
     ['hello', 'Write hello', 'A model is an object. Chat is a method call.'],
     ['run', 'Run it', 'Streamed token by token from your GPU, in your JVM.'],
     ['more', 'Add another engine', 'Speech, images, songs, transcripts: the same shape.'],
@@ -277,7 +277,7 @@ const theme = 'vitesse-dark';
             /* Shade from the hero's top edge, so the bar's text reads over the photo's and the video's brightest parts. */
             .hero > .shade { position: absolute; z-index: 0; inset: 0 0 auto; height: 190px; pointer-events: none; background: linear-gradient(rgba(23, 10, 4, 0.4), rgba(23, 10, 4, 0.32) 35%, rgba(23, 10, 4, 0)); }
             @media (max-width: 800px) { .fire::before { background-image: linear-gradient(rgba(23, 10, 4, 0.5), rgba(23, 10, 4, 0.68)), var(--photo-small); } }
-            /* The hero's fire, alive: a seamless loop of the splash's flames (rendered with Fornax's LTX-2.5, the photo
+            /* The hero's fire, alive: a seamless loop of the splash's flames (rendered with LTX-2.5, run with Fornax4j, the photo
                pinned as its first and last frame) over the still photo, under the same wash. It fades in once it plays,
                so until then (and for phones, reduced motion and Save-Data, which never load it) the photo shows. */
             .hero > .hero-fire, .hero > .wash { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
@@ -382,7 +382,7 @@ const theme = 'vitesse-dark';
             .card p { margin: 0; font-size: 17px; line-height: 1.6; color: var(--muted); }
 
             .dark { background: var(--abyss); color: #f2e4d8; padding: 96px 32px; }
-            /* Faint fire behind the dark section: a still of the fornax's flames (rendered with Fornax's LTX-2.5 from the
+            /* Faint fire behind the dark section: a still of the fornax's flames (rendered with LTX-2.5, run with Fornax4j from the
                hero photo) under a deep wash, drifting slower than the page (a gentle parallax). Phones and reduced motion
                get it unmoved. */
             .dark { position: relative; isolation: isolate; overflow: hidden; }
@@ -500,6 +500,8 @@ const theme = 'vitesse-dark';
             .star-button { display: inline-flex; align-items: baseline; gap: 8px; padding: 10px 16px; border-radius: 10px; background: var(--accent); color: var(--abyss); font-weight: 700; font-size: 15px; text-decoration: none; white-space: nowrap; }
             .star-button:hover { color: var(--abyss); filter: brightness(1.07); }
             .star-button .dl-meta { color: #5a2a0e; }
+            .version { display: inline-block; padding: 2px 9px; border: 1px solid var(--line); border-radius: 999px; font-size: 14px; font-weight: 500; line-height: 1.4; vertical-align: middle; white-space: nowrap; color: var(--muted); text-decoration: none; }
+            .version:hover, .version:focus-visible { color: inherit; border-color: currentColor; }
             .install-hint { margin: 0; max-width: 560px; font-size: 14px; line-height: 1.5; color: var(--muted); }
             .install-hint code { overflow-wrap: anywhere; }
             /* Linux: choose the system and get its command to copy; the file itself is the second way. Radios, so it's a
@@ -671,15 +673,15 @@ const theme = 'vitesse-dark';
                     <details class="repo-menu">
                         <summary>GitHub</summary>
                         <div class="menu">
-                            <a href={REPO}><span><strong>Fornax</strong> Java library</span><span class="count">{stars(fornaxStars)}</span></a>
+                            <a href={REPO}><span><strong>Fornax4j</strong> Java library</span><span class="count">{stars(fornaxStars)}</span></a>
                             {studioPublic && <a href={studioUrl} class="studio-repo"><span><strong>Fornax Studio</strong> Desktop app</span><span class="count">{stars(studioStars)}</span></a>}
-                            <p class="hint">★ Star them on GitHub: it helps others find Fornax.</p>
+                            <p class="hint">★ Star them on GitHub: it helps others find Fornax4j.</p>
                         </div>
                     </details>
                 </div>
             </nav>
             <div class="splash">
-                <div class="emblem"><div><img src={logoSmall.src} alt="The Fornax logo: a flame in a fornax's arched door" width="66" height="66" /></div></div>
+                <div class="emblem"><div><img src={logoSmall.src} alt="The Fornax4j logo: a flame in a fornax's arched door" width="66" height="66" /></div></div>
                 <div class="rule" style="width: min(620px, 80%); margin-top: 32px" aria-hidden="true"></div>
                 <h1>fornax<span class="j">4j</span></h1>
                 <div class="rule" style="width: min(820px, 94%)" aria-hidden="true"></div>
@@ -714,7 +716,7 @@ const theme = 'vitesse-dark';
                     <h2>Native inference. No middleman.</h2>
                     <p class="accent">Straight from the JVM to the GPU.</p>
                     <p>
-                        Fornax runs open-weight models in-process, through Java’s Foreign Function &amp; Memory API: language and
+                        Fornax4j runs open-weight models in-process, through Java’s Foreign Function &amp; Memory API: language and
                         vision models, speech, images, songs and video, for business, industrial, medical and creative work, or
                         anywhere a specialized model earns its keep. A model is an object, a generation is a method call, and the weights stay on your GPU between
                         calls. There is no Python, no model server, no HTTP, no JSON round trip and no second process.
@@ -751,7 +753,7 @@ const theme = 'vitesse-dark';
                     <article class="card">
                         <p class="eyebrow">Same engines</p>
                         <h3>The native runners themselves</h3>
-                        <p>Fornax calls llama.cpp, stable-diffusion.cpp, acestep.cpp, yue2.cpp, whisper.cpp and stems.cpp directly: the same C/C++ engines the CLIs and servers use, so you get their speed and their model support.</p>
+                        <p>Fornax4j calls llama.cpp, stable-diffusion.cpp, acestep.cpp, yue2.cpp, whisper.cpp and stems.cpp directly: the same C/C++ engines the CLIs and servers use, so you get their speed and their model support.</p>
                     </article>
                     <article class="card">
                         <p class="eyebrow">Vulkan today</p>
@@ -761,7 +763,7 @@ const theme = 'vitesse-dark';
                     <article class="card">
                         <p class="eyebrow">One process</p>
                         <h3>Nothing in between</h3>
-                        <p>A Fornax call is a native function call. Weights stay resident between calls, and tokens stream back to a Java callback as they are produced.</p>
+                        <p>A Fornax4j call is a native function call. Weights stay resident between calls, and tokens stream back to a Java callback as they are produced.</p>
                     </article>
                 </div>
             </section>
@@ -904,19 +906,19 @@ const theme = 'vitesse-dark';
                                 doesn’t return its cached result).
                             </p>
                             <p style="font-size: 15px">
-                                Not quite like for like: ComfyUI ran the bf16 safetensors DiT, Fornax the GGUF Q8_0 weights. One run each,
+                                Not quite like for like: ComfyUI ran the bf16 safetensors DiT, Fornax4j the GGUF Q8_0 weights. One run each,
                                 from <code>fornax-bench</code>.
                             </p>
                         </div>
-                        <div class="bars" role="img" aria-label="Cold: ComfyUI 38.2 s, Fornax 17.3 s. Warm: ComfyUI 23.0 s, Fornax 14.7 s.">
+                        <div class="bars" role="img" aria-label="Cold: ComfyUI 38.2 s, Fornax4j 17.3 s. Warm: ComfyUI 23.0 s, Fornax4j 14.7 s.">
                             <div class="bar-group">
                                 <h4>Cold</h4>
-                                <div class="bar"><span>Fornax</span><div class="track"><div class="fill fornax" style={`width: ${(17.3 / 38.2) * 100}%`}>17.3 s</div></div></div>
+                                <div class="bar"><span>Fornax4j</span><div class="track"><div class="fill fornax" style={`width: ${(17.3 / 38.2) * 100}%`}>17.3 s</div></div></div>
                                 <div class="bar"><span>ComfyUI</span><div class="track"><div class="fill other" style="width: 100%">38.2 s</div></div></div>
                             </div>
                             <div class="bar-group">
                                 <h4>Warm</h4>
-                                <div class="bar"><span>Fornax</span><div class="track"><div class="fill fornax" style={`width: ${(14.7 / 38.2) * 100}%`}>14.7 s</div></div></div>
+                                <div class="bar"><span>Fornax4j</span><div class="track"><div class="fill fornax" style={`width: ${(14.7 / 38.2) * 100}%`}>14.7 s</div></div></div>
                                 <div class="bar"><span>ComfyUI</span><div class="track"><div class="fill other" style={`width: ${(23.0 / 38.2) * 100}%`}>23.0 s</div></div></div>
                             </div>
                         </div>
@@ -928,7 +930,7 @@ const theme = 'vitesse-dark';
                             <h3>Your GPU, your OS.</h3>
                             <p>
                                 One Java API, and the native libraries for your platform. Vulkan, ROCm and Metal run the full test suite
-                                every night. The natives jar you add picks the backend; for ROCm, you build the engines once.
+                                every night. The natives jar you add picks the backend; for ROCm, you build the engines once.{' '}
                                 <a href="/docs/platforms/">Set up on your platform</a> has the steps for each.
                             </p>
                         </div>
@@ -949,9 +951,9 @@ const theme = 'vitesse-dark';
                         <p class="eyebrow">{STUDIO.name}</p>
                         <h2>Try the models without writing code.</h2>
                         <p>
-                            Fornax Studio is a desktop app around Fornax: chat with a GGUF model and watch the tokens per second,
+                            Fornax Studio is a desktop app around Fornax4j: chat with a GGUF model and watch the tokens per second,
                             watch it call tools, make an image or a song, and see what is loaded and how much memory it holds.
-                            It runs Fornax in a JVM of its own, with its own Java, and finds the models in your Hugging Face cache.
+                            It runs Fornax4j in a JVM of its own, with its own Java, and finds the models in your Hugging Face cache.
                         </p>
                     </header>
                     <figure>
@@ -961,8 +963,8 @@ const theme = 'vitesse-dark';
                     {studio ? (
                         <div class="get-studio" id="get-studio">
                             <p class="get-studio-head">
-                                <strong>Download Fornax Studio.</strong>
-                                <span class="get-studio-sub">Alpha {studio.version}. Models are not included: fetch them with <code>fornax pull</code> or the Hugging Face CLI, as in Getting started.</span>
+                                <strong>Download Fornax Studio. <a class="version" href={studio.url} aria-label={`Fornax Studio alpha ${studio.version}: release notes`}>alpha {studio.version}</a></strong>
+                                <span class="get-studio-sub">Models are not included: fetch them with <code>fornax pull</code> or the Hugging Face CLI, as in Getting started.</span>
                             </p>
                             <div class="downloads">
                                 {studio.mac.appleSilicon && (
@@ -1003,8 +1005,8 @@ const theme = 'vitesse-dark';
                                 )}
                             </div>
                             <div class="thanks" id="studio-thanks" role="status" hidden>
-                                <p><strong>Thanks for trying Fornax Studio.</strong> While it downloads: if Fornax is useful to you, a star on GitHub is how other Java developers find it.</p>
-                                <a href={REPO} class="star-button" target="_blank" rel="noopener">★ Star Fornax on GitHub{fornaxStars ? <span class="dl-meta">{fornaxStars.toLocaleString('en')}</span> : null}</a>
+                                <p><strong>Thanks for trying Fornax Studio.</strong> While it downloads: if Fornax4j is useful to you, a star on GitHub is how other Java developers find it.</p>
+                                <a href={REPO} class="star-button" target="_blank" rel="noopener">★ Star Fornax4j on GitHub{fornaxStars ? <span class="dl-meta">{fornaxStars.toLocaleString('en')}</span> : null}</a>
                             </div>
                             <p class="note">Every release, and its notes, are on <a href={studio.url}>GitHub</a>.</p>
                         </div>
@@ -1045,9 +1047,9 @@ const theme = 'vitesse-dark';
                     <p class="eyebrow">Embabel</p>
                     <h2>A great companion for Embabel Agent.</h2>
                     <p>
-                        <a href="https://github.com/embabel/embabel-agent">Embabel Agent</a> plans with goals and actions on the JVM. Fornax
+                        <a href="https://github.com/embabel/embabel-agent">Embabel Agent</a> plans with goals and actions on the JVM. Fornax4j
                         runs local models in the same process: chat and tool calls, vision, embeddings, speech, images, songs and video. A
-                        <code>fornax-embabel</code> module, to give Embabel's agents those models, is
+                        <code>fornax-embabel</code> module, to give Embabel's agents those models, is{' '}
                         <a href={`${REPO}/issues/9`}>in progress</a>.
                     </p>
                     <p class="embabel-links"><a href="https://embabel.com">embabel.com</a> · <a href="https://github.com/embabel/embabel-agent">Embabel Agent on GitHub</a></p>
@@ -1075,14 +1077,14 @@ const theme = 'vitesse-dark';
                         </div>
                         <div class="qs-frames">
                             <div class="qs-frame" id="qs-add">
-                                <h3 class="qs-title">1. Add Fornax</h3>
+                                <h3 class="qs-title">1. Add Fornax4j</h3>
                                 <div class="qs-tabs" role="group" aria-label="Build tool">
                                     <button type="button" aria-pressed="true" data-qs="gradle">Gradle</button>
                                     <button type="button" aria-pressed="false" data-qs="maven">Maven</button>
                                 </div>
                                 <div class="shell" data-qs-pane="gradle"><Code code={qsGradle} lang="kotlin" theme={theme} /></div>
                                 <div class="shell" data-qs-pane="maven" hidden><Code code={qsMaven} lang="xml" theme={theme} /></div>
-                                <p class="qs-note">One natives jar holds every engine’s libraries, so there’s no native build. Fornax unpacks the one it needs into its cache the first time it loads.</p>
+                                <p class="qs-note">One natives jar holds every engine’s libraries, so there’s no native build. Fornax4j unpacks the one it needs into its cache the first time it loads.</p>
                             </div>
                             <div class="qs-frame" id="qs-hello" hidden>
                                 <h3 class="qs-title">2. Write hello</h3>
@@ -1124,7 +1126,7 @@ const theme = 'vitesse-dark';
                         </div>
                     </div>
                     <div class="cli" id="command">
-                        <h3>Or start from the command line.</h3>
+                        <h3>Or start from the command line. {cli && <a class="version" href={cli.url} aria-label={`The fornax command ${cli.version}: release notes`}>{cli.version}</a>}</h3>
                         <p>The <code>fornax</code> command chats, makes images and songs, speaks, transcribes and serves models, with no project to set up. <a href="/docs/guides/cli/#installing-it">More about installing it</a>. Claude Code can run it for you too, with the <a href="/docs/guides/claude-code/">Fornax4j skills</a>.</p>
                         <div class="cli-ways">
                             {CLI.map((way) => (
@@ -1169,9 +1171,9 @@ const theme = 'vitesse-dark';
                 <div class="wrap">
                     <p class="eyebrow" style="color: var(--glow)">Things on the JVM are about to heat up</p>
                     <h2>Fire up your JVM.</h2>
-                    <p>Open models as Java objects, on your own GPU. Fornax is early: try it, and tell us what breaks.</p>
+                    <p>Open models as Java objects, on your own GPU. Fornax4j is early: try it, and tell us what breaks.</p>
                     <div class="actions">
-                        <a href={REPO} class="button primary">★ Star Fornax on GitHub{fornaxStars ? <span class="cta-count">{fornaxStars.toLocaleString('en')}</span> : null}</a>
+                        <a href={REPO} class="button primary">★ Star Fornax4j on GitHub{fornaxStars ? <span class="cta-count">{fornaxStars.toLocaleString('en')}</span> : null}</a>
                         <a href="/docs/getting-started/" class="button ghost">Getting started</a>
                         <a href={studioHref} class="button ghost">Download Fornax Studio</a>
                     </div>
@@ -1184,13 +1186,13 @@ const theme = 'vitesse-dark';
                 <div class="about">
                     <img src={logoSmall.src} alt="" width="40" height="40" />
                     <p>
-                        Fornax is a community project by Liberation Data, the home of <a href="https://drivine.org">Drivine</a>. It grew out of <a href="https://endlesscountry.com">Endless Country</a>, a country-music side quest made with open models.
+                        Fornax4j is a community project by Liberation Data, the home of <a href="https://drivine.org">Drivine</a>. It grew out of <a href="https://endlesscountry.com">Endless Country</a>, a country-music side quest made with open models.
                         Founded by Jasper Blues, creator of Typhoon. Sponsored by Rod Johnson, creator of the Spring Framework and Embabel.
                         Apache 2.0. The engines it builds against are MIT-licensed.
                     </p>
                 </div>
                 <nav aria-label="Footer">
-                    <div><span>Fornax</span><a href={REPO}>GitHub</a><a href={`${REPO}/blob/main/LICENSE`}>Apache 2.0</a></div>
+                    <div><span>Fornax4j</span><a href={REPO}>GitHub</a><a href={`${REPO}/blob/main/LICENSE`}>Apache 2.0</a></div>
                     <div><span>Engines</span><a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a><a href="https://github.com/leejet/stable-diffusion.cpp">stable-diffusion.cpp</a><a href="https://github.com/ServeurpersoCom/acestep.cpp">acestep.cpp</a><a href="https://github.com/ServeurpersoCom/yue2.cpp">yue2.cpp</a><a href="https://github.com/ggml-org/whisper.cpp">whisper.cpp</a><a href="https://github.com/betweentwomidnights/stems.cpp">stems.cpp</a></div>
                     <div><span>Liberation Data</span><a href="https://liberation-data.com">Home</a><a href="https://github.com/liberation-data">GitHub</a><a href="https://drivine.org">Drivine</a></div>
                 </nav>
@@ -1198,7 +1200,7 @@ const theme = 'vitesse-dark';
             <div class="wrap elements">
                 <p><a href="https://liberation-data.com">Liberation Data</a> is proud to provide four elements of <a href="https://worlds.embabel.com">Embabel Worlds</a></p>
                 <ul>
-                    <li class="here"><a href="https://fornax4j.org" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5c.6 3.4 4.8 5.6 4.8 10.6a4.8 4.8 0 0 1-9.6 0c0-2.3 1-3.8 2.2-5 .2 1.6.9 2.6 1.9 3.1-.6-3.2-.1-6.2.7-8.7Z"/><path d="M12 21.5a2.4 2.4 0 0 1-2.4-2.4c0-1.6 1.4-2.4 2.4-3.9 1 1.5 2.4 2.3 2.4 3.9a2.4 2.4 0 0 1-2.4 2.4Z"/></svg><span><b>Fire</b><small>Fornax</small></span></a></li>
+                    <li class="here"><a href="https://fornax4j.org" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5c.6 3.4 4.8 5.6 4.8 10.6a4.8 4.8 0 0 1-9.6 0c0-2.3 1-3.8 2.2-5 .2 1.6.9 2.6 1.9 3.1-.6-3.2-.1-6.2.7-8.7Z"/><path d="M12 21.5a2.4 2.4 0 0 1-2.4-2.4c0-1.6 1.4-2.4 2.4-3.9 1 1.5 2.4 2.3 2.4 3.9a2.4 2.4 0 0 1-2.4 2.4Z"/></svg><span><b>Fire</b><small>Fornax4j</small></span></a></li>
                     <li><a href="https://drivine.org"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 9c1.6 0 2.4-1.5 3.9-1.5S8.7 9 10.3 9s2.4-1.5 3.8-1.5S16.5 9 18 9s2.4-1.5 3.5-1.5"/><path d="M2.5 13.5c1.6 0 2.4-1.5 3.9-1.5s2.3 1.5 3.9 1.5 2.4-1.5 3.8-1.5 2.4 1.5 3.9 1.5 2.4-1.5 3.5-1.5"/><path d="M2.5 18c1.6 0 2.4-1.5 3.9-1.5S8.7 18 10.3 18s2.4-1.5 3.8-1.5S16.5 18 18 18s2.4-1.5 3.5-1.5"/></svg><span><b>Water</b><small>Drivine</small></span></a></li>
                     <li><a href="https://liberation-data.com/desk/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8.5h11.5a2.7 2.7 0 1 0-2.7-2.7"/><path d="M3 12.5h16a2.7 2.7 0 1 1-2.7 2.7"/><path d="M3 16.5h7.5a2.2 2.2 0 1 1-2.2 2.2"/></svg><span><b>Air</b><small>Desk</small></span></a></li>
                     <li class="soon"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 19.5 9 9l3.2 5.1L15 10l6.5 9.5Z"/><path d="m7.2 12 1.8 1.4 1.4-1.2"/></svg><span><b>Earth</b><small>Coming soon</small></span></span></li>

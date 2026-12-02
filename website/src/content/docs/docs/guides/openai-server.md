@@ -1,13 +1,13 @@
 ---
 title: OpenAI-compatible server
-description: Serve Fornax's models over an OpenAI-compatible HTTP API with fornax server or FornaxServer, so any OpenAI client, agent framework or tool can use them with no Java code.
+description: Serve Fornax4j's models over an OpenAI-compatible HTTP API with fornax server or FornaxServer, so any OpenAI client, agent framework or tool can use them with no Java code.
 ---
 
 :::caution[Alpha]
-Fornax is alpha. Please don't use it in production without talking to us first: [Liberation Data](https://liberation-data.com).
+Fornax4j is alpha. Please don't use it in production without talking to us first: [Liberation Data](https://liberation-data.com).
 :::
 
-`fornax server` puts Fornax's engines behind an HTTP API in OpenAI's shape. Anything that talks to OpenAI (the
+`fornax server` puts Fornax4j's engines behind an HTTP API in OpenAI's shape. Anything that talks to OpenAI (the
 official Python and JavaScript clients, LangChain, an agent framework, a chat UI, `curl`) can then use local models
 by pointing its base URL at the server:
 
@@ -129,7 +129,7 @@ give text without word times, are refused (`fornax transcribe --model qwen3-asr-
 A request's `model` is one of the `-m` models, or a [catalogue model](/docs/guides/models/#the-catalogue) that is
 already downloaded (`fornax pull`), as is `qwen3-embedding-0.6b`. Any other is refused with a 404 (`model_not_found`, whose message says how to
 allow it), so that whoever can call the server can't make it download many gigabytes. `--allow-downloads`
-(`.allowDownloads(true)`) lets a request name anything Fornax loads: a catalogue alias, an `org/name[:TAG]` reference
+(`.allowDownloads(true)`) lets a request name anything Fornax4j loads: a catalogue alias, an `org/name[:TAG]` reference
 or a path to a GGUF, downloaded the first time it's asked for.
 
 An alias in any case (`QWEN3-4B`) is the same model as its catalogue id (`qwen3-4b`), loaded once; an

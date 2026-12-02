@@ -1,6 +1,6 @@
 ---
 title: Getting started
-description: Build Fornax's native libraries, run the all-in-one demo (it downloads its models, or fetch them first with fornax pull or the Hugging Face CLI), and use Fornax from your own app.
+description: Build Fornax4j's native libraries, run the all-in-one demo (it downloads its models, or fetch them first with fornax pull or the Hugging Face CLI), and use Fornax4j from your own app.
 ---
 
 import { Steps } from '@astrojs/starlight/components';
@@ -9,13 +9,13 @@ import StudioDownloads from '../../../components/docs/StudioDownloads.astro';
 This page takes you from a fresh clone to a song, its lyrics and its cover art, made by three engines in one JVM.
 Then it shows what your own application needs.
 
-:::note[Just want to use Fornax in your app?]
+:::note[Just want to use Fornax4j in your app?]
 You don't need to build anything on Linux with Vulkan or on a Mac. [Set up on your platform](/docs/platforms/) has the
-steps for each platform, including ROCm and CUDA. This page builds Fornax from source.
+steps for each platform, including ROCm and CUDA. This page builds Fornax4j from source.
 :::
 
 :::tip[Just want to try the models?]
-[Fornax Studio](#fornax-studio) is a desktop app around Fornax. It needs no build and no code, and its next release can
+[Fornax Studio](#fornax-studio) is a desktop app around Fornax4j. It needs no build and no code, and its next release can
 install the [`fornax` command](/docs/guides/cli/) for fetching models.
 
 For the command on its own, on Linux x86_64 or an Apple silicon Mac with Java 22 or newer:
@@ -32,7 +32,7 @@ and fetches Java if you have none: `jbang fornax@fornax4j`. [Installing it](/doc
 
 ## What you need
 
-- **JDK 25**, to build Fornax. Apps that use Fornax need Java 22 or newer, where the Foreign Function & Memory API is
+- **JDK 25**, to build Fornax4j. Apps that use Fornax4j need Java 22 or newer, where the Foreign Function & Memory API is
   final (Kiln 0.1.0 itself needs 25).
 - **CMake, Ninja and a C++17 compiler**, to build the engines. On Windows, MSYS2's UCRT64 toolchain (experimental: see
   [Platforms](/docs/platforms/#windows)).
@@ -60,7 +60,7 @@ and fetches Java if you have none: `jbang fornax@fornax4j`. [Installing it](/doc
    ```
 
    `native/build.sh` clones each engine at the commit pinned in `native/engines.properties` into `engines-src/`,
-   applies Fornax's patches, and writes one library per engine to `build/native/<os>-<arch>-<backend>/`, for example
+   applies Fornax4j's patches, and writes one library per engine to `build/native/<os>-<arch>-<backend>/`, for example
    `build/native/linux-x86_64-vulkan/libfornax_llama.so`. The first build takes a while.
 
    To build only some engines, list them after the backend: `native/build.sh vulkan llama tts`. The engines are
@@ -98,7 +98,7 @@ and fetches Java if you have none: `jbang fornax@fornax4j`. [Installing it](/doc
    ```
 
    Both put the files in the Hugging Face cache, so either can fetch what the other started, and nothing is stored
-   twice. See [Finding weights](#finding-weights) for where Fornax looks.
+   twice. See [Finding weights](#finding-weights) for where Fornax4j looks.
 
 4. **Run the demo.**
 
@@ -157,7 +157,7 @@ You don't have to use it: every model class takes plain file paths.
 
 ## In your own application
 
-Your app needs the Fornax modules on its classpath, the native libraries where Fornax can find them, and permission to
+Your app needs the Fornax4j modules on its classpath, the native libraries where Fornax4j can find them, and permission to
 make native calls.
 
 ```sh
@@ -165,12 +165,12 @@ java -Dfornax.library.path="$PWD/build/native/linux-x86_64-vulkan" \
      --enable-native-access=ALL-UNNAMED -jar your-app.jar
 ```
 
-Fornax looks for each library (`libfornax_llama.so`, or `.dylib` on macOS) in this order:
+Fornax4j looks for each library (`libfornax_llama.so`, or `.dylib` on macOS) in this order:
 
 1. `-Dfornax.<name>.lib=<file>`: an exact file, for example `-Dfornax.fornax_llama.lib=/opt/fornax/libfornax_llama.so`;
 2. each directory in `-Dfornax.library.path` (separated by your platform's path separator);
 3. each directory in the `FORNAX_LIBRARY_PATH` environment variable;
-4. a Fornax natives jar on the classpath (see [Maven and Gradle](/docs/maven-and-gradle/)).
+4. a Fornax4j natives jar on the classpath (see [Maven and Gradle](/docs/maven-and-gradle/)).
 
 The first three must be full paths: a relative one is refused, as what it loads would depend on where your app is
 started. The platform loader's own path (`LD_LIBRARY_PATH` and the like) isn't searched.
@@ -181,15 +181,15 @@ looked.
 Set `FORNAX_VERBOSE=1` to see the engines' own logs; they are quiet by default, apart from errors.
 
 :::tip[Or just add the dependency]
-Fornax is on Maven Central as `org.fornax4j`, with a natives jar per platform, so your app doesn't need a native
+Fornax4j is on Maven Central as `org.fornax4j`, with a natives jar per platform, so your app doesn't need a native
 build. See [Maven and Gradle](/docs/maven-and-gradle/).
 :::
 
 ## Fornax Studio
 
-[Fornax Studio](https://github.com/liberation-data/fornax-studio) is a desktop app around Fornax: chat with a GGUF model
+[Fornax Studio](https://github.com/liberation-data/fornax-studio) is a desktop app around Fornax4j: chat with a GGUF model
 and watch the tokens per second, watch it call tools, make an image or a song, and see what is loaded and how much
-memory it holds. It runs Fornax in a JVM of its own, with its own Java, and finds models in your Hugging Face cache.
+memory it holds. It runs Fornax4j in a JVM of its own, with its own Java, and finds models in your Hugging Face cache.
 Models aren't included. From Studio's next release, choose **Install fornax command** from its menu to put [`fornax`](/docs/guides/cli/) on your
 `PATH` (coming in the next Fornax Studio release), then fetch them with `fornax pull <alias>`, such as
 `fornax pull qwen3-4b`. Or use `hf download` as above: Studio, `fornax` and `hf` share the one cache.

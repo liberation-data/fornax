@@ -1,9 +1,9 @@
 ---
 title: Engine notes and troubleshooting
-description: How to debug a model whose output looks wrong, and what the engines under Fornax do that surprises people - with the fix for each.
+description: How to debug a model whose output looks wrong, and what the engines under Fornax4j do that surprises people - with the fix for each.
 ---
 
-Fornax runs the engines' own code, so most surprises are the engines'. This page collects what was learned getting
+Fornax4j runs the engines' own code, so most surprises are the engines'. This page collects what was learned getting
 them to behave, so you don't have to learn it again. The notes these come from are in the repository's
 [`docs/engine-notes.md`](https://github.com/liberation-data/fornax4j/blob/main/docs/engine-notes.md); add to them when an
 engine surprises you.
@@ -15,7 +15,7 @@ engine surprises you.
   generation.
 - **Read the exception.** Each model class throws an `IllegalStateException` (or, in `fornax-sd`, an `Sd.SdException`)
   with the engine's own error message when a native call fails.
-- **"Fornax could not find libfornax_….so".** The libraries aren't where Fornax looks. Add the natives jar for your
+- **"Fornax could not find libfornax_….so".** The libraries aren't where Fornax4j looks. Add the natives jar for your
   platform ([Maven and Gradle](/docs/maven-and-gradle/)), or build them with `native/build.sh` and point
   `-Dfornax.library.path` at the folder, by its full path; [Getting started](/docs/getting-started/#in-your-own-application)
   has the search order.
@@ -24,7 +24,7 @@ engine surprises you.
 
 ## "Fornax found no GPU"
 
-Fornax stops rather than run a GPU build on the CPU. Install your GPU's driver: [Installing GPU drivers](/docs/gpu-drivers/)
+Fornax4j stops rather than run a GPU build on the CPU. Install your GPU's driver: [Installing GPU drivers](/docs/gpu-drivers/)
 has the steps for each distribution and for Windows, and how to check with `vulkaninfo --summary`. To run on the CPU
 anyway, set `-Dfornax.allowCpu=true` (or `FORNAX_ALLOW_CPU=true`).
 
@@ -32,7 +32,7 @@ anyway, set `-Dfornax.allowCpu=true` (or `FORNAX_ALLOW_CPU=true`).
 
 1. **Compare against the engine's own tool first.** Before guessing at causes, run the same settings through the
    engine's command-line tool (`sd-cli` for stable-diffusion.cpp, `llama-cli` or `llama-tts` for llama.cpp). If the
-   tool is right and Fornax is wrong, the problem is in Fornax. For stable-diffusion.cpp,
+   tool is right and Fornax4j is wrong, the problem is in Fornax4j. For stable-diffusion.cpp,
    `scripts/compare-with-sdcli.sh` diffs the program the engine compiles for each side, in seconds and without
    rendering anything.
 2. **Render small first.** For LTX video, 336×224 and 49 frames took about 3 minutes and showed every artifact the
@@ -70,7 +70,7 @@ video self-attention (one flash-attention node, about 3.6e13 FLOP, 4.5 to 7.6 s 
 LTX's int8 feed-forward matmuls (about 2.7 s). amdgpu kills any job that runs longer than its `lockup_timeout` (2 s for
 compute on this kernel). Fewer nodes per submission can't help: one node is already the smallest unit.
 
-**The fix:** Fornax's stable-diffusion.cpp carries a patch (`native/patches/stable-diffusion.cpp/0003`) that splits
+**The fix:** Fornax4j's stable-diffusion.cpp carries a patch (`native/patches/stable-diffusion.cpp/0003`) that splits
 long work into chunks of rows, each its own node: attention by query rows, linear layers and feed-forwards by token
 rows. Rows are independent, so at the defaults the output is the same (test clips came out bit-identical with and
 without it; budgets far below the defaults aren't guaranteed to be). A
@@ -100,7 +100,7 @@ minute before the reset, and a desktop on the same GPU can stall while a long di
 
 ## ACE-Step on a power-limited GPU
 
-acestep.cpp's default VAE decode tile of 1024 frames hung the GPU on battery: the same compute timeout. Fornax's layer
+acestep.cpp's default VAE decode tile of 1024 frames hung the GPU on battery: the same compute timeout. Fornax4j's layer
 over it decodes in 512-frame tiles instead. If that still hangs, go lower:
 
 ```sh
@@ -117,7 +117,7 @@ stable-diffusion.cpp's `tensor_type_rules` skip (they never convert names contai
 couldn't fix it.
 
 **Fix:** from 0.3.0 nothing: stable-diffusion.cpp loads that tensor as f32 itself
-(leejet/stable-diffusion.cpp#2432, which Fornax's pin includes). On 0.2.0, `Config.builder().model("ltx-…")` sets
+(leejet/stable-diffusion.cpp#2432, which Fornax4j's pin includes). On 0.2.0, `Config.builder().model("ltx-…")` sets
 `DiffusionModel.Config.LTX_BF16_TO_F32`; loading file by file, set it with `.set("tensor_type_rules", …)`. 0.2.0
 carries the patch that lets those rules reach any tensor.
 
@@ -129,7 +129,7 @@ carries the patch that lets those rules reach any tensor.
 value, or none, it interpolates the latent (bilinearly, by default) and silently ignores `hires.model_path`.
 Refining an interpolated video latent ghosts.
 
-**Fix:** set `hires.upscaler` to `"model"`. Fornax now does this for you when you give `hires.model_path` without an
+**Fix:** set `hires.upscaler` to `"model"`. Fornax4j now does this for you when you give `hires.model_path` without an
 upscaler, and refuses a model path combined with any other upscaler.
 
 ## A crash in libamdhip64 on HIP
@@ -139,7 +139,7 @@ upscaler, and refuses a model path combined with any other upscaler.
 **Why:** ggml's HIP backend captures its work as a HIP graph, and ROCm's `hip::Graph::ScheduleOneNode` recurses once
 per node. A JVM thread's stack is smaller than a command-line tool's 8 MB main thread, and it overflows.
 
-**Fix:** none needed: Fornax sets `GGML_CUDA_DISABLE_GRAPHS=1` by default. If you turned graphs on with
+**Fix:** none needed: Fornax4j sets `GGML_CUDA_DISABLE_GRAPHS=1` by default. If you turned graphs on with
 `-Dfornax.gpu.graphs=true`, turn them off again.
 
 ## ROCm installed, but `native/build.sh hip` can't find it
@@ -154,13 +154,13 @@ cause any of the artifacts above, but it isn't how the model was trained to run,
 
 ## Matching ComfyUI's LTX-2.5 workflow
 
-Fornax's two-stage recipe (`./gradlew video -Precipe=two-stage`) reproduces ComfyUI's "Image to Video (LTX-2.5)"
+Fornax4j's two-stage recipe (`./gradlew video -Precipe=two-stage`) reproduces ComfyUI's "Image to Video (LTX-2.5)"
 workflow node by node. The mapping is on the [Video](/docs/guides/video/#the-two-stage-recipe) page.
 
 ## Text to speech: a 2^64-byte allocation
 
 If you build on llama.cpp's TTS code yourself: `common_init_from_params()` expects `common_params_parse()` to have
 run first, because the parser fills in the thread counts afterwards (`postprocess_cpu_params`). Without that, the
-thread pool is sized from -1 and ggml tries to allocate 2^64 bytes. Fornax's layer calls `postprocess_cpu_params`
+thread pool is sized from -1 and ggml tries to allocate 2^64 bytes. Fornax4j's layer calls `postprocess_cpu_params`
 itself, so `fornax-tts` doesn't hit this. The research behind `fornax-tts` (which models run, their voices and licences)
 is in [`docs/tts-notes.md`](https://github.com/liberation-data/fornax4j/blob/main/docs/tts-notes.md).

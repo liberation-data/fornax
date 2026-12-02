@@ -3,7 +3,7 @@ title: Isolation
 description: Run a model in a worker process so that a native crash fails the call instead of killing your JVM, what it costs, and how it works with ModelPool.
 ---
 
-Fornax calls its engines in-process, through FFM. That is the default and the fast path: no copies, direct GPU access,
+Fornax4j calls its engines in-process, through FFM. That is the default and the fast path: no copies, direct GPU access,
 the engines' own builds. The catch is that a native crash, such as a failed `GGML_ASSERT`, a segfault, or a malformed
 or hostile GGUF, kills the whole JVM, and Java code can't catch it.
 
