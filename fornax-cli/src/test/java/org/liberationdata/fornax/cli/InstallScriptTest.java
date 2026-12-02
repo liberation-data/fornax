@@ -289,29 +289,33 @@ class InstallScriptTest {
 
     @Test
     void suggestsTheMacsOtherJavaOnlyWhenItsNewEnough() throws Exception {
-        // A Mac (uname and sysctl stood in for), whose Java 17 is too old, and whose java_home finds a JDK at jdk
+        // A Mac (uname and sysctl stood in for), whose JAVA_HOME is a Java 17 folder that is too old
         Path fake = tmp.resolve("fake");
         script(fake.resolve("uname"), "case \"$1\" in -s) echo \"$FAKE_OS\" ;; -m) echo \"$FAKE_ARCH\" ;; esac\n");
         script(fake.resolve("sysctl"), "echo \"$FAKE_ROSETTA\"\n");
         String path = fake + ":" + System.getenv("PATH");
-        Path java17 = script(tmp.resolve("java17"), "echo 'openjdk version \"17.0.2\" 2022-01-18' >&2\n");
+        Path jdk17 = tmp.resolve("jdk17");
+        script(jdk17.resolve("bin/java"), "echo 'openjdk version \"17.0.2\" 2022-01-18' >&2\n");
         Map<String, String> mac = Map.of("PATH", path, "FAKE_OS", "Darwin", "FAKE_ARCH", "arm64",
-                "FORNAX_JAVA", java17.toString());
+                "JAVA_HOME", jdk17.toString());
+
+        // One java_home stand-in for both runs: it answers with whatever folder FAKE_JDK names
+        Path javaHome = script(tmp.resolve("java_home/java_home"), "echo \"$FAKE_JDK\"\n");
+        Map<String, String> onMac = withEnv(mac, "FORNAX_TEST_JAVA_HOME", javaHome.toString());
 
         // java_home answers with a folder whose java is 23, so the script suggests it
         Path jdk23 = tmp.resolve("jdk23");
         script(jdk23.resolve("bin/java"), "echo 'openjdk version \"23\" 2024-09-17' >&2\n");
-        Path home23 = script(tmp.resolve("java_home23/java_home"), "echo '" + jdk23 + "'\n");
-        Run good = install(withEnv(mac, "FORNAX_TEST_JAVA_HOME", home23.toString()));
+        Run good = install(withEnv(onMac, "FAKE_JDK", jdk23.toString()));
         assertEquals(0, good.code(), good.output());
+        assertTrue(good.output().contains("the one it would run on is Java 17 (" + jdk17.resolve("bin/java") + ", from JAVA_HOME)"), good.output());
         assertTrue(good.output().contains("This Mac has one at " + jdk23 + ": export JAVA_HOME=\"" + jdk23 + "\""), good.output());
         assertFalse(good.output().contains("sdk install java"), good.output());
 
         // java_home answers with a folder whose java is 21, which fornax can't run on, so the script lists the installs instead
         Path jdk21 = tmp.resolve("jdk21");
         script(jdk21.resolve("bin/java"), "echo 'openjdk version \"21.0.12\" 2024-07-16' >&2\n");
-        Path home21 = script(tmp.resolve("java_home21/java_home"), "echo '" + jdk21 + "'\n");
-        Run old = install(withEnv(mac, "FORNAX_TEST_JAVA_HOME", home21.toString()));
+        Run old = install(withEnv(onMac, "FAKE_JDK", jdk21.toString()));
         assertEquals(0, old.code(), old.output());
         assertFalse(old.output().contains("This Mac has one"), old.output());
         assertTrue(old.output().contains("sdk install java"), old.output());
