@@ -155,7 +155,9 @@ it and did not finish; its `size()` is then the full size, recorded when the pul
 `find(part)` looks for a part's file:
 
 1. In the Hugging Face cache: in the snapshot that the source's branch (usually `main`) points to, then in any other
-   snapshot. An older snapshot's file still loads, and when you are offline it is the only one there is.
+   snapshot. An older snapshot's file still loads, and when you are offline it is the only one there is. A source
+   pinned to a commit (every catalogue file is) looks in that commit's snapshot only, unless it names the file's SHA-256:
+   then another snapshot's file is it too when it links to the blob of that hash.
 2. In the configured model folders, in order.
 
 `require(set)` returns every part's file, by role, or throws an exception that names the missing parts.

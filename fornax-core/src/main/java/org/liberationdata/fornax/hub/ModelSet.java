@@ -32,7 +32,8 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
      * a download is checked against it rather than against the hash the Hub gives at the time, and the blob of that
      * hash, already in the cache from another commit of the repo, is the file too ({@link ModelCatalog}'s are all so).
      *
-     * @param sha256 the file's sha256 at {@code revision}, in lower-case hex; null to take the Hub's
+     * @param sha256 the file's sha256 at {@code revision}, in lower-case hex; null to take the Hub's. Only for an LFS file
+     *               (weights): the Hub names a small file in git by its git sha1, so a pull of one with a sha256 is refused
      */
     public record Source(String repo, String file, String revision, String sha256) {
         public Source {
