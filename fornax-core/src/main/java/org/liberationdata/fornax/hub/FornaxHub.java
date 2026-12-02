@@ -541,7 +541,7 @@ public final class FornaxHub {
     }
 
     /** What an eviction deletes, found before deleting anything, for {@link #evict} to delete and {@link #planEviction} to show. */
-    private record Doomed(List<Part> kept, Set<Gone> gone, List<Entry> entries, List<Partial> partials, Set<String> repos) {}
+    private record Doomed(List<Part> kept, Set<Gone> gone, List<Entry> entries, Set<Partial> partials, Set<String> repos) {}
 
     /** A file whose entries go from every snapshot of its repo. */
     private record Gone(String repo, String file) {}
@@ -556,7 +556,7 @@ public final class FornaxHub {
         List<Part> kept = new ArrayList<>();
         Set<Gone> gone = new LinkedHashSet<>();
         List<Entry> entries = new ArrayList<>();
-        List<Partial> partials = new ArrayList<>();
+        Set<Partial> partials = new LinkedHashSet<>();   // two parts with one source find its partial twice
         Set<String> repos = new LinkedHashSet<>();
         for (Part part : set.parts()) {
             if (sharedWithAnother(set, part, others)) { kept.add(part); continue; }

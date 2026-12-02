@@ -67,6 +67,16 @@ class RemoveTest {
     }
 
     @Test
+    void anyAnswerButYesKeepsEverythingAndYesInAnyCaseRemoves() throws Exception {
+        assertEquals(1, rm("maybe\n", true, "ace-step"));
+        assertEquals(1, rm("", true, "ace-step"));   // stdin closed before an answer
+        assertTrue(available("ace-step") && available("ace-step-turbo"));
+
+        assertEquals(0, rm(" YES \n", true, "ace-step"));
+        assertFalse(available("ace-step"));
+    }
+
+    @Test
     void dryRunListsEachFileAndTheBrokenModelAndDeletesNothing() throws Exception {
         assertEquals(0, rm("", false, "ace-step", "--dry-run"));
         for (var p : ModelCatalog.require("ace-step").parts()) assertTrue(said().contains(p.primary().fileName()), said());

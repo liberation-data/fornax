@@ -554,6 +554,37 @@ class FornaxHubTest {
         assertEquals(List.of(), hub.planEviction(a).breaks());
     }
 
+    @Test void aSetWithTheFileInAnotherSourcesRepoTooIsntBroken() throws Exception {
+        fake.add(REPO, "model.gguf", 4_000, true);
+        fake.add(OTHER, "model.gguf", 4_000, true);
+        var a = set("a", Part.of("m", REPO, "model.gguf"));
+        var b = set("b", Part.anyOf("model", new ModelSet.Source(REPO, "model.gguf"), new ModelSet.Source(OTHER, "model.gguf")));
+        FornaxHub hub = hub(fake.token).catalogue(List.of(a, b)).build();
+        hub.pull(a, PullListener.NONE);
+        hub.pull(set("c", Part.of("model", OTHER, "model.gguf")), PullListener.NONE);
+
+        assertEquals(List.of(), hub.planEviction(a).breaks());
+        hub.evict(a);
+        assertEquals(State.PRESENT, hub.status(b).state());
+    }
+
+    @Test void aPartialTwoPartsShareIsPlannedOnce() throws Exception {
+        var set = set("two", Part.of("a", REPO, "big.gguf"), Part.of("b", REPO, "big.gguf"));
+        String etag = "b".repeat(64);
+        Path incomplete = cache.resolve("models--test-org--Model-GGUF/blobs").resolve(etag + ".incomplete");
+        Files.createDirectories(incomplete.getParent());
+        Files.write(incomplete, new byte[300]);
+        Path pending = cache.resolve(".locks/models--test-org--Model-GGUF").resolve(etag + ".pending");
+        Files.createDirectories(pending.getParent());
+        Files.writeString(pending, "big.gguf\n2000\n");
+        FornaxHub hub = hub();
+
+        EvictionPlan plan = hub.planEviction(set);
+        assertEquals(List.of(incomplete), plan.files());
+        assertEquals(300, plan.bytes());
+        assertEquals(plan.bytes(), hub.evict(set).bytesFreed());
+    }
+
     @Test void evictRemovesOnlyTheSourceThePartResolvesTo() throws Exception {
         var first = fake.add("first/repo", "te.safetensors", 1_000, true);
         var second = fake.add("second/repo", "te.safetensors", 2_000, true);
@@ -588,7 +619,11 @@ class FornaxHubTest {
         Files.createDirectories(pending.getParent());
         Files.writeString(pending, "te.safetensors\n2000\n");
 
+        EvictionPlan plan = hub.planEviction(set);
+        assertTrue(plan.files().contains(incomplete), plan.files().toString());
+        assertEquals(1_300, plan.bytes());
         Eviction e = hub.evict(set);
+        assertEquals(Set.copyOf(plan.files()), Set.copyOf(e.removed()));
         assertEquals(1_300, e.bytesFreed());
         assertFalse(Files.exists(pending));
         assertFalse(Files.exists(cache.resolve("models--first--repo")));
