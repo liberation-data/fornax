@@ -277,7 +277,7 @@ const theme = 'vitesse-dark';
             /* Shade from the hero's top edge, so the bar's text reads over the photo's and the video's brightest parts. */
             .hero > .shade { position: absolute; z-index: 0; inset: 0 0 auto; height: 190px; pointer-events: none; background: linear-gradient(rgba(23, 10, 4, 0.4), rgba(23, 10, 4, 0.32) 35%, rgba(23, 10, 4, 0)); }
             @media (max-width: 800px) { .fire::before { background-image: linear-gradient(rgba(23, 10, 4, 0.5), rgba(23, 10, 4, 0.68)), var(--photo-small); } }
-            /* The hero's fire, alive: a seamless loop of the splash's flames (rendered with Fornax4j's LTX-2.5, the photo
+            /* The hero's fire, alive: a seamless loop of the splash's flames (rendered with LTX-2.5, run with Fornax4j, the photo
                pinned as its first and last frame) over the still photo, under the same wash. It fades in once it plays,
                so until then (and for phones, reduced motion and Save-Data, which never load it) the photo shows. */
             .hero > .hero-fire, .hero > .wash { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
@@ -382,7 +382,7 @@ const theme = 'vitesse-dark';
             .card p { margin: 0; font-size: 17px; line-height: 1.6; color: var(--muted); }
 
             .dark { background: var(--abyss); color: #f2e4d8; padding: 96px 32px; }
-            /* Faint fire behind the dark section: a still of the fornax's flames (rendered with Fornax4j's LTX-2.5 from the
+            /* Faint fire behind the dark section: a still of the fornax's flames (rendered with LTX-2.5, run with Fornax4j from the
                hero photo) under a deep wash, drifting slower than the page (a gentle parallax). Phones and reduced motion
                get it unmoved. */
             .dark { position: relative; isolation: isolate; overflow: hidden; }
