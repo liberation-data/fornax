@@ -28,9 +28,13 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
 
     /**
      * Where a file comes from: a path in a Hugging Face repo at a revision (a branch, tag or commit; usually
-     * {@code "main"}). A 40-character commit pins the file; a branch follows the repo.
+     * {@code "main"}). A 40-character commit pins the file; a branch follows the repo. With the file's sha256 as well,
+     * a download is checked against it rather than against the hash the Hub gives at the time, and a copy already on
+     * disk from another commit of the repo, with that hash, is the file too ({@link ModelCatalog}'s are all so).
+     *
+     * @param sha256 the file's sha256 at {@code revision}, in lower-case hex; null to take the Hub's
      */
-    public record Source(String repo, String file, String revision) {
+    public record Source(String repo, String file, String revision, String sha256) {
         public Source {
             Objects.requireNonNull(repo, "repo");
             Objects.requireNonNull(file, "file");
@@ -39,9 +43,15 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
             if (file.startsWith("/") || file.contains("..")) throw new IllegalArgumentException("not a path in a repo: " + file);
             if (revision.startsWith("/") || revision.contains("..") || revision.contains("\\"))   // it names refs/<revision>
                 throw new IllegalArgumentException("not a revision: " + revision);
+            if (sha256 != null && !CacheLayout.isSha256(sha256)) throw new IllegalArgumentException("not a sha256: " + sha256);
         }
 
+        public Source(String repo, String file, String revision) { this(repo, file, revision, null); }
+
         public Source(String repo, String file) { this(repo, file, "main"); }
+
+        /** Whether this is one file for good: at a commit, with the sha256 it has there. */
+        public boolean pinned() { return CacheLayout.isCommit(revision) && sha256 != null; }
 
         /** The last segment of {@link #file}: {@code "flux2-vae.safetensors"} of {@code "split_files/vae/flux2-vae.safetensors"}. */
         public String fileName() { return file.substring(file.lastIndexOf('/') + 1); }

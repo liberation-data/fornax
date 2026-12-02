@@ -17,7 +17,10 @@ public final class HubException extends IOException {
         NOT_FOUND,
         /** HTTP 429. */
         RATE_LIMITED,
-        /** The downloaded bytes' hash isn't the one the Hub gave; the partial file was deleted. */
+        /**
+         * The downloaded bytes' hash isn't the one the Hub gave, and the partial file was deleted; or the Hub's hash for a
+         * file isn't the sha256 its {@link ModelSet.Source} names, and nothing was downloaded.
+         */
         CHECKSUM_MISMATCH,
         /** Not enough free disk for what is to be downloaded; nothing was downloaded. */
         DISK_SPACE,

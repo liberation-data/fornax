@@ -6,6 +6,7 @@ import org.liberationdata.fornax.hub.ModelSet.Source;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
@@ -32,12 +33,47 @@ public final class ModelCatalog {
             + "if your organisation had more than US$2M revenue last year or has raised more than US$2M, and no use in a service "
             + "that competes with LlamaParse or LlamaCloud";
 
-    private static final String ACE = "Serveurperso/ACE-Step-1.5-GGUF", YUE2 = "Serveurperso/YuE2-GGUF", LTX = "Lightricks/LTX-2.5";
+    /**
+     * Each repo at the commit its files are pinned to, so a pull is the same files every time: a repo that changes a file
+     * later doesn't change the model. Bumping one: the new commit, and each file's sha256 at it (the Hub's file list,
+     * {@code /api/models/<repo>/revision/<commit>?blobs=true}, gives both).
+     */
+    private static final At ACE = new At("Serveurperso/ACE-Step-1.5-GGUF", "666ac70204440867d8c01ba4b119cc79c95b370a");
+    private static final At YUE2 = new At("Serveurperso/YuE2-GGUF", "e630f2b8f6aedf8254c3186438633c1b5eeaf80a");
+    private static final At LTX = new At("Lightricks/LTX-2.5", "69ecadd4932572caf956135d41cbcdbd697aa442");
+    private static final At QWEN_IMAGE = new At("Comfy-Org/Qwen-Image_ComfyUI", "1f12b17be14c89b026c51a91d67c32f84bb047bc");
+    private static final At HUNYUAN_VIDEO = new At("Comfy-Org/HunyuanVideo_1.5_repackaged", "1405a2b738c29b890cf6d03fc038d8d3e92eeed7");
+    private static final At QWEN3_0_6B = new At("Qwen/Qwen3-0.6B-GGUF", "23749fefcc72300e3a2ad315e1317431b06b590a");
+    private static final At QWEN3_4B = new At("unsloth/Qwen3-4B-Instruct-2507-GGUF", "a06e946bb6b655725eafa393f4a9745d460374c9");
+    private static final At QWEN3_VL = new At("Qwen/Qwen3-VL-4B-Instruct-GGUF", "1cd86afb9a95c410a6038ab3b40d8b578c892266");
+    private static final At PADDLE_OCR = new At("PaddlePaddle/PaddleOCR-VL-1.6-GGUF", "511b09642bb324401f15f97cc23bc67e8f0a291d");
+    private static final At MEDGEMMA = new At("unsloth/medgemma-1.5-4b-it-GGUF", "3855f948626b7ae42bccd082757f15078c53e758");
+    private static final At OCRIA = new At("llamaindex/OCRia-1-GGUF", "95798d024f7142f49de8ac9806cf7610b1d41c75");
+    private static final At KOKORO = new At("ggml-org/Kokoro-82M-GGUF", "ed4a98eab16351c7d803ff011e88267a5b036666");
+    private static final At ZONOS3 = new At("ggml-org/ZONOS3-Mini-GGUF", "932e429e3c75b5eda8325bf9c21f6c3d2b3059e2");
+    private static final At VOXCPM2 = new At("ggml-org/VoxCPM2-GGUF", "7ea3060b0878d56dc14325b24daadd18de7a943c");
+    private static final At WHISPER = new At("ggerganov/whisper.cpp", "5359861c739e955e79d9a303bcbc70fb988958b1");
+    private static final At QWEN3_ASR_0_6B = new At("ggml-org/Qwen3-ASR-0.6B-GGUF", "b98bf4381df3b400b929dcaff0dc83b6dafe221b");
+    private static final At QWEN3_ASR_1_7B = new At("ggml-org/Qwen3-ASR-1.7B-GGUF", "3b2c29585c2180452ccb14d3b6b58127f352400d");
+    private static final At FLUX2_KLEIN = new At("black-forest-labs/FLUX.2-klein-base-4b-fp8", "103db268c10d4d3921101b46057671f9ac460da6");
+    private static final At FLUX2_DEV = new At("Comfy-Org/flux2-dev", "9630c1b4b6e690497ae0c19bb6b1b35d4ebedcb7");
+    private static final At Z_IMAGE = new At("Comfy-Org/z_image_turbo", "6fc90a3b1b653e935a0d175e260736de25b84df5");
+    private static final At QWEN_IMAGE_EDIT = new At("Comfy-Org/Qwen-Image-Edit_ComfyUI", "f68ace85e60b4a02a323e394253731947657b7d2");
+    private static final At ERNIE = new At("unsloth/ERNIE-Image-Turbo-GGUF", "a38270280633a5d318a9f51c18ef95eefb07c423");
+    private static final At MINISTRAL = new At("unsloth/Ministral-3-3B-Instruct-2512-GGUF", "7564922f37fa5bbb62b87f09a55c12f1f91d7a6a");
+
+    /** A repo at a commit, and its files there by sha256. */
+    private record At(String repo, String commit) {
+        Source file(String path, String sha256) { return new Source(repo, path, commit, sha256); }
+
+        Part part(String role, String path, String sha256) { return new Part(role, List.of(file(path, sha256))); }
+    }
+
     private static final String QWEN_VL_FILE = "split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors";
     private static final Part QWEN_VL = Part.anyOf("llm",
-            new Source("Comfy-Org/Qwen-Image_ComfyUI", QWEN_VL_FILE),
-            new Source("Comfy-Org/HunyuanVideo_1.5_repackaged", QWEN_VL_FILE));
-    private static final Part QWEN_IMAGE_VAE = Part.of("vae", "Comfy-Org/Qwen-Image_ComfyUI", "split_files/vae/qwen_image_vae.safetensors");
+            QWEN_IMAGE.file(QWEN_VL_FILE, "cb5636d852a0ea6a9075ab1bef496c0db7aef13c02350571e388aea959c5c0b4"),
+            HUNYUAN_VIDEO.file(QWEN_VL_FILE, "cb5636d852a0ea6a9075ab1bef496c0db7aef13c02350571e388aea959c5c0b4"));
+    private static final Part QWEN_IMAGE_VAE = QWEN_IMAGE.part("vae", "split_files/vae/qwen_image_vae.safetensors", "a70580f0213e67967ee9c95f05bb400e8fb08307e017a924bf3441223e023d1f");
 
     private static final List<ModelSet> ALL = build();
 
@@ -72,90 +108,90 @@ public final class ModelCatalog {
 
         // chat (llama.cpp)
         l.add(ModelSet.of("qwen3-0.6b", Kind.CHAT, "Qwen3 0.6B", "llama.cpp",
-                Part.of("gguf", "Qwen/Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q8_0.gguf")));
+                QWEN3_0_6B.part("gguf", "Qwen3-0.6B-Q8_0.gguf", "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031")));
         l.add(ModelSet.of("qwen3-4b", Kind.CHAT, "Qwen3 4B Instruct 2507", "llama.cpp",
-                Part.of("gguf", "unsloth/Qwen3-4B-Instruct-2507-GGUF", "Qwen3-4B-Instruct-2507-Q4_K_M.gguf")));
+                QWEN3_4B.part("gguf", "Qwen3-4B-Instruct-2507-Q4_K_M.gguf", "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597")));
 
         // vision (llama.cpp with mtmd): LlamaModel.Weights
         l.add(ModelSet.of("qwen3-vl-4b", Kind.VISION, "Qwen3-VL 4B", "llama.cpp",
-                Part.of("gguf", "Qwen/Qwen3-VL-4B-Instruct-GGUF", "Qwen3VL-4B-Instruct-Q4_K_M.gguf"),
-                Part.of("mmproj", "Qwen/Qwen3-VL-4B-Instruct-GGUF", "mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf"))
+                QWEN3_VL.part("gguf", "Qwen3VL-4B-Instruct-Q4_K_M.gguf", "66358cb18bb6b3b1b6675aa412c7a88ef01d228f481184d13668e5201c730a0a"),
+                QWEN3_VL.part("mmproj", "mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf", "30ba2c7dd3127a4561b6cba9d13d0f711c91bdb38742e2f56d73c8cb596bd06d"))
                 .withAliases("vision:qwen3-vl-4b"));
         l.add(ModelSet.of("paddleocr-vl", Kind.VISION, "PaddleOCR-VL 1.6", "llama.cpp",
-                Part.of("gguf", "PaddlePaddle/PaddleOCR-VL-1.6-GGUF", "PaddleOCR-VL-1.6-GGUF.gguf"),
-                Part.of("mmproj", "PaddlePaddle/PaddleOCR-VL-1.6-GGUF", "PaddleOCR-VL-1.6-GGUF-mmproj.gguf"))
+                PADDLE_OCR.part("gguf", "PaddleOCR-VL-1.6-GGUF.gguf", "f3ae46ec885050acf4b3d31944431e1fd90d50664fb09126af4a3c050ba14ee8"),
+                PADDLE_OCR.part("mmproj", "PaddleOCR-VL-1.6-GGUF-mmproj.gguf", "204d757d7610d9b3faab10d506d69e5b244e32bf765e2bab2d0167e65e0a058a"))
                 .withAliases("vision:paddleocr-vl"));
         l.add(ModelSet.of("medgemma-4b", Kind.VISION, "MedGemma 1.5 4B", "llama.cpp",
-                Part.of("gguf", "unsloth/medgemma-1.5-4b-it-GGUF", "medgemma-1.5-4b-it-Q4_K_M.gguf"),
-                Part.of("mmproj", "unsloth/medgemma-1.5-4b-it-GGUF", "mmproj-F16.gguf"))
+                MEDGEMMA.part("gguf", "medgemma-1.5-4b-it-Q4_K_M.gguf", "b31becdf4f39561800505514cce67681604fe449d04dd35c8c92fd7848c6d7bd"),
+                MEDGEMMA.part("mmproj", "mmproj-F16.gguf", "f45f0f750587494e8f976d952cb396dfaa3158662120e2f9c224fc11f3882c83"))
                 .withLicense(MEDGEMMA_LICENSE).withAliases("vision:medgemma-4b"));
         l.add(ModelSet.of("ocria-1", Kind.VISION, "OCRia-1 4B", "llama.cpp",
-                Part.of("gguf", "llamaindex/OCRia-1-GGUF", "OCRia-1-Q8_0.gguf"),
-                Part.of("mmproj", "llamaindex/OCRia-1-GGUF", "mmproj-OCRia-1-f16.gguf"))
+                OCRIA.part("gguf", "OCRia-1-Q8_0.gguf", "559d048ff7051ee6c9a6358e55637e0a1d882a0ded1b86e805665e4e3dfa0420"),
+                OCRIA.part("mmproj", "mmproj-OCRia-1-f16.gguf", "14ce448b6433c9261a749899c511ebe30b3945cbd8f6a5da27113a66bc0b1205"))
                 .withLicense(OCRIA_LICENSE).withAliases("vision:ocria-1"));
 
         // speech (llama.cpp text to speech): TtsModel.Weights.KOKORO, the default voice model
         l.add(ModelSet.of("kokoro", Kind.SPEECH, "Kokoro 82M", "llama.cpp",
-                Part.of("gguf", "ggml-org/Kokoro-82M-GGUF", "Kokoro-82M-F32.gguf"),
-                Part.of("mmproj", "ggml-org/Kokoro-82M-GGUF", "mmproj-Kokoro-82M-F16.gguf")));
+                KOKORO.part("gguf", "Kokoro-82M-F32.gguf", "be19298184f1a2577eb20e4689f1e2b315cbf474c39e113f192991fef3c85c6e"),
+                KOKORO.part("mmproj", "mmproj-Kokoro-82M-F16.gguf", "071d20f53b7c5d64b08a24bff5dfb77c2ea0df843a7c6c2356998a735ec6929d")));
         // ZONOS3-Mini (TtsModel.Weights.ZONOS3): 27 voices, the British and Irish English ones among them; 44.1 kHz
         l.add(ModelSet.of("zonos3-mini", Kind.SPEECH, "ZONOS3-Mini", "llama.cpp",
-                Part.of("gguf", "ggml-org/ZONOS3-Mini-GGUF", "ZONOS3-Mini-Q8_0.gguf"),
-                Part.of("mmproj", "ggml-org/ZONOS3-Mini-GGUF", "mmproj-ZONOS3-Mini-F32.gguf")));
+                ZONOS3.part("gguf", "ZONOS3-Mini-Q8_0.gguf", "60568efc88e2f9231f4f5c061e246421f575986642d72ab9ae68f77d6cf76be4"),
+                ZONOS3.part("mmproj", "mmproj-ZONOS3-Mini-F32.gguf", "aeeb92325b4b6927bef656390b78e1246148065f947d8b59c2663557a809414d")));
         // VoxCPM2 (TtsModel.Weights.VOXCPM2): no fixed voices; a description in parentheses before the text designs one
         l.add(ModelSet.of("voxcpm2", Kind.SPEECH, "VoxCPM2 2B", "llama.cpp",
-                Part.of("gguf", "ggml-org/VoxCPM2-GGUF", "VoxCPM2-Q8_0.gguf"),
-                Part.of("mmproj", "ggml-org/VoxCPM2-GGUF", "mmproj-VoxCPM2-BF16.gguf")));
+                VOXCPM2.part("gguf", "VoxCPM2-Q8_0.gguf", "b09cd3afab454f23922632fd474aa0d5d667e128e8bf36e81e77ec7e71fac64b"),
+                VOXCPM2.part("mmproj", "mmproj-VoxCPM2-BF16.gguf", "2d0be367461d11e12a8544487491936a8f1d61d70d5313bb25dd50a4693be2ee")));
 
         // speech to text (whisper.cpp): WhisperModel.Weights
         l.add(ModelSet.of("whisper-large-v3-turbo", Kind.TRANSCRIPTION, "Whisper large-v3-turbo (5-bit)", "whisper.cpp",
-                Part.of("model", "ggerganov/whisper.cpp", "ggml-large-v3-turbo-q5_0.bin"))
+                WHISPER.part("model", "ggml-large-v3-turbo-q5_0.bin", "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"))
                 .withAliases("transcription:whisper-large-v3-turbo"));
         l.add(ModelSet.of("whisper-base.en", Kind.TRANSCRIPTION, "Whisper base.en", "whisper.cpp",
-                Part.of("model", "ggerganov/whisper.cpp", "ggml-base.en.bin"))
+                WHISPER.part("model", "ggml-base.en.bin", "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002"))
                 .withAliases("transcription:whisper-base.en"));
         // speech to text (llama.cpp with mtmd): LlamaModel.Weights.QWEN3_ASR_*. Text only, with no word times; about
         // twice Whisper large-v3-turbo's speed at 0.6B, in the speech-to-text guide's comparison
         l.add(ModelSet.of("qwen3-asr-0.6b", Kind.TRANSCRIPTION, "Qwen3-ASR 0.6B", "llama.cpp",
-                Part.of("gguf", "ggml-org/Qwen3-ASR-0.6B-GGUF", "Qwen3-ASR-0.6B-Q8_0.gguf"),
-                Part.of("mmproj", "ggml-org/Qwen3-ASR-0.6B-GGUF", "mmproj-Qwen3-ASR-0.6B-Q8_0.gguf"))
+                QWEN3_ASR_0_6B.part("gguf", "Qwen3-ASR-0.6B-Q8_0.gguf", "05c9e10cecb37f6fc0cac0e786195dba82f12c15021f0b8a09473dbf3b6f090d"),
+                QWEN3_ASR_0_6B.part("mmproj", "mmproj-Qwen3-ASR-0.6B-Q8_0.gguf", "3b5e371a03e7d14bc1b5a66f38ff3c5eec3a99b3f96deb72b3814da9adafb16d"))
                 .withAliases("transcription:qwen3-asr-0.6b"));
         l.add(ModelSet.of("qwen3-asr-1.7b", Kind.TRANSCRIPTION, "Qwen3-ASR 1.7B", "llama.cpp",
-                Part.of("gguf", "ggml-org/Qwen3-ASR-1.7B-GGUF", "Qwen3-ASR-1.7B-Q8_0.gguf"),
-                Part.of("mmproj", "ggml-org/Qwen3-ASR-1.7B-GGUF", "mmproj-Qwen3-ASR-1.7B-Q8_0.gguf"))
+                QWEN3_ASR_1_7B.part("gguf", "Qwen3-ASR-1.7B-Q8_0.gguf", "cd5f5ce9d7c9c03ff47d54d7f2726e63a39e61e3001640c5d08b6e4d3aed1e6d"),
+                QWEN3_ASR_1_7B.part("mmproj", "mmproj-Qwen3-ASR-1.7B-Q8_0.gguf", "24eaf9a96fa94fe36ed0c1de68d44cccdb3f2229ee614e5b1b5bab951bc37883"))
                 .withAliases("transcription:qwen3-asr-1.7b"));
 
         // image (stable-diffusion.cpp)
         l.add(ModelSet.of("flux2-klein", Kind.IMAGE, "FLUX.2 [klein] base 4B", "stable-diffusion.cpp",
-                Part.of("diffusion_model", "black-forest-labs/FLUX.2-klein-base-4b-fp8", "flux-2-klein-base-4b-fp8.safetensors"),
-                Part.of("vae", "Comfy-Org/flux2-dev", "split_files/vae/flux2-vae.safetensors"),
-                Part.of("llm", "Comfy-Org/z_image_turbo", "split_files/text_encoders/qwen_3_4b.safetensors"))
+                FLUX2_KLEIN.part("diffusion_model", "flux-2-klein-base-4b-fp8.safetensors", "44bab3a86fe98b85d21dd2a4729ebdc3ae51fb8a39f76e457e18c724219e6840"),
+                FLUX2_DEV.part("vae", "split_files/vae/flux2-vae.safetensors", "d64f3a68e1cc4f9f4e29b6e0da38a0204fe9a49f2d4053f0ec1fa1ca02f9c4b5"),
+                Z_IMAGE.part("llm", "split_files/text_encoders/qwen_3_4b.safetensors", "6c671498573ac2f7a5501502ccce8d2b08ea6ca2f661c458e708f36b36edfc5a"))
                 .withAliases("image:flux2-klein"));
         l.add(ModelSet.of("qwen-image", Kind.IMAGE, "Qwen-Image 2512", "stable-diffusion.cpp",
-                Part.of("diffusion_model", "Comfy-Org/Qwen-Image_ComfyUI", "split_files/diffusion_models/qwen_image_2512_fp8_e4m3fn.safetensors"),
+                QWEN_IMAGE.part("diffusion_model", "split_files/diffusion_models/qwen_image_2512_fp8_e4m3fn.safetensors", "5dc80554d5d83390046a2f4a94ece06afb7700bf7b0aaf8bde9769793875876b"),
                 QWEN_IMAGE_VAE, QWEN_VL)
                 .withAliases("image:qwen-image-2512"));
         l.add(ModelSet.of("qwen-image-edit", Kind.IMAGE, "Qwen-Image-Edit 2511", "stable-diffusion.cpp",
-                Part.of("diffusion_model", "Comfy-Org/Qwen-Image-Edit_ComfyUI", "split_files/diffusion_models/qwen_image_edit_2511_bf16.safetensors"),
+                QWEN_IMAGE_EDIT.part("diffusion_model", "split_files/diffusion_models/qwen_image_edit_2511_bf16.safetensors", "ae42d927b5fac4f278b9a894554c727e619727a63622976f2d95625be4bce08c"),
                 QWEN_IMAGE_VAE, QWEN_VL));
         // Z-Image Turbo: distilled, 8 steps at CFG 1; the FLUX.1 VAE, and the Qwen3 4B text encoder klein uses too
         l.add(ModelSet.of("z-image-turbo", Kind.IMAGE, "Z-Image Turbo", "stable-diffusion.cpp",
-                Part.of("diffusion_model", "Comfy-Org/z_image_turbo", "split_files/diffusion_models/z_image_turbo_bf16.safetensors"),
-                Part.of("vae", "Comfy-Org/z_image_turbo", "split_files/vae/ae.safetensors"),
-                Part.of("llm", "Comfy-Org/z_image_turbo", "split_files/text_encoders/qwen_3_4b.safetensors"))
+                Z_IMAGE.part("diffusion_model", "split_files/diffusion_models/z_image_turbo_bf16.safetensors", "2407613050b809ffdff18a4ac99af83ea6b95443ecebdf80e064a79c825574a6"),
+                Z_IMAGE.part("vae", "split_files/vae/ae.safetensors", "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38"),
+                Z_IMAGE.part("llm", "split_files/text_encoders/qwen_3_4b.safetensors", "6c671498573ac2f7a5501502ccce8d2b08ea6ca2f661c458e708f36b36edfc5a"))
                 .withAliases("image:z-image-turbo"));
         // ERNIE-Image-Turbo (Baidu): distilled, 8 steps at CFG 1; the FLUX.2 VAE klein uses, and a Ministral 3 3B encoder
         l.add(ModelSet.of("ernie-image-turbo", Kind.IMAGE, "ERNIE-Image-Turbo", "stable-diffusion.cpp",
-                Part.of("diffusion_model", "unsloth/ERNIE-Image-Turbo-GGUF", "ernie-image-turbo-Q8_0.gguf"),
-                Part.of("vae", "Comfy-Org/flux2-dev", "split_files/vae/flux2-vae.safetensors"),
-                Part.of("llm", "unsloth/Ministral-3-3B-Instruct-2512-GGUF", "Ministral-3-3B-Instruct-2512-Q8_0.gguf"))
+                ERNIE.part("diffusion_model", "ernie-image-turbo-Q8_0.gguf", "c90af9c9a2cf6f7d0404c3fb17e84391c59b240362284f702168f8d71cfeba5d"),
+                FLUX2_DEV.part("vae", "split_files/vae/flux2-vae.safetensors", "d64f3a68e1cc4f9f4e29b6e0da38a0204fe9a49f2d4053f0ec1fa1ca02f9c4b5"),
+                MINISTRAL.part("llm", "Ministral-3-3B-Instruct-2512-Q8_0.gguf", "920163471715241a9d99367d507e2ad94d1ebc34d0d169d25e5d97a49ec72556"))
                 .withAliases("image:ernie-image-turbo"));
 
         // songs (acestep.cpp, yue2.cpp). "ace-step" is the CLI's: turbo with the 4B lyric LM.
-        Part aceEncoder = Part.of("text_encoder", ACE, "Qwen3-Embedding-0.6B-Q8_0.gguf");
-        Part aceVae = Part.of("vae", ACE, "vae-BF16.gguf");
-        Part aceLm = Part.of("lm", ACE, "acestep-5Hz-lm-4B-Q8_0.gguf");
-        Part turbo = Part.of("dit", ACE, "acestep-v15-turbo-Q8_0.gguf"), xlTurbo = Part.of("dit", ACE, "acestep-v15-xl-turbo-Q8_0.gguf");
+        Part aceEncoder = ACE.part("text_encoder", "Qwen3-Embedding-0.6B-Q8_0.gguf", "972f23255e46adfe744a0eb9a0039f3c63988f65753b0968d776e8b27168c321");
+        Part aceVae = ACE.part("vae", "vae-BF16.gguf", "0599862ac5d15cd308e1d2e368373aea6c02e25ebd1737ad4a4562a0901b0ef8");
+        Part aceLm = ACE.part("lm", "acestep-5Hz-lm-4B-Q8_0.gguf", "972f91147a167f0c041f1b158d67985a82c0f6a852e68cdf70e46030cf08b1bc");
+        Part turbo = ACE.part("dit", "acestep-v15-turbo-Q8_0.gguf", "288f708a61cfc241013a98a62f98ba331f83fe34d0d3559acdd9b0f6a2f7cd6b"), xlTurbo = ACE.part("dit", "acestep-v15-xl-turbo-Q8_0.gguf", "4f1044fb646374fb5730e10f64325766883eb2fc02a643c1b403f2d61f39dc19");
         l.add(ModelSet.of("ace-step-turbo", Kind.SONG, "ACE-Step 1.5 turbo", "acestep.cpp", aceEncoder, turbo, aceVae)
                 .withAliases("song:acestep-turbo"));
         l.add(ModelSet.of("ace-step", Kind.SONG, "ACE-Step 1.5 turbo + 4B LM", "acestep.cpp", aceLm, aceEncoder, turbo, aceVae)
@@ -164,18 +200,24 @@ public final class ModelCatalog {
                 .withAliases("song:acestep-xl-turbo"));
         l.add(ModelSet.of("ace-step-xl", Kind.SONG, "ACE-Step 1.5 XL turbo + 4B LM", "acestep.cpp", aceLm, aceEncoder, xlTurbo, aceVae));
         l.add(ModelSet.of("yue2", Kind.SONG, "YuE2 3B", "yue2.cpp",
-                Part.of("model", YUE2, "YuE2-3B-Q8_0.gguf"),
-                Part.of("vae", YUE2, "YuE2-Vae-F32.gguf"))
+                YUE2.part("model", "YuE2-3B-Q8_0.gguf", "41121ce97786d7795a325bcf123ca196956c03bb252c9e75384cfc1f2fc19e6b"),
+                YUE2.part("vae", "YuE2-Vae-F32.gguf", "93e49dfb1970e89ad64cacb17cf13b5d05f6bb30ef7ed3adae3050bcb728638a"))
                 .withLicense(YUE2_LICENSE).withAliases("song:yue2-3b"));
 
         // video (stable-diffusion.cpp): VideoClip's files. Lightricks gates the repo: accept its terms and set HF_TOKEN.
+        Map<String, String> ltxTransformer = Map.of(
+                "distilled", "c4279eeff115cbeaca494bd2183e7d768c38fe85a184dc6afbb7159157c44334",
+                "dev", "2edbdb4465cd6c3b532cd67a31ddb38a63e97dcad20be3729675e2a4e8caf92b");
         for (String variant : List.of("distilled", "dev")) {
             l.add(ModelSet.of("ltx-2.5-" + variant, Kind.VIDEO, "LTX-2.5 22B" + (variant.equals("distilled") ? " (recommended)" : " dev (experimental)"), "stable-diffusion.cpp",
-                    Part.of("diffusion_model", LTX, "diffusion_models/ltx-2.5-22b-" + variant + "-transformer-comfy-int8-convrot.safetensors"),
-                    Part.of("llm", LTX, "text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors"),
-                    Part.of("vae", LTX, "vae/ltx-2.5-video-vae-conv-bf16.safetensors"),
-                    Part.of("audio_vae", LTX, "vae/ltx-2.5-audio-vae-bf16.safetensors"),
-                    Part.of("upscaler", LTX, "latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors"))
+                    LTX.part("diffusion_model", "diffusion_models/ltx-2.5-22b-" + variant + "-transformer-comfy-int8-convrot.safetensors",
+                            ltxTransformer.get(variant)),
+                    LTX.part("llm", "text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors",
+                            "6ce688a0aa98a5fa36a9f1e6c3f42152a498cc2b53ee8c15674c64244f91487f"),
+                    LTX.part("vae", "vae/ltx-2.5-video-vae-conv-bf16.safetensors", "685b06ee3d9b2039647698fc4ea33175112462fc374e2777312c907897dfce8d"),
+                    LTX.part("audio_vae", "vae/ltx-2.5-audio-vae-bf16.safetensors", "c52733d37f6a7fb7949c3dc0fb468c6cb2169e4d836983a73babb9f0d54837a5"),
+                    LTX.part("upscaler", "latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors",
+                            "eb5a71fe4068ee87ccdb1c3aa635e547ca76bd2d30ae20ae889f2c325c0677e8"))
                     .withGated(true).withAliases("video:ltx-2.5-" + variant));
         }
         return List.copyOf(l);

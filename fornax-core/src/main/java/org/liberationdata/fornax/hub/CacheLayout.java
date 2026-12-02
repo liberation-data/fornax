@@ -42,6 +42,9 @@ final class CacheLayout {
 
     static boolean isCommit(String revision) { return revision.matches("[0-9a-f]{40}"); }
 
+    /** An LFS file's etag, and so its blob's name: the sha256 of its contents. */
+    static boolean isSha256(String s) { return s.matches("[0-9a-f]{64}"); }
+
     Path repoDir(String repo) { return root.resolve(folderName(repo)); }
 
     Path blob(String repo, String etag) { return repoDir(repo).resolve("blobs").resolve(etag); }
@@ -87,28 +90,42 @@ final class CacheLayout {
     }
 
     /**
-     * The file in a snapshot of the source's repo. A commit revision is that snapshot only. A branch prefers the
-     * snapshot its ref names, then {@code main}'s, then any other, as {@link org.liberationdata.fornax.HfCache#find}
-     * accepts any: an older snapshot's file is still the model, and offline it is the only one there is.
+     * The file in a snapshot of the source's repo. A commit revision is that snapshot only, unless the source has the
+     * file's sha256: then another snapshot's file is it too when it links to the blob of that name (the repo moved on, the
+     * file didn't). A branch prefers the snapshot its ref names, then {@code main}'s, then any other, as
+     * {@link org.liberationdata.fornax.HfCache#find} accepts any: an older snapshot's file is still the model, and offline
+     * it is the only one there is.
      */
     Optional<Path> find(Source s) {
-        if (isCommit(s.revision())) {
+        boolean commit = isCommit(s.revision());
+        if (commit) {
             Path p = snapshotFile(s.repo(), s.revision(), s.file());
-            return Files.isRegularFile(p) ? Optional.of(p) : Optional.empty();
+            if (Files.isRegularFile(p)) return Optional.of(p);
+            if (s.sha256() == null) return Optional.empty();
         }
         Path snaps = snapshots(s.repo());
         if (!Files.isDirectory(snaps)) return Optional.empty();
         List<String> order = new ArrayList<>();
-        ref(s.repo(), s.revision()).ifPresent(order::add);
-        ref(s.repo(), "main").ifPresent(order::add);
+        if (!commit) {
+            ref(s.repo(), s.revision()).ifPresent(order::add);
+            ref(s.repo(), "main").ifPresent(order::add);
+        }
         try (Stream<Path> l = Files.list(snaps)) {
             l.map(p -> p.getFileName().toString()).sorted().forEach(order::add);
         } catch (IOException e) { throw new UncheckedIOException(e); }
-        for (String commit : order) {
-            Path p = snapshotFile(s.repo(), commit, s.file());
-            if (Files.isRegularFile(p)) return Optional.of(p);   // follows the link; a dangling one doesn't count
+        for (String c : order) {
+            Path p = snapshotFile(s.repo(), c, s.file());
+            if (!Files.isRegularFile(p)) continue;   // follows the link; a dangling one doesn't count
+            if (!commit || isBlob(p, s.sha256())) return Optional.of(p);
         }
         return Optional.empty();
+    }
+
+    /** Whether the snapshot file {@code p} is a link to the blob named {@code sha256} (a copy, where links failed, isn't known to be). */
+    private static boolean isBlob(Path p, String sha256) {
+        try {
+            return Files.isSymbolicLink(p) && p.toRealPath().getFileName().toString().equals(sha256);
+        } catch (IOException e) { return false; }
     }
 
     /** A download in progress for {@code path} of {@code repo}: its etag and expected size, from the .pending note. */

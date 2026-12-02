@@ -265,6 +265,9 @@ hub.pull(mine, PullListener.NONE);
 ```
 
 A `Source` can pin a revision: `new ModelSet.Source(repo, file, "<40-character commit>")`. Without one, it uses `main`.
+Give the file's sha256 at that commit as well, `new ModelSet.Source(repo, file, commit, sha256)`, and a download is
+checked against it, and a copy already in the cache from another commit of the repo, with that hash, is used as it is.
+The catalogue's models are all pinned so, so a download is the same file every time.
 
 ## Settings
 

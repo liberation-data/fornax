@@ -719,6 +719,45 @@ class FornaxHubTest {
         assertEquals(State.MISSING, hub().status(other).state());
     }
 
+    @Test void aPinnedFileIsCheckedAgainstItsOwnHashNotTheHubs() throws Exception {
+        var f = fake.add(REPO, "model.gguf", 2_000, true);
+        String commit = FakeHub.commit(REPO);
+        var right = set("right", new Part("m", List.of(new ModelSet.Source(REPO, "model.gguf", commit, f.etag()))));
+        var wrong = set("wrong", new Part("m", List.of(new ModelSet.Source(REPO, "model.gguf", commit, "0".repeat(64)))));
+
+        var e = assertThrows(HubException.class, () -> hub().pull(wrong, PullListener.NONE));
+        assertEquals(Reason.CHECKSUM_MISMATCH, e.reason());
+        assertTrue(e.getMessage().contains("0".repeat(64)) && e.getMessage().contains(f.etag()), e.getMessage());
+        assertEquals(0, fake.gets(f), "refused before any of it is downloaded");
+        assertEquals(State.MISSING, hub().status(wrong).state());
+
+        Path p = hub().pull(right, PullListener.NONE).get("m");
+        assertArrayEquals(f.content(), Files.readAllBytes(p));
+    }
+
+    @Test void aPinnedFileAlreadyInAnotherSnapshotWithItsHashIsPresent() throws Exception {
+        var f = fake.add(REPO, "model.gguf", 2_000, true);
+        Path onMain = hub().pull(set("main", Part.of("m", REPO, "model.gguf")), PullListener.NONE).get("m");
+        String later = "1".repeat(40);   // the repo has moved on since, the file unchanged
+
+        var same = set("same", new Part("m", List.of(new ModelSet.Source(REPO, "model.gguf", later, f.etag()))));
+        assertEquals(State.PRESENT, hub().status(same).state());
+        assertEquals(onMain, hub().pull(same, PullListener.NONE).get("m"));
+        assertEquals(1, fake.gets(f), "not downloaded again");
+
+        var changed = set("changed", new Part("m", List.of(new ModelSet.Source(REPO, "model.gguf", later, "2".repeat(64)))));
+        assertEquals(State.MISSING, hub().status(changed).state(), "another file at that path");
+    }
+
+    @Test void aSourcesHashIsASha256() {
+        String commit = "a".repeat(40);
+        assertThrows(IllegalArgumentException.class, () -> new ModelSet.Source(REPO, "m.gguf", commit, "abc"));
+        assertThrows(IllegalArgumentException.class, () -> new ModelSet.Source(REPO, "m.gguf", commit, "A".repeat(64)));
+        assertTrue(new ModelSet.Source(REPO, "m.gguf", commit, "b".repeat(64)).pinned());
+        assertFalse(new ModelSet.Source(REPO, "m.gguf", "main", "b".repeat(64)).pinned(), "a branch follows the repo");
+        assertFalse(new ModelSet.Source(REPO, "m.gguf", commit).pinned(), "no hash to check it against");
+    }
+
     @Test void aRevisionOrHubCommitThatLeavesTheCacheIsRefused() {
         assertThrows(IllegalArgumentException.class, () -> new ModelSet.Source(REPO, "m.gguf", "../../../outside"));
         assertThrows(IllegalArgumentException.class, () -> new ModelSet.Source(REPO, "m.gguf", "/etc/x"));
