@@ -455,59 +455,35 @@ public final class FornaxHub {
      * they pointed at unless another snapshot entry still points at it. Any partial download a Fornax pull left of the
      * part, from whichever source, goes too. A part
      * is kept whole when a set in {@code others} that is on disk (has a part present that this set doesn't share)
-     * uses the same file: evicting ACE-Step turbo keeps the VAE that ACE-Step XL, also downloaded, needs.
+     * uses the same file: evicting ACE-Step turbo keeps the VAE that ACE-Step XL, also downloaded, needs. A set all of
+     * whose files this one shares (ACE-Step turbo, evicting ACE-Step) isn't kept whole, so call
+     * {@link #planEviction} first to see which sets would break.
      * Files in model folders are never touched. A blob another pull is downloading (its lock is held) is left.
      */
     @SuppressWarnings("try")
     public Eviction evict(ModelSet set, Collection<ModelSet> others) throws IOException {
+        Doomed d = doomed(set, others);
         List<Path> removed = new ArrayList<>();
-        List<Part> kept = new ArrayList<>();
         long freed = 0;
         Map<String, Set<Path>> candidates = new LinkedHashMap<>();
-        for (Part part : set.parts()) {
-            if (sharedWithAnother(set, part, others)) { kept.add(part); continue; }
-            Optional<Source> resolved = part.sources().stream().filter(s -> cache.find(s).isPresent()).findFirst();
-            if (resolved.isPresent()) {
-                Source s = resolved.get();
-                String repo = s.repo();
-                Set<Path> blobs = candidates.computeIfAbsent(repo, r -> new LinkedHashSet<>());
-                Path snaps = cache.snapshots(repo);
-                if (Files.isDirectory(snaps)) {
-                    try (Stream<Path> l = Files.list(snaps)) {
-                        for (Path snap : l.toList()) {
-                            Path entry = snap.resolve(s.file());
-                            if (!Files.exists(entry, LinkOption.NOFOLLOW_LINKS)) continue;
-                            Path blob = cache.blobOf(repo, entry);
-                            if (blob != null) blobs.add(blob);
-                            else if (Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)) freed += sizeOrZero(entry);
-                            Files.delete(entry);
-                            removed.add(entry);
-                        }
-                    }
-                }
-            }
-            for (Source s : part.sources()) {   // partial downloads are Fornax's own (its .pending notes), from any source
-                String repo = s.repo();
-                for (CacheLayout.Pending p : cache.pendings(repo)) {
-                    if (!p.path().equals(s.file())) continue;
-                    Path incomplete = cache.incomplete(repo, p.etag());
-                    try (BlobLock lock = BlobLock.tryAcquire(cache.lock(repo, p.etag()))) {
-                        if (lock == null) continue;
-                        long size = sizeOrZero(incomplete);
-                        if (Files.deleteIfExists(incomplete)) { freed += size; removed.add(incomplete); }
-                        Files.deleteIfExists(cache.pending(repo, p.etag()));
-                        candidates.computeIfAbsent(repo, r -> new LinkedHashSet<>());   // to prune its folder
-                    }
-                }
+        for (String repo : d.repos()) candidates.put(repo, new LinkedHashSet<>());
+        for (Entry e : d.entries()) {
+            if (e.blob() != null) candidates.get(e.repo()).add(e.blob());
+            else if (Files.isRegularFile(e.path(), LinkOption.NOFOLLOW_LINKS)) freed += sizeOrZero(e.path());
+            if (Files.deleteIfExists(e.path())) removed.add(e.path());
+        }
+        for (Partial p : d.partials()) {   // partial downloads are Fornax's own (its .pending notes), from any source
+            Path incomplete = cache.incomplete(p.repo(), p.etag());
+            try (BlobLock lock = BlobLock.tryAcquire(cache.lock(p.repo(), p.etag()))) {
+                if (lock == null) continue;
+                long size = sizeOrZero(incomplete);
+                if (Files.deleteIfExists(incomplete)) { freed += size; removed.add(incomplete); }
+                Files.deleteIfExists(cache.pending(p.repo(), p.etag()));
             }
         }
         for (var e : candidates.entrySet()) {
             String repo = e.getKey();
-            Set<Path> stillUsed = new HashSet<>();
-            for (Path entry : cache.snapshotEntries(repo)) {
-                Path b = cache.blobOf(repo, entry);
-                if (b != null) stillUsed.add(b);
-            }
+            Set<Path> stillUsed = blobsLinked(repo, Set.of());
             for (Path blob : e.getValue()) {
                 if (stillUsed.contains(blob) || !Files.isRegularFile(blob)) continue;
                 try (BlobLock lock = BlobLock.tryAcquire(cache.lock(repo, blob.getFileName().toString()))) {
@@ -518,7 +494,116 @@ public final class FornaxHub {
             }
             prune(repo);
         }
-        return new Eviction(set, freed, removed, kept);
+        return new Eviction(set, freed, removed, d.kept());
+    }
+
+    /** {@link #planEviction(ModelSet, Collection)} against the sets in the catalogue. */
+    public EvictionPlan planEviction(ModelSet set) throws IOException { return planEviction(set, catalogue); }
+
+    /**
+     * What {@link #evict(ModelSet, Collection) evict(set, others)} would delete, and which sets in {@code others} that
+     * are complete on disk would lose a file to it, without deleting anything. An app removing a model can name those
+     * sets and ask before it evicts.
+     */
+    public EvictionPlan planEviction(ModelSet set, Collection<ModelSet> others) throws IOException {
+        Doomed d = doomed(set, others);
+        List<Path> files = new ArrayList<>();
+        long bytes = 0;
+        Set<Path> entries = new HashSet<>();
+        Map<String, Set<Path>> blobs = new LinkedHashMap<>();
+        for (Entry e : d.entries()) {
+            files.add(e.path());
+            entries.add(e.path());
+            if (e.blob() != null) blobs.computeIfAbsent(e.repo(), r -> new LinkedHashSet<>()).add(e.blob());
+            else if (Files.isRegularFile(e.path(), LinkOption.NOFOLLOW_LINKS)) bytes += sizeOrZero(e.path());
+        }
+        for (var e : blobs.entrySet()) {
+            Set<Path> stillUsed = blobsLinked(e.getKey(), entries);
+            for (Path blob : e.getValue()) {
+                if (stillUsed.contains(blob) || !Files.isRegularFile(blob)) continue;
+                files.add(blob);
+                bytes += sizeOrZero(blob);
+            }
+        }
+        for (Partial p : d.partials()) {
+            Path incomplete = cache.incomplete(p.repo(), p.etag());
+            if (!Files.isRegularFile(incomplete)) continue;
+            files.add(incomplete);
+            bytes += sizeOrZero(incomplete);
+        }
+        List<ModelSet> breaks = new ArrayList<>();
+        for (ModelSet o : others) {
+            if (o.id().equals(set.id())) continue;
+            boolean loses = o.parts().stream().anyMatch(op -> lost(op, d.gone()));
+            if (loses && status(o).available()) breaks.add(o);
+        }
+        return new EvictionPlan(set, files, bytes, d.kept(), breaks);
+    }
+
+    /** What an eviction deletes, found before deleting anything, for {@link #evict} to delete and {@link #planEviction} to show. */
+    private record Doomed(List<Part> kept, Set<Gone> gone, List<Entry> entries, Set<Partial> partials, Set<String> repos) {}
+
+    /** A file whose entries go from every snapshot of its repo. */
+    private record Gone(String repo, String file) {}
+
+    /** A snapshot entry, and the blob it links to (null for a file copied into the snapshot). */
+    private record Entry(String repo, Path path, Path blob) {}
+
+    /** A partial download Fornax left. */
+    private record Partial(String repo, String etag) {}
+
+    private Doomed doomed(ModelSet set, Collection<ModelSet> others) throws IOException {
+        List<Part> kept = new ArrayList<>();
+        Set<Gone> gone = new LinkedHashSet<>();
+        List<Entry> entries = new ArrayList<>();
+        Set<Partial> partials = new LinkedHashSet<>();   // two parts with one source find its partial twice
+        Set<String> repos = new LinkedHashSet<>();
+        for (Part part : set.parts()) {
+            if (sharedWithAnother(set, part, others)) { kept.add(part); continue; }
+            Optional<Source> resolved = part.sources().stream().filter(s -> cache.find(s).isPresent()).findFirst();
+            if (resolved.isPresent() && gone.add(new Gone(resolved.get().repo(), resolved.get().file()))) {
+                Source s = resolved.get();
+                String repo = s.repo();
+                repos.add(repo);
+                Path snaps = cache.snapshots(repo);
+                if (Files.isDirectory(snaps)) {
+                    try (Stream<Path> l = Files.list(snaps)) {
+                        for (Path snap : l.toList()) {
+                            Path entry = snap.resolve(s.file());
+                            if (Files.exists(entry, LinkOption.NOFOLLOW_LINKS)) entries.add(new Entry(repo, entry, cache.blobOf(repo, entry)));
+                        }
+                    }
+                }
+            }
+            for (Source s : part.sources()) {
+                for (CacheLayout.Pending p : cache.pendings(s.repo())) {
+                    if (!p.path().equals(s.file())) continue;
+                    partials.add(new Partial(s.repo(), p.etag()));
+                    repos.add(s.repo());   // to prune its folder
+                }
+            }
+        }
+        return new Doomed(kept, gone, entries, partials, repos);
+    }
+
+    /** The blobs of repo that a snapshot entry, other than those in {@code except}, links to. */
+    private Set<Path> blobsLinked(String repo, Set<Path> except) throws IOException {
+        Set<Path> linked = new HashSet<>();
+        for (Path entry : cache.snapshotEntries(repo)) {
+            if (except.contains(entry)) continue;
+            Path b = cache.blobOf(repo, entry);
+            if (b != null) linked.add(b);
+        }
+        return linked;
+    }
+
+    /** Whether the part would be missing once these files go: none of its sources is left in the cache or a model folder. */
+    private boolean lost(Part part, Set<Gone> gone) {
+        boolean uses = part.sources().stream().anyMatch(s -> gone.contains(new Gone(s.repo(), s.file())));
+        if (!uses) return false;
+        boolean elsewhere = part.sources().stream()
+                .anyMatch(s -> !gone.contains(new Gone(s.repo(), s.file())) && cache.find(s).isPresent());
+        return !elsewhere && folders.find(part).isEmpty();
     }
 
     private boolean sharedWithAnother(ModelSet set, Part part, Collection<ModelSet> others) {

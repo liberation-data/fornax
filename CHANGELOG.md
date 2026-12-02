@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `fornax rm` no longer deletes, unasked, the files of another downloaded model that needs them: removing `ace-step`
+  took all of `ace-step-turbo`'s, and `ace-step-xl` `ace-step-xl-turbo`'s, as a model is kept files only while it has
+  some of its own. It now names such a model and asks; without a terminal it refuses, and `--yes` goes ahead.
+  `--dry-run` lists each file it would delete and each model it would break. The new `FornaxHub.planEviction` (an
+  `EvictionPlan`) says the same to an app, deleting nothing; `evict` deletes as before.
 - Studio's backend: a clip's first frame of any size is cropped about its centre to the clip's shape and scaled with Lanczos
   before the engine has it, which scaled it by nearest neighbour (two-stage's draft still does, from twice its size), and a phone's picture is turned the right way up (EXIF),
   for the vision models too. One with a side under 64 pixels, or longer than 2.4 times its width, is refused.

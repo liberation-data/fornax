@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.util.Map;
 // --8<-- [end:pull]
 import org.liberationdata.fornax.hub.Eviction;
+import org.liberationdata.fornax.hub.EvictionPlan;
 import org.liberationdata.fornax.hub.ModelStatus;
 import org.liberationdata.fornax.hub.PullListener;
 import org.liberationdata.fornax.hub.PullPlan;
@@ -74,6 +75,9 @@ class Models {
 
     void evict(FornaxHub hub, ModelSet flux) throws Exception {
         // --8<-- [start:evict]
+        EvictionPlan plan = hub.planEviction(flux);
+        plan.files();    // what it would delete, and plan.bytes() their size
+        plan.breaks();   // other downloaded models that would lose a file: name them, and ask
         Eviction e = hub.evict(flux);
         e.bytesFreed();
         e.kept();   // parts left in place because another model on disk uses the same file

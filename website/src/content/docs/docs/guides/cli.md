@@ -100,7 +100,11 @@ a repo (`org/name`) stops at once, as listing its files needs the Hub.
 ```sh
 fornax list            # each alias: downloaded, partly downloaded or not; sizes; other GGUF models in the cache
 fornax rm flux2-klein  # delete a model's files from the cache, keeping any another downloaded model uses
+fornax rm ace-step --dry-run   # list each file it would delete, and each model it would break
 ```
+
+A model whose files are all another's (`ace-step-turbo`'s are all in `ace-step`) would lose them when that one is
+removed. `fornax rm` names it and asks first; without a terminal it refuses, and `--yes` removes them anyway.
 
 `hf download` works as well: `fornax` sees what it downloads, and the other way round.
 

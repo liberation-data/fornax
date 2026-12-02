@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -485,6 +486,120 @@ class FornaxHubTest {
         assertNotNull(vae);
     }
 
+    @Test void planNamesTheSmallerSetThatEvictingTheLargerWouldBreak() throws Exception {
+        fake.add(REPO, "lm.gguf", 1_000, true);
+        fake.add(REPO, "dit.gguf", 2_000, true);
+        fake.add(OTHER, "vae.safetensors", 3_000, true);
+        Part lm = Part.of("lm", REPO, "lm.gguf"), dit = Part.of("dit", REPO, "dit.gguf"), vae = Part.of("vae", OTHER, "vae.safetensors");
+        var small = set("small", dit, vae);   // all of its files are in large, as ace-step-turbo's are in ace-step
+        var large = set("large", lm, dit, vae);
+        var unfinished = set("unfinished", lm, Part.of("x", REPO, "never-pulled.gguf"));
+        FornaxHub hub = hub(fake.token).catalogue(List.of(small, large, unfinished)).build();
+        hub.pull(large, PullListener.NONE);
+
+        EvictionPlan plan = hub.planEviction(large);
+        assertEquals(List.of("small"), plan.breaks().stream().map(ModelSet::id).toList(), "unfinished isn't complete, so isn't named");
+        assertEquals(List.of(), plan.kept());
+        assertEquals(6_000, plan.bytes());
+        assertEquals(State.PRESENT, hub.status(large).state(), "a plan deletes nothing");
+        assertEquals(State.PRESENT, hub.status(small).state());
+
+        Eviction e = hub.evict(large);
+        assertEquals(Set.copyOf(plan.files()), Set.copyOf(e.removed()));
+        assertEquals(plan.bytes(), e.bytesFreed());
+        assertEquals(State.MISSING, hub.status(small).state(), "evict itself doesn't ask: the plan is where to see this");
+    }
+
+    @Test void evictingTheSmallerSetKeepsTheLargerSetsFiles() throws Exception {
+        fake.add(REPO, "lm.gguf", 1_000, true);
+        fake.add(REPO, "dit.gguf", 2_000, true);
+        Part lm = Part.of("lm", REPO, "lm.gguf"), dit = Part.of("dit", REPO, "dit.gguf");
+        var small = set("small", dit);
+        var large = set("large", lm, dit);
+        FornaxHub hub = hub(fake.token).catalogue(List.of(small, large)).build();
+        hub.pull(large, PullListener.NONE);
+
+        EvictionPlan plan = hub.planEviction(small);
+        assertEquals(List.of(), plan.breaks());
+        assertEquals(List.of("dit"), plan.kept().stream().map(Part::role).toList());
+        assertEquals(List.of(), plan.files());
+        assertEquals(0, hub.evict(small).bytesFreed());
+        assertEquals(State.PRESENT, hub.status(large).state());
+    }
+
+    @Test void twoSetsThatShareEveryFileCanStillBeRemoved() throws Exception {
+        fake.add(REPO, "model.gguf", 4_000, true);
+        var a = set("a", Part.of("m", REPO, "model.gguf"));
+        var b = set("b", Part.of("model", REPO, "model.gguf"));
+        FornaxHub hub = hub(fake.token).catalogue(List.of(a, b)).build();
+        hub.pull(a, PullListener.NONE);
+
+        EvictionPlan plan = hub.planEviction(a);
+        assertEquals(List.of("b"), plan.breaks().stream().map(ModelSet::id).toList());
+        assertEquals(4_000, plan.bytes());
+        assertEquals(4_000, hub.evict(a).bytesFreed());
+        assertEquals(State.MISSING, hub.status(b).state());
+        assertFalse(Files.exists(cache.resolve("models--test-org--Model-GGUF")));
+    }
+
+    @Test void aSetWhoseFileIsInAModelFolderTooIsntBroken() throws Exception {
+        fake.add(REPO, "model.gguf", 4_000, true);
+        Path folder = Files.createDirectories(dir.resolve("models"));
+        Files.write(folder.resolve("model.gguf"), new byte[10]);
+        var a = set("a", Part.of("m", REPO, "model.gguf"));
+        var b = set("b", Part.of("model", REPO, "model.gguf"));
+        FornaxHub hub = hub(fake.token).modelFolders(new ModelFolders(List.of(folder))).catalogue(List.of(a, b)).build();
+        hub.pull(a, PullListener.NONE);
+
+        assertEquals(List.of(), hub.planEviction(a).breaks());
+    }
+
+    @Test void aSetWithTheFileInAnotherSourcesRepoTooIsntBroken() throws Exception {
+        fake.add(REPO, "model.gguf", 4_000, true);
+        fake.add(OTHER, "model.gguf", 4_000, true);
+        var a = set("a", Part.of("m", REPO, "model.gguf"));
+        var b = set("b", Part.anyOf("model", new ModelSet.Source(REPO, "model.gguf"), new ModelSet.Source(OTHER, "model.gguf")));
+        FornaxHub hub = hub(fake.token).catalogue(List.of(a, b)).build();
+        hub.pull(a, PullListener.NONE);
+        hub.pull(set("c", Part.of("model", OTHER, "model.gguf")), PullListener.NONE);
+
+        assertEquals(List.of(), hub.planEviction(a).breaks());
+        hub.evict(a);
+        assertEquals(State.PRESENT, hub.status(b).state());
+    }
+
+    @Test void aPartialTwoPartsShareIsPlannedOnce() throws Exception {
+        var set = set("two", Part.of("a", REPO, "big.gguf"), Part.of("b", REPO, "big.gguf"));
+        String etag = "b".repeat(64);
+        Path incomplete = cache.resolve("models--test-org--Model-GGUF/blobs").resolve(etag + ".incomplete");
+        Files.createDirectories(incomplete.getParent());
+        Files.write(incomplete, new byte[300]);
+        Path pending = cache.resolve(".locks/models--test-org--Model-GGUF").resolve(etag + ".pending");
+        Files.createDirectories(pending.getParent());
+        Files.writeString(pending, "big.gguf\n2000\n");
+        FornaxHub hub = hub();
+
+        EvictionPlan plan = hub.planEviction(set);
+        assertEquals(List.of(incomplete), plan.files());
+        assertEquals(300, plan.bytes());
+        assertEquals(plan.bytes(), hub.evict(set).bytesFreed());
+    }
+
+    @Test void aPendingNoteWithoutItsPartialFilePlansNothing() throws Exception {
+        var set = set("one", Part.of("a", REPO, "big.gguf"));
+        Path pending = cache.resolve(".locks/models--test-org--Model-GGUF").resolve("c".repeat(64) + ".pending");
+        Files.createDirectories(pending.getParent());
+        Files.writeString(pending, "big.gguf\n2000\n");
+        FornaxHub hub = hub();
+
+        EvictionPlan plan = hub.planEviction(set);
+        assertEquals(List.of(), plan.files());
+        assertEquals(0, plan.bytes());
+        Eviction e = hub.evict(set);
+        assertEquals(List.of(), e.removed());
+        assertFalse(Files.exists(pending), "the stale note goes all the same");
+    }
+
     @Test void evictRemovesOnlyTheSourceThePartResolvesTo() throws Exception {
         var first = fake.add("first/repo", "te.safetensors", 1_000, true);
         var second = fake.add("second/repo", "te.safetensors", 2_000, true);
@@ -519,7 +634,11 @@ class FornaxHubTest {
         Files.createDirectories(pending.getParent());
         Files.writeString(pending, "te.safetensors\n2000\n");
 
+        EvictionPlan plan = hub.planEviction(set);
+        assertTrue(plan.files().contains(incomplete), plan.files().toString());
+        assertEquals(1_300, plan.bytes());
         Eviction e = hub.evict(set);
+        assertEquals(Set.copyOf(plan.files()), Set.copyOf(e.removed()));
         assertEquals(1_300, e.bytesFreed());
         assertFalse(Files.exists(pending));
         assertFalse(Files.exists(cache.resolve("models--first--repo")));
