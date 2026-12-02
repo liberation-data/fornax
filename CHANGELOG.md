@@ -2,6 +2,13 @@
 
 ## 0.3.3 (2026-12-04)
 
+- The model an engine loads is the pinned file: `HfCache.find`, which `LlamaModel`, `TtsModel`, `WhisperModel`,
+  `DemucsModel` and Fornax Studio load through, finds a file as `FornaxHub`'s status does. Another version at the same
+  path, in another snapshot, is no longer taken for a catalogue file, and `downloaded()` agrees with `status`.
+  `ModelSet.Source.in(cacheRoot)` and `ModelCatalog.source(repo, file)` are new.
+- On a disk where the cache can't link a file to its blob (Windows without Developer Mode), a pull counts the copy it
+  makes of each file when it checks free space, reports it (`PullProgress.Phase.COPYING`), and moves a copy into place
+  only once it is whole. Evicting a pinned file frees its blob too.
 - Catalogue models are pinned to a commit, so a download is the same file every time: each file is checked against the
   sha256 it has at that commit. The file already in the cache from an earlier commit of the repo, with that hash, isn't
   downloaded again. `ModelSet.Source` takes the hash as a fourth argument (`pinned()` says whether it has both).
