@@ -240,6 +240,34 @@ class ChatJsonTest {
         assertStreamsAsResult(true, "<thi", "", "<thi");
     }
 
+    /** A long run of whitespace in the reasoning is held apart, so streaming it stays linear. */
+    @Test void heldBackWhitespaceStaysSmall() {
+        String spaces = " ".repeat(16);
+        var dropped = new ChatJson.Content(null, true);
+        dropped.accept("some text");
+        for (int i = 0; i < 10_000; i++) {
+            dropped.accept(spaces);
+            assertTrue(dropped.heldBack() <= "</think>".length(), "held back " + dropped.heldBack() + " after piece " + i);
+        }
+
+        List<String> answer = new ArrayList<>(), thought = new ArrayList<>();
+        var kept = new ChatJson.Content(answer::add, thought::add, false);
+        kept.accept("<think>a");
+        for (int i = 0; i < 10_000; i++) kept.accept(spaces);
+        kept.accept("b</think>c");
+        kept.finish();
+        assertEquals("a" + " ".repeat(160_000) + "b", String.join("", thought));
+        assertEquals("c", String.join("", answer));
+
+        List<String> trailing = new ArrayList<>();
+        var last = new ChatJson.Content(null, trailing::add, false);
+        last.accept("<think>a");
+        for (int i = 0; i < 1_000; i++) last.accept("  ");
+        last.accept("</think>c");
+        last.finish();
+        assertEquals("a", String.join("", trailing));
+    }
+
     private static void assertStreamsAsResult(boolean opensInside, String reasoning, String text, String... pieces) {
         List<String> answer = new ArrayList<>(), thought = new ArrayList<>();
         var c = new ChatJson.Content(answer::add, thought::add, opensInside);

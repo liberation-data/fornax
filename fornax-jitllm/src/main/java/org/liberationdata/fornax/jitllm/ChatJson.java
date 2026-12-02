@@ -142,9 +142,9 @@ final class ChatJson {
      * {@code reasoning}, or dropped when that is null, as llama.cpp streams only the content; the rest to {@code out}
      * as it comes. The first characters of a reply wait until they show whether it starts with {@code <think>}, which
      * is dropped even for a model whose prompt opened the reasoning. In the reasoning, what could be the start of its
-     * {@code </think>} waits, and so does trailing whitespace, until something else follows it: the reasoning comes out
-     * stripped, as {@link #splitThinking} gives it. {@link #finish} lets out what is still waiting once the reply is
-     * complete.
+     * {@code </think>} waits, and trailing whitespace waits apart from it until something else follows: the reasoning
+     * comes out stripped, as {@link #splitThinking} gives it. {@link #finish} lets out what is still waiting once the
+     * reply is complete.
      */
     static final class Content implements Consumer<String> {
         private enum State { START, THINKING, CONTENT }
@@ -152,6 +152,7 @@ final class ChatJson {
         private final Consumer<String> out;         // the content, or null
         private final Consumer<String> reasoning;   // the reasoning, or null
         private final StringBuilder held = new StringBuilder();
+        private final StringBuilder pending = new StringBuilder();   // reasoning whitespace, passed on if more follows
         private final boolean opensInside;          // the prompt opened the reasoning: the reply starts inside it
         private State state;
         private boolean trim;                       // after a </think>: whitespace before the content is dropped
@@ -199,29 +200,49 @@ final class ChatJson {
             else if (state != State.CONTENT) {
                 String rest = held.toString().stripTrailing();
                 if (state == State.START && rest.strip().equals(OPEN)) rest = "";   // a bare <think>: no reasoning
-                think(rest);
+                think(rest.isBlank() ? rest : pending + rest);
                 held.setLength(0);
+                pending.setLength(0);
             }
         }
 
         /**
          * Passes on the reasoning up to a </think>, less the whitespace just before it. Until one comes, what could be
-         * the start of one waits, and so does trailing whitespace, as it may turn out to be the reasoning's last.
+         * the start of one waits in held, and trailing whitespace waits in pending, as it may turn out to be the
+         * reasoning's last. Keeping the whitespace out of held keeps each scan short however long a run of it gets.
          */
         private void scanThinking() {
             int end = held.indexOf(CLOSE);
             if (end < 0) {
-                int ready = held.substring(0, held.length() - partialClose()).stripTrailing().length();
-                think(held.substring(0, ready));
+                int ready = held.length() - partialClose();
+                String body = held.substring(0, ready).stripTrailing();
+                if (!body.isEmpty()) {
+                    think(pending + body);
+                    pending.setLength(0);
+                }
+                hold(held, body.length(), ready);
                 held.delete(0, ready);
                 return;
             }
-            think(held.substring(0, end).stripTrailing());
+            String before = held.substring(0, end).stripTrailing();
+            think(before.isBlank() ? before : pending + before);
+            pending.setLength(0);
             String rest = held.substring(end + CLOSE.length());
             held.setLength(0);
             state = State.CONTENT;
             trim = true;
             emit(rest);
+        }
+
+        /** For tests: how many characters are waiting. */
+        int heldBack() { return held.length() + pending.length(); }
+
+        /**
+         * Keeps whitespace that may be followed by more reasoning. With nobody taking the reasoning, or before any has
+         * been passed on (where it would be dropped as leading whitespace anyway), there is nothing to keep it for.
+         */
+        private void hold(CharSequence text, int from, int to) {
+            if (reasoning != null && !trimReasoning) pending.append(text, from, to);
         }
 
         /** How much of the end of held could be the start of a </think>. */
