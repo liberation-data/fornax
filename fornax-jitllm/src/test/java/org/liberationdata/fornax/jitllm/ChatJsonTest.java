@@ -228,4 +228,27 @@ class ChatJsonTest {
         assertEquals(new Result("Plain", 3, 4, ""), ChatJson.result(new Result("Plain", 3, 4), false));
         assertEquals(new Result("51", 3, 4, "Okay."), ChatJson.result(new Result("Okay.\n</think>\n\n51", 3, 4), true));
     }
+
+    /** The streamed reasoning and answer are exactly what chat() returns: no stray <think>, no trailing whitespace. */
+    @Test void streamedReasoningIsTheResultsReasoning() {
+        assertStreamsAsResult(true, "hmm", "51", "<think>", "\nhmm", "\n", "</think>", "\n\n51");
+        assertStreamsAsResult(true, "hmm", "51", "<th", "ink>\nhmm", "\n\n</th", "ink>51");
+        assertStreamsAsResult(true, "hmm", "51", "hmm \n", "</think>51");
+        assertStreamsAsResult(false, "hmm", "51", "<think>\nhmm\n", "</think>\n\n51");
+        assertStreamsAsResult(true, "still going", "", "<think>still going \n");
+        assertStreamsAsResult(true, "", "", " <think>");
+        assertStreamsAsResult(true, "<thi", "", "<thi");
+    }
+
+    private static void assertStreamsAsResult(boolean opensInside, String reasoning, String text, String... pieces) {
+        List<String> answer = new ArrayList<>(), thought = new ArrayList<>();
+        var c = new ChatJson.Content(answer::add, thought::add, opensInside);
+        for (String p : pieces) c.accept(p);
+        c.finish();
+        Result r = ChatJson.result(new Result(String.join("", pieces), 3, 4), opensInside);
+        assertEquals(reasoning, r.reasoning());
+        assertEquals(text, r.text());
+        assertEquals(r.reasoning(), String.join("", thought), "reasoning streamed from " + List.of(pieces));
+        assertEquals(r.text(), String.join("", answer), "answer streamed from " + List.of(pieces));
+    }
 }

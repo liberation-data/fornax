@@ -140,9 +140,11 @@ final class ChatJson {
      * Splits a reply as it is generated as {@link #splitThinking} splits it complete: the reasoning (a leading
      * {@code <think>} block, or with {@code opensInside} everything up to the first {@code </think>}) to
      * {@code reasoning}, or dropped when that is null, as llama.cpp streams only the content; the rest to {@code out}
-     * as it comes. Only the first characters of an ordinary reply wait, until they show it doesn't start with
-     * {@code <think>}, and in the reasoning only what could be the start of its {@code </think>}. {@link #finish} lets
-     * out what is still waiting once the reply is complete.
+     * as it comes. The first characters of a reply wait until they show whether it starts with {@code <think>}, which
+     * is dropped even for a model whose prompt opened the reasoning. In the reasoning, what could be the start of its
+     * {@code </think>} waits, and so does trailing whitespace, until something else follows it: the reasoning comes out
+     * stripped, as {@link #splitThinking} gives it. {@link #finish} lets out what is still waiting once the reply is
+     * complete.
      */
     static final class Content implements Consumer<String> {
         private enum State { START, THINKING, CONTENT }
@@ -150,6 +152,7 @@ final class ChatJson {
         private final Consumer<String> out;         // the content, or null
         private final Consumer<String> reasoning;   // the reasoning, or null
         private final StringBuilder held = new StringBuilder();
+        private final boolean opensInside;          // the prompt opened the reasoning: the reply starts inside it
         private State state;
         private boolean trim;                       // after a </think>: whitespace before the content is dropped
         private boolean trimReasoning = true;       // whitespace before the reasoning is dropped
@@ -159,7 +162,8 @@ final class ChatJson {
         Content(Consumer<String> out, Consumer<String> reasoning, boolean opensInside) {
             this.out = out;
             this.reasoning = reasoning;
-            this.state = opensInside ? State.THINKING : State.START;
+            this.opensInside = opensInside;
+            this.state = State.START;
         }
 
         @Override public void accept(String piece) {
@@ -174,6 +178,9 @@ final class ChatJson {
                         held.append(t, OPEN.length(), t.length());
                         state = State.THINKING;
                         scanThinking();
+                    } else if (opensInside) {
+                        state = State.THINKING;                  // no <think>: the reply is already reasoning
+                        scanThinking();
                     } else release();
                 }
                 case THINKING -> {
@@ -184,27 +191,32 @@ final class ChatJson {
         }
 
         /**
-         * The reply is complete: a start still waiting was content after all; reasoning never closed ends with what
-         * was held back of it.
+         * The reply is complete: a start still waiting was content after all, or reasoning for a model whose prompt
+         * opened it; reasoning never closed ends with what was held back of it, less its trailing whitespace.
          */
         void finish() {
-            if (state == State.START) release();
-            else if (state == State.THINKING) {
-                think(held.toString());
+            if (state == State.START && !opensInside) release();
+            else if (state != State.CONTENT) {
+                String rest = held.toString().stripTrailing();
+                if (state == State.START && rest.strip().equals(OPEN)) rest = "";   // a bare <think>: no reasoning
+                think(rest);
                 held.setLength(0);
             }
         }
 
-        /** Passes on the reasoning up to a </think>, holding back only what could be the start of one. */
+        /**
+         * Passes on the reasoning up to a </think>, less the whitespace just before it. Until one comes, what could be
+         * the start of one waits, and so does trailing whitespace, as it may turn out to be the reasoning's last.
+         */
         private void scanThinking() {
             int end = held.indexOf(CLOSE);
             if (end < 0) {
-                int keep = partialClose();
-                think(held.substring(0, held.length() - keep));
-                held.delete(0, held.length() - keep);
+                int ready = held.substring(0, held.length() - partialClose()).stripTrailing().length();
+                think(held.substring(0, ready));
+                held.delete(0, ready);
                 return;
             }
-            think(held.substring(0, end));
+            think(held.substring(0, end).stripTrailing());
             String rest = held.substring(end + CLOSE.length());
             held.setLength(0);
             state = State.CONTENT;
