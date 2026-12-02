@@ -153,6 +153,7 @@ final class ChatJson {
         private final Consumer<String> reasoning;   // the reasoning, or null
         private final StringBuilder held = new StringBuilder();
         private final StringBuilder pending = new StringBuilder();   // reasoning whitespace, passed on if more follows
+        private final StringBuilder lead = new StringBuilder();      // a reply's leading whitespace, content if no <think>
         private final boolean opensInside;          // the prompt opened the reasoning: the reply starts inside it
         private State state;
         private boolean trim;                       // after a </think>: whitespace before the content is dropped
@@ -171,10 +172,19 @@ final class ChatJson {
             switch (state) {
                 case CONTENT -> emit(piece);
                 case START -> {
+                    if (held.isEmpty()) {
+                        // Leading whitespace waits apart, so the look for <think> below only ever sees a few
+                        // characters. It is dropped when the reply opens the reasoning, so it is only kept when it
+                        // may turn out to be content.
+                        String rest = piece.stripLeading();
+                        if (!opensInside) lead.append(piece, 0, piece.length() - rest.length());
+                        piece = rest;
+                    }
                     held.append(piece);
-                    String t = held.toString().stripLeading();   // short: only the first characters wait here
+                    String t = held.toString();                  // short: at most <think> and one piece wait here
                     if (t.isEmpty() || OPEN.startsWith(t)) return;
                     if (t.startsWith(OPEN)) {
+                        lead.setLength(0);                       // whitespace before <think> is dropped
                         held.setLength(0);
                         held.append(t, OPEN.length(), t.length());
                         state = State.THINKING;
@@ -273,7 +283,8 @@ final class ChatJson {
 
         private void release() {
             state = State.CONTENT;
-            String text = held.toString();
+            String text = lead.append(held).toString();   // the reply's leading whitespace, then what followed it
+            lead.setLength(0);
             held.setLength(0);
             if (!text.isEmpty() && out != null) out.accept(text);
         }

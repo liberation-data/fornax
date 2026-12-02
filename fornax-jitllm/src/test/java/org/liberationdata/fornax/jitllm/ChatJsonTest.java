@@ -268,6 +268,42 @@ class ChatJsonTest {
         assertEquals("a", String.join("", trailing));
     }
 
+    /**
+     * A long run of whitespace at the very start of a reply is kept apart from the few characters that show whether
+     * it opens with <think>, so looking for it stays cheap. heldBack() counts only those characters (and the
+     * reasoning's held whitespace), not the leading whitespace kept as content.
+     */
+    @Test void leadingWhitespaceStaysSmall() {
+        String spaces = " ".repeat(16);
+        List<String> answer = new ArrayList<>();
+        var inside = new ChatJson.Content(answer::add, true);
+        for (int i = 0; i < 10_000; i++) {
+            inside.accept(spaces);
+            assertTrue(inside.heldBack() <= "<think>".length(), "held back " + inside.heldBack() + " after piece " + i);
+        }
+        inside.accept("hmm</think>ok");
+        inside.finish();
+        assertEquals("ok", String.join("", answer));
+
+        List<String> content = new ArrayList<>();
+        var plain = new ChatJson.Content(content::add, false);
+        for (int i = 0; i < 10_000; i++) {
+            plain.accept(spaces);
+            assertTrue(plain.heldBack() <= "<think>".length(), "held back " + plain.heldBack() + " after piece " + i);
+        }
+        plain.accept("hello");
+        plain.finish();
+        assertEquals(" ".repeat(160_000) + "hello", String.join("", content));
+
+        List<String> after = new ArrayList<>(), thought = new ArrayList<>();
+        var opened = new ChatJson.Content(after::add, thought::add, false);
+        opened.accept("   ");
+        opened.accept("<think>x</think>y");
+        opened.finish();
+        assertEquals("x", String.join("", thought));
+        assertEquals("y", String.join("", after));
+    }
+
     private static void assertStreamsAsResult(boolean opensInside, String reasoning, String text, String... pieces) {
         List<String> answer = new ArrayList<>(), thought = new ArrayList<>();
         var c = new ChatJson.Content(answer::add, thought::add, opensInside);
