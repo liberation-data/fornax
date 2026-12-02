@@ -788,6 +788,9 @@ class FornaxHubTest {
         assertEquals(List.of(), hub.planEviction(pinned).files());
         hub.evict(pinned);
         assertTrue(Files.exists(incomplete), "another version's partial stays");
+        hub.evict(itsOwn);
+        assertFalse(Files.exists(incomplete), "its own goes");
+        assertFalse(Files.exists(pending));
     }
 
     @Test void aSourcesHashIsASha256() {

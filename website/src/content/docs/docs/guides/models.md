@@ -125,7 +125,8 @@ Cancelling closes the connection immediately. The partial file stays on disk, so
 `task.result()` then completes with a `CancellationException`. A blocking `pull` is cancelled by interrupting its
 thread.
 
-To show the download size before the user starts a pull, call `plan`. It makes one HEAD request for each missing part (none for a pinned one whose blob is already in the cache):
+To show the download size before the user starts a pull, call `plan`. It makes one HEAD request for each missing part
+(none for a pinned one whose blob is already in the cache):
 
 <!-- snippet: Models#plan -->
 ```java
@@ -270,7 +271,8 @@ hub.pull(mine, PullListener.NONE);
 
 A `Source` can pin a revision: `new ModelSet.Source(repo, file, "<40-character commit>")`. Without one, it uses `main`.
 Give the file's sha256 at that commit as well, `new ModelSet.Source(repo, file, commit, sha256)`, and a download is
-checked against it, and a copy already in the cache from another commit of the repo, with that hash, is used as it is.
+checked against it, and the file already in the cache from another commit of the repo, with that hash, isn't downloaded
+again.
 The catalogue's models are all pinned so, so a download is the same file every time.
 
 ## Settings
