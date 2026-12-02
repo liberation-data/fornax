@@ -21,6 +21,7 @@ import java.util.concurrent.ThreadLocalRandom;
 
 /** {@code fornax image}: one image from a prompt, with an image model set (stable-diffusion.cpp). */
 final class Image {
+    static final Set<String> FLAGS = Set.of(Fit.FLAG);
     static final Set<String> OPTIONS = Set.of("out", "width", "height", "steps", "cfg", "seed", "ref");
 
     static final String USAGE = """
@@ -37,7 +38,8 @@ final class Image {
               --steps N            default 20 (8 for z-image-turbo and ernie-image-turbo)
               --cfg X              guidance scale (default 4.0 for flux2-klein, 2.5 for the Qwen-Image models, 1.0 for the Turbos)
               --seed N             default random; the seed is printed, to make the same image again
-              --ref FILE           an image to edit (qwen-image-edit needs one)""".formatted(Models.ids(Kind.IMAGE));
+              --ref FILE           an image to edit (qwen-image-edit needs one)
+              --force              load it even if it looks too big for the memory there is""".formatted(Models.ids(Kind.IMAGE));
 
     /** What to draw, with every default filled in. */
     record Job(String prompt, int width, int height, int steps, double cfg, long seed) {}
@@ -56,6 +58,7 @@ final class Image {
         var m = Models.fetch(spec, Kind.IMAGE, "image", false, hub, err, Main.terminal());
 
         boolean terminal = Main.terminal();
+        Fit.set(a, m.set(), m.files().values(), err);
         err.println("[fornax] loading " + m.set().id() + ": " + m.set().title());
         long t0 = System.nanoTime();
         try (var model = new DiffusionModel(config(m.files()))) {

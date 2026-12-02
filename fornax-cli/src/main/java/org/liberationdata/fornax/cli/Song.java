@@ -20,6 +20,7 @@ import java.util.concurrent.ThreadLocalRandom;
 
 /** {@code fornax song}: a song from a description (and lyrics), with ACE-Step (acestep.cpp) or YuE2 (yue2.cpp). */
 final class Song {
+    static final Set<String> FLAGS = Set.of(Fit.FLAG);
     static final Set<String> OPTIONS = Set.of("lyrics", "seconds", "seed", "out");
 
     static final String USAGE = """
@@ -38,7 +39,8 @@ final class Song {
               --seconds N          length (default 30)
               --seed N             default random; the seed is printed, to make the same song again
               --out FILE           where to write it (default song.wav here, numbered rather than overwrite one;
-                                   a folder, or a name ending in /, puts song.wav in it)""".formatted(Models.ids(Kind.SONG));
+                                   a folder, or a name ending in /, puts song.wav in it)
+              --force              load it even if it looks too big for the memory there is""".formatted(Models.ids(Kind.SONG));
 
     /** A loaded song model: the one call song and test make of ACE-Step and YuE2 alike. */
     interface Singer extends AutoCloseable {
@@ -60,6 +62,7 @@ final class Song {
         var m = Models.fetch(spec, Kind.SONG, "song", false, hub, err, Main.terminal());
         String request = request(m.set(), description, lyrics, seconds, seed);
 
+        Fit.set(a, m.set(), m.files().values(), err);
         err.println("[fornax] loading " + m.set().id() + ": " + m.set().title());
         long t0 = System.nanoTime();
         try (var model = load(m.set(), m.files())) {

@@ -16,7 +16,7 @@ import java.util.Set;
 /** {@code fornax speak}: text to a WAV with a text-to-speech model (llama.cpp's TTS). */
 final class Speak {
     static final Set<String> OPTIONS = Set.of("model", "voice", "out", "mmproj");
-    static final Set<String> FLAGS = Set.of("list-voices");
+    static final Set<String> FLAGS = Set.of("list-voices", Fit.FLAG);
     static final String MODEL = "kokoro";
 
     static final String USAGE = """
@@ -30,7 +30,8 @@ final class Speak {
               --voice V            default the model's own first voice (Kokoro's af_heart); --list-voices for the others
               --list-voices        print the model's voices and stop
               --out FILE           where to write it (default speech.wav here, numbered rather than overwrite one;
-                                   a folder, or a name ending in /, puts speech.wav in it)""";
+                                   a folder, or a name ending in /, puts speech.wav in it)
+              --force              load it even if it looks too big for the memory there is""";
 
     static int run(Args a, FornaxHub hub, BufferedReader in, PrintStream out, PrintStream err) throws IOException {
         boolean list = a.has("list-voices");
@@ -49,6 +50,7 @@ final class Speak {
         Path mmproj = mmprojSpec != null ? Models.fetch(mmprojSpec, Kind.SPEECH, "speak --mmproj", true, hub, err, Main.terminal()).file("gguf")
                 : m.file("mmproj");
 
+        Fit.tts(a, m.file("gguf"), mmproj, err);
         err.println("[fornax] loading " + m.name());
         long t0 = System.nanoTime();
         try (var tts = new TtsModel(m.file("gguf").toString(), mmproj.toString())) {

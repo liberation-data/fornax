@@ -15,6 +15,11 @@
   the distilled model a guidance other than 1 is refused. The `VideoClip` example refuses dev in two-stage too. The models
   are listed as "LTX-2.5 22B (recommended)" and "LTX-2.5 22B dev (experimental)"; their ids are as they were.
   **Check before you upgrade** if you send `/api/video` either of these.
+- The `fornax` commands that load a model check its size against free memory first. A language model in llama.cpp, all on
+  the GPU, whose layers can't fit is refused, with what it needs and what there is; `--force`, or `FORNAX_MEMORY_CHECK=off`,
+  loads it anyway. Any other model that may not fit loads with a notice, and a download larger than the machine's memory is
+  noted. Where free memory can't be read (NVIDIA, Intel, Windows), it says so and loads. In code: `MemoryCheck`. The server,
+  `--engine jitllm` and models loaded from code don't check yet.
 - Fornax Studio's model list reads `FORNAX_MODEL_DIRS` and `fornax.modelDirs`, the documented model-folder settings; it
   read only Studio's earlier names. Folders set by several names are now all searched, in the documented order.
 - `NativeLibrary.gpuRuntime(Path)` says which GPU runtime a library file is built for (Vulkan, HIP, CUDA or Metal), without

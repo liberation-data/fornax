@@ -31,6 +31,7 @@ Package `org.liberationdata.fornax`. The engine modules depend on it.
 | `ModelPool` | keeps models loaded within a memory budget: `acquire(key, sizeBytes, loader)` returns a `Lease`; `unload`, `unloadAll`, `entries`, `loadedBytes`, `sizeOf(Path...)`. See [ModelPool and memory](/docs/guides/model-pool/) |
 | `ModelPool.Lease<M>` | a borrowed model: `model()`; `close()` gives it back |
 | `ModelPool.Entry` | a snapshot of one pooled model: `key`, `sizeBytes`, `loaded`, `inUse`, `lastUsed` |
+| `MemoryCheck` | asked before a model is loaded, whether it fits in free memory: `languageModel`, `files`, `most()`. What can't fit throws `NotEnoughMemoryException`, or its `ModelTooLargeException` when the machine can't hold it; what may not fit is a notice. Only the `fornax` commands ask it. See [When a model may not fit](/docs/guides/cli/#when-a-model-may-not-fit) |
 | `Audio` | stereo float PCM in [-1, 1]: `left`, `right`, `sampleRate`, `seconds()`, `writeWav(File)` (16-bit), `readWav(File)`, `ofMono`, `mono()`, `resample(rate)`, `section(start, seconds)`, `splitAtPauses(maxSeconds)` (pieces cut where it's quietest, for a model with a fixed context) |
 | `NativeLibrary` | finds and binds a native library, and sets the engines' tunables before the first one loads. You won't usually call it |
 | `ModelThread` | what each model uses to run its calls one at a time, on the caller's thread or its own, and to cancel and close them. You won't usually call it |
@@ -190,6 +191,7 @@ used end to end.
 | `-Dfornax.cache.dir`, `FORNAX_CACHE_DIR` | where natives jars' libraries are extracted to |
 | `-Dfornax.gpu.graphs` | ggml's CUDA and HIP graphs; `false` by default |
 | `-Dfornax.vulkan.maxNodesPerSubmit` | graph nodes per Vulkan submission |
+| `-Dfornax.memoryCheck`, `FORNAX_MEMORY_CHECK` | `off` loads a model without checking that it fits in memory first (see [When a model may not fit](/docs/guides/cli/#when-a-model-may-not-fit)) |
 | `FORNAX_VERBOSE` | the engines' own logs; `debug` for everything from stable-diffusion.cpp |
 | `FORNAX_ACESTEP_VAE_CHUNK` | ACE-Step's VAE decode tile, in frames (512) |
 | `SD_FA_CHUNK_FLOPS` | stable-diffusion.cpp's largest flash-attention node, in FLOPs, before it splits by query rows (1e12 on Vulkan, off elsewhere unless set; `0`, negative or unparsable never splits) |

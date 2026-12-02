@@ -22,6 +22,7 @@ import java.util.Set;
 
 /** {@code fornax test}: load a model, generate a little, report timings. */
 final class SmokeTest {
+    static final Set<String> FLAGS = Set.of(Fit.FLAG);
     static final Set<String> OPTIONS = Set.of("max-tokens", "ctx", "gpu-layers", "out", "prompt", "seconds");
 
     static final String USAGE = """
@@ -38,7 +39,8 @@ final class SmokeTest {
               --ctx N              language models: context size (default 4096)
               --gpu-layers N       language models: layers to offload (default -1 = all)
               --seconds N          songs: length in seconds (default 10)
-              --out FILE           image/song output (default: fornax-test-<alias>.png/.wav in the temp folder)""";
+              --out FILE           image/song output (default: fornax-test-<alias>.png/.wav in the temp folder)
+              --force              load it even if it looks too big for the memory there is""";
 
     /** The kinds {@code fornax test} runs: a language model's reply, or a small image or song. */
     static final java.util.Set<ModelSet.Kind> KINDS =
@@ -51,6 +53,8 @@ final class SmokeTest {
         // downloaded first when it isn't in the cache; a path or a reference is a GGUF language model
         var m = Models.fetch(spec, KINDS, "test", true, hub, err, Main.terminal());
         boolean llm = m.set() == null || m.set().kind() == ModelSet.Kind.CHAT || m.set().kind() == ModelSet.Kind.VISION;
+        if (llm) Fit.llama(a, m.file("gguf"), null, a.intOption("gpu-layers", -1), a.intOption("ctx", 4096), err);
+        else Fit.set(a, m.set(), m.files().values(), err);
         return llm ? llm(m.file("gguf"), a, out) : set(m.set(), m.files(), a, out);
     }
 
