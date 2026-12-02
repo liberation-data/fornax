@@ -209,12 +209,15 @@ class StudioServerTest {
         String body = "{\"model\": \"" + QWEN + "\", \"messages\": [{\"role\": \"user\", \"content\": \""
                 + "word ".repeat(500) + "\"}]}";
         try (var socket = new java.net.Socket("127.0.0.1", server.port())) {
+            socket.setSoTimeout(5000);
             byte[] b = body.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-            socket.getOutputStream().write(("POST /api/chat HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
+            socket.getOutputStream().write(("POST /api/chat HTTP/1.1\r\nHost: 127.0.0.1:" + server.port() + "\r\nContent-Type: application/json\r\n"
                     + "Content-Length: " + b.length + "\r\n\r\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
             socket.getOutputStream().write(b);
             var in = new java.io.BufferedReader(new java.io.InputStreamReader(socket.getInputStream(), java.nio.charset.StandardCharsets.UTF_8));
-            for (String line; (line = in.readLine()) != null && !line.equals("event: token"); ) {}
+            String line;
+            while ((line = in.readLine()) != null && !line.equals("event: token")) {}
+            assertNotNull(line, "no token: the generation never started");
         }
         // The model is free again within moments, not when the abandoned reply would have ended.
         long t0 = System.nanoTime();
