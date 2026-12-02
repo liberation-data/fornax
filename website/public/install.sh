@@ -34,6 +34,8 @@ set -eu
 REPO=https://github.com/liberation-data/fornax4j
 ROCM=https://fornax4j.org/docs/platforms/#linux-amd-with-rocm
 ROOT=${FORNAX_TEST_ROOT:-}
+# The Mac's java_home, which finds other Javas; tests point it at a stand-in.
+JAVA_HOME_TOOL=${FORNAX_TEST_JAVA_HOME:-/usr/libexec/java_home}
 
 say() { printf '%s\n' "$*"; }
 warn() { printf 'fornax install: %s\n' "$*" >&2; }
@@ -122,7 +124,9 @@ check_java() {
     else
         say "fornax needs Java 22 or newer, and found none (no FORNAX_JAVA or JAVA_HOME, and no working java on PATH)."
     fi
-    if [ "$(uname -s)" = Darwin ] && other=$(/usr/libexec/java_home -v 22+ 2> /dev/null); then
+    other=
+    if [ "$(uname -s)" = Darwin ]; then other=$("$JAVA_HOME_TOOL" -v 22+ 2> /dev/null || true); fi
+    if [ -n "$other" ] && [ "$(java_major "$other/bin/java" || true)" -ge 22 ] 2> /dev/null; then
         say "This Mac has one at $other: export JAVA_HOME=\"$other\""
     else
         say "Any of these gets you one; this script installs none itself:"
