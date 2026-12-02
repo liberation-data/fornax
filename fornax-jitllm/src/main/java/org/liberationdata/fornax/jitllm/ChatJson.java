@@ -203,10 +203,11 @@ final class ChatJson {
 
         /**
          * The reply is complete: a start still waiting was content after all, or reasoning for a model whose prompt
-         * opened it; reasoning never closed ends with what was held back of it, less its trailing whitespace.
+         * opened it, unless it is a bare {@code <think>}, an empty reasoning; reasoning never closed ends with what was
+         * held back of it, less its trailing whitespace.
          */
         void finish() {
-            if (state == State.START && !opensInside) release();
+            if (state == State.START && !opensInside && !OPEN.contentEquals(held)) release();
             else if (state != State.CONTENT) {
                 String rest = held.toString().stripTrailing();
                 if (state == State.START && rest.strip().equals(OPEN)) rest = "";   // a bare <think>: no reasoning

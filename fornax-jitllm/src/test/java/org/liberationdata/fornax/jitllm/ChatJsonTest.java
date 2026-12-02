@@ -304,6 +304,37 @@ class ChatJsonTest {
         assertEquals("y", String.join("", after));
     }
 
+    /**
+     * Every way of cutting a reply into two or three pieces streams what chat() returns for the whole reply, in both
+     * prompt modes, with and without a reasoning consumer.
+     */
+    @Test void everySplitStreamsAsTheWholeReply() {
+        List<String> replies = List.of("", "  \n ", "<think>", " <think>", "<think> \n", "<thi", "</think>",
+                "<think>\nhmm\n</think>\n\n51", "  <think> a  b \n</think>  c d ", "<think>a</thinkx b</think>c",
+                "hmm \n</think>51 ", "plain answer", "  plain </think> x", "<think>still going \n",
+                "<think>a  </th", "a</think></think>b", "<think></think>", " \n<thinker> no");
+        for (String reply : replies)
+            for (boolean opensInside : new boolean[]{false, true})
+                for (int i = 0; i <= reply.length(); i++)
+                    for (int j = i; j <= reply.length(); j++) {
+                        String[] pieces = {reply.substring(0, i), reply.substring(i, j), reply.substring(j)};
+                        Result r = ChatJson.result(new Result(reply, 3, 4), opensInside);
+                        List<String> answer = new ArrayList<>(), thought = new ArrayList<>(), alone = new ArrayList<>();
+                        var c = new ChatJson.Content(answer::add, thought::add, opensInside);
+                        var d = new ChatJson.Content(alone::add, opensInside);
+                        for (String p : pieces) {
+                            c.accept(p);
+                            d.accept(p);
+                        }
+                        c.finish();
+                        d.finish();
+                        String at = List.of(pieces) + " opensInside=" + opensInside;
+                        assertEquals(r.reasoning(), String.join("", thought), "reasoning streamed from " + at);
+                        assertEquals(r.text(), String.join("", answer), "answer streamed from " + at);
+                        assertEquals(r.text(), String.join("", alone), "answer alone streamed from " + at);
+                    }
+    }
+
     private static void assertStreamsAsResult(boolean opensInside, String reasoning, String text, String... pieces) {
         List<String> answer = new ArrayList<>(), thought = new ArrayList<>();
         var c = new ChatJson.Content(answer::add, thought::add, opensInside);
