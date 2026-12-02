@@ -209,6 +209,32 @@ class GgufWeightsTest {
         assertEquals(0, GgufWeights.onGpu(file("length.gguf", 32, 64, new T("blk.0.a", 0))));
     }
 
+    /** Counts and lengths far past what the file holds: nothing is allocated for them, and nothing is known. */
+    @Test void aHeaderThatAsksForTooMuchIsNotBelieved() throws IOException {
+        u32(0x46554747); u32(3); u64(1L << 40); u64(0);   // tensors
+        assertEquals(0, GgufWeights.onGpu(Files.write(dir.resolve("tensors.gguf"), head.toByteArray())));
+        head.reset();
+        u32(0x46554747); u32(3); u64(0); u64(Long.MAX_VALUE);   // keys
+        assertEquals(0, GgufWeights.onGpu(Files.write(dir.resolve("keys.gguf"), head.toByteArray())));
+        head.reset();
+        number("llama.block_count", 1);
+        u64(1L << 40); keys++;   // a key's name
+        assertEquals(0, GgufWeights.onGpu(file("name.gguf", 32, 64, new T("blk.0.a", 0))));
+        for (int of : new int[]{4, 8}) {   // numbers, whose bytes overflow a long, and strings
+            number("llama.block_count", 1);
+            key("general.x", 9); u32(of); u64(Long.MAX_VALUE);
+            assertEquals(0, GgufWeights.onGpu(file("array.gguf", 32, 64, new T("blk.0.a", 0))), "of " + of);
+        }
+    }
+
+    /** ggml refuses a tensor's name of 64 bytes or more, so there is no model to count; and it is read no further. */
+    @Test void aTensorNameLongerThanGgmlsIsNotAModel() throws IOException {
+        for (int n : new int[]{63, 64}) {
+            number("llama.block_count", 1);
+            assertEquals(n < 64 ? 64 : 0, GgufWeights.onGpu(file("m.gguf", 32, 64, new T("blk.0." + "a".repeat(n - 6), 0))), n + " bytes");
+        }
+    }
+
     @Test void withoutALayerCountNothingIsKnown() throws IOException {
         assertEquals(0, GgufWeights.onGpu(file("m.gguf", 32, 64, new T("blk.0.a", 0))));
     }

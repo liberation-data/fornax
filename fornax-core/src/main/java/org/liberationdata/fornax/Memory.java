@@ -64,7 +64,7 @@ final class Memory {
         Room(long free, long total, long easily) { this(free, total, easily, false); }
         Room(long free, long total) { this(free, total, free); }
 
-        /** Kept free for the rest of the machine: an eighth of the system's memory, at least 2 GB and at most 16. A card's isn't the rest's to use. */
+        /** Kept free for the rest of the machine: an eighth of the system's memory, at least 2 GiB and at most 16 GiB. A card's isn't the rest's to use. */
         long reserve() { return Math.clamp((vram == null ? total : total - vram.total) / 8, 2L << 30, 16L << 30); }
 
         /** What of the reserve can be kept: it is of the system's memory, and no more than is had of that. */

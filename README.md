@@ -420,6 +420,9 @@ and `speak` write to `--out` (else `image.png`, `song.wav` or `speech.wav` here,
 A reasoning model's reasoning (Qwen3's `<think>` blocks, gpt-oss's analysis) is kept out of the answer in `fornax
 chat`; `--think` shows it, `--no-think` skips the reasoning where the model's template allows. A gated repo
 (LTX-2.5) needs its terms accepted on huggingface.co and `HF_TOKEN` (or `hf auth login`); the error says so.
+Before a command loads a model it checks the model's size against free memory: a language model whose GPU layers can't
+fit is refused (`--force` loads it anyway), and one that may not fit loads with a notice; see
+[When a model may not fit](https://fornax4j.org/docs/guides/cli/#when-a-model-may-not-fit).
 
 **Installing it.** Fornax Studio installs `fornax` onto your `PATH` from its menu, **Install fornax command**, using
 Studio's own Java and engines (coming in the next Fornax Studio release). On a machine without a desktop, such as a

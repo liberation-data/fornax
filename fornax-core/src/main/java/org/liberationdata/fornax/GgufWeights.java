@@ -38,6 +38,8 @@ final class GgufWeights {
     private static final int STRING = 8, ARRAY = 9;
     private static final int[] SIZE = {1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8};
     private static final long MAX_STRING = 1 << 20, MAX_TENSORS = 1 << 20, LARGEST = 1L << 30, LAZY = 4L << 30;
+    /** ggml's GGML_MAX_NAME: a tensor's name must be shorter, which also bounds what the names kept here take. */
+    private static final long MAX_NAME = 64;
     private static final Pattern LAYER = Pattern.compile("blk\\.(\\d{1,9})\\..*");
 
     /** Every file of the model gguf is, or is the first of. */
@@ -118,7 +120,9 @@ final class GgufWeights {
             List<String> names = new ArrayList<>();
             List<Long> offsets = new ArrayList<>(), types = new ArrayList<>();
             for (long t = 0; t < tensors; t++) {
-                names.add(in.string());
+                long name = in.length();
+                if (name >= MAX_NAME) throw new IOException("a tensor name of " + name + " bytes");
+                names.add(in.string(name));
                 in.skip(Math.multiplyExact(in.u32(), 8L));   // the dimensions
                 types.add(in.u32());
                 offsets.add(in.length());
