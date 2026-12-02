@@ -33,8 +33,7 @@ public final class JitLlmService implements WorkerService {
     @Override public byte[] call(String method, byte[] args, Call call, Consumer<byte[]> events) {
         Wire.In in = new Wire.In(args == null ? new byte[0] : args);
         return switch (method) {
-            case "info" -> new Wire.Out().integer(model.mode() == Mode.EMBED ? model.embeddingSize() : 0)
-                    .bool(model.opensInside()).toBytes();
+            case "info" -> info(model.mode() == Mode.EMBED ? model.embeddingSize() : 0, model.opensInside());
             case "chat" -> {
                 List<Message> messages = messages(in);
                 Options o = options(in);
@@ -57,6 +56,11 @@ public final class JitLlmService implements WorkerService {
     private static Consumer<String> pieces(Consumer<byte[]> events) { return s -> events.accept(utf8(s)); }
 
     // ---- the encoding, shared with JitLlmModel's isolated side ----
+
+    /** The worker's info reply: the embedding length, then whether replies open inside a think block. */
+    static byte[] info(int embeddingSize, boolean opensInside) {
+        return new Wire.Out().integer(embeddingSize).bool(opensInside).toBytes();
+    }
 
     static byte[] config(String gguf, int contextSize, Mode mode) {
         return new Wire.Out().string(gguf).integer(contextSize).string(mode.name()).toBytes();
