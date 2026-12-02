@@ -759,6 +759,10 @@ class FornaxHubTest {
         assertEquals(State.MISSING, hub().status(pinned).state(), "a copy isn't known to be that file");
 
         int heads = fake.heads.get();
+        var plan = hub().plan(pinned).items().getFirst();
+        assertTrue(plan.needed(), "to be linked");
+        assertEquals(List.of(later, f.etag(), 0L), List.of(plan.commit(), plan.etag(), plan.bytesToDownload()));
+        assertEquals(heads, fake.heads.get(), "no request online either");
         Path p = hub(fake.token).offline(true).build().pull(pinned, PullListener.NONE).get("m");
         assertEquals(cache.resolve("models--test-org--Model-GGUF/snapshots").resolve(later).resolve("model.gguf"), p);
         assertArrayEquals(f.content(), Files.readAllBytes(p));

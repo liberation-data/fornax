@@ -125,7 +125,7 @@ Cancelling closes the connection immediately. The partial file stays on disk, so
 `task.result()` then completes with a `CancellationException`. A blocking `pull` is cancelled by interrupting its
 thread.
 
-To show the download size before the user starts a pull, call `plan`. It makes one HEAD request for each missing part:
+To show the download size before the user starts a pull, call `plan`. It makes one HEAD request for each missing part (none for a pinned one whose blob is already in the cache):
 
 <!-- snippet: Models#plan -->
 ```java
