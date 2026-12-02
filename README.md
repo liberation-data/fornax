@@ -50,7 +50,7 @@ try (var llm = new LlamaModel("unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M")) {  
   There is no Python, no model server, no HTTP, no JSON round trip and no second process. Weights stay resident
   between calls, and tokens stream back to a Java callback as they are produced.
 
-Fornax binds native inference engines with Java's Foreign Function & Memory API (Java 22+; Kiln 0.1.0 itself needs 25):
+Fornax binds native inference engines with Java's Foreign Function & Memory API (Java 22 or newer):
 
 | Module | Engine | Models |
 |---|---|---|
