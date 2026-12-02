@@ -87,10 +87,11 @@ final class CacheLayout {
     /**
      * {@link #link(String, String, String, String)}, with {@code copied} told the bytes copied so far when links fail
      * here and the blob is copied instead. A copy is made beside the entry and moved into place, so an interrupted one
-     * is never taken for the file.
+     * is never taken for the file. A whole copy already there (a pull this one waited for made it) is kept, not made again.
      */
     Path link(String repo, String commit, String path, String etag, LongConsumer copied) throws IOException {
         Path file = snapshotFile(repo, commit, path), blob = blob(repo, etag);
+        if (Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) && Files.size(file) == Files.size(blob)) return file;
         Files.createDirectories(file.getParent());
         Files.deleteIfExists(file);
         if (links()) {

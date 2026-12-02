@@ -372,6 +372,27 @@ class FornaxHubTest {
         assertFalse(second.contains(Phase.DOWNLOADING), second.toString());
     }
 
+    @Test void whereLinksFailAPullThatWaitedUsesTheOthersCopyAndDoesNotCopyAgain() throws Exception {
+        var f = fake.add(REPO, "big.gguf", 400_000, true);
+        fake.pauseMillis = 10;
+        var set = set("one", Part.of("model", REPO, "big.gguf"));
+        List<Phase> second = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch firstStarted = new CountDownLatch(1);
+
+        FornaxHub ha = hub(), hb = hub();
+        ha.cacheLayout().copyInsteadOfLinking();
+        hb.cacheLayout().copyInsteadOfLinking();
+        PullTask a = ha.pullAsync(set, p -> { if (p.phase() == Phase.DOWNLOADING) firstStarted.countDown(); });
+        assertTrue(firstStarted.await(30, TimeUnit.SECONDS));
+        PullTask b = hb.pullAsync(set, p -> second.add(p.phase()));
+
+        Path pa = a.result().get(60, TimeUnit.SECONDS).get("model"), pb = b.result().get(60, TimeUnit.SECONDS).get("model");
+        assertEquals(pa, pb);
+        assertArrayEquals(f.content(), Files.readAllBytes(pb));
+        assertTrue(second.contains(Phase.WAITING), second.toString());
+        assertFalse(second.contains(Phase.COPYING), "the first pull's copy is whole: " + second);
+    }
+
     @Test void aPullInAnotherProcessIsWaitedFor() throws Exception {
         var f = fake.add(REPO, "big.gguf", 400_000, true);
         fake.pauseMillis = 25;   // 25 chunks: about 0.6 s of transfer, after the other JVM's start
