@@ -81,4 +81,10 @@ class HfCacheTest {
         assertEquals(Optional.empty(), HfCache.find(root, "org/Model-GGUF", "missing.gguf"));
         assertEquals(Optional.empty(), HfCache.find(root, "no/such", "a.gguf"));
     }
+
+    @Test
+    void aRepoOrPathThatIsNotOneIsRefused() {
+        assertThrows(IllegalArgumentException.class, () -> HfCache.find(root, "no-org", "a.gguf"));
+        assertThrows(IllegalArgumentException.class, () -> HfCache.find(root, "org/Model-GGUF", "../../outside.gguf"));
+    }
 }

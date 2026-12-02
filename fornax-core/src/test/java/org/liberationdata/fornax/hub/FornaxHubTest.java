@@ -905,6 +905,9 @@ class FornaxHubTest {
         Path blob = cache.resolve("models--test-org--Model-GGUF/blobs").resolve(f.etag());
         assertTrue(HfCache.files(cache, REPO).isEmpty(), "a copy not yet whole isn't a file of the repo");
 
+        var plan = h.planEviction(pinned, List.of());
+        assertTrue(plan.files().contains(copying), "the part-copy is in the plan: " + plan.files());
+        assertEquals(500 + 2_000, plan.bytes(), "the part-copy and the blob");
         h.evict(pinned, List.of());
         assertFalse(Files.exists(copying), "the part-copy goes");
         assertFalse(Files.exists(blob), "and so does the blob, which nothing links");

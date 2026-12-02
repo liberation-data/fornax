@@ -27,12 +27,14 @@ import java.util.stream.Stream;
  * &lt;root&gt;/models--org--name/
  *   blobs/&lt;etag&gt;                   file contents, named by the sha256 (LFS files) or git blob id (others)
  *   blobs/&lt;etag&gt;.incomplete        a download in progress; resumed from where it stopped
- *   snapshots/&lt;commit&gt;/&lt;path&gt;     relative symlinks into blobs/
+ *   snapshots/&lt;commit&gt;/&lt;path&gt;     relative symlinks into blobs/ (copies of them where links fail)
+ *   snapshots/&lt;commit&gt;/&lt;path&gt;.copying   Fornax's: a copy not yet whole, moved into place when it is
  *   refs/&lt;branch&gt;                  the commit the branch pointed at when last downloaded
  * &lt;root&gt;/.locks/models--org--name/&lt;etag&gt;.lock      held while a blob is downloaded
  * &lt;root&gt;/.locks/models--org--name/&lt;etag&gt;.pending   Fornax's: which file an .incomplete blob is, for status
  * </pre>
- * The lock files are where {@code huggingface_hub} keeps its own, and its cache scan skips {@code .locks/}.
+ * The lock files are where {@code huggingface_hub} keeps its own, and its cache scan skips {@code .locks/}. Whether
+ * links work is found once per cache, in a {@code .fornax-links-*} folder in the root that is deleted at once.
  */
 final class CacheLayout {
     private final Path root;
