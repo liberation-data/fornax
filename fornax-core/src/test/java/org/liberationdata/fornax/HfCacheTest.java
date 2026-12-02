@@ -2,10 +2,13 @@ package org.liberationdata.fornax;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelSet.Source;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -43,5 +46,31 @@ class HfCacheTest {
         assertNotEquals(old, files.get("a.gguf"));
         assertTrue(HfCache.files(root, "no/such").isEmpty());
         assertTrue(HfCache.repos(root.resolve("missing")).isEmpty());
+    }
+
+    /** A catalogue file is the one it is pinned to (as FornaxHub's status has it), so an engine loads that and no other. */
+    @Test
+    void aCatalogueFileIsThePinnedOneNotAnotherVersionAtItsPath() throws Exception {
+        Source pinned = ModelCatalog.require("qwen3-0.6b").parts().get(0).primary();
+        String repo = pinned.repo(), file = pinned.file();
+        link(repo, "0".repeat(40), file, "another-version");   // the repo's file at that path, at another commit
+        assertEquals(Optional.empty(), HfCache.find(root, repo, file), "another version of the file isn't it");
+
+        Path earlier = link(repo, "1".repeat(40), file, pinned.sha256());   // the repo moved on, the file didn't
+        assertEquals(Optional.of(earlier), HfCache.find(root, repo, file));
+        Path atPin = link(repo, pinned.revision(), file, pinned.sha256());
+        assertEquals(Optional.of(atPin), HfCache.find(root, repo, file), "the pinned commit's own snapshot first");
+    }
+
+    @Test
+    void aFileOutsideTheCatalogueIsInAnySnapshotRefsMainFirst() throws Exception {
+        link("org/Model-GGUF", "c1", "a.gguf", "old");
+        Path main = link("org/Model-GGUF", "c2", "a.gguf", "new");
+        Files.createDirectories(root.resolve("models--org--Model-GGUF/refs"));
+        Files.writeString(root.resolve("models--org--Model-GGUF/refs/main"), "c2");
+
+        assertEquals(Optional.of(main), HfCache.find(root, "org/Model-GGUF", "a.gguf"));
+        assertEquals(Optional.empty(), HfCache.find(root, "org/Model-GGUF", "missing.gguf"));
+        assertEquals(Optional.empty(), HfCache.find(root, "no/such", "a.gguf"));
     }
 }

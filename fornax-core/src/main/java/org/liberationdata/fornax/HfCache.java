@@ -1,5 +1,9 @@
 package org.liberationdata.fornax;
 
+import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelSet.Source;
+
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -46,13 +50,17 @@ public final class HfCache {
         return Path.of(p);
     }
 
-    /** The file at {@code path} inside any downloaded snapshot of {@code repo} (e.g. "unsloth/Qwen3-4B-GGUF"). */
-    public static Optional<Path> find(String repo, String path) {
-        Path snapshots = root().resolve("models--" + repo.replace("/", "--")).resolve("snapshots");
-        if (!Files.isDirectory(snapshots)) return Optional.empty();
-        try (Stream<Path> s = Files.list(snapshots)) {
-            return s.map(snap -> snap.resolve(path)).filter(Files::exists).findFirst();
-        } catch (IOException e) { throw new UncheckedIOException(e); }
+    /** {@link #find(Path, String, String)} in the cache at {@link #root()}. */
+    public static Optional<Path> find(String repo, String path) { return find(root(), repo, path); }
+
+    /**
+     * The file at {@code path} of {@code repo} (e.g. "unsloth/Qwen3-4B-GGUF") in the cache at {@code root}, as
+     * {@link FornaxHub} finds it, so that what an engine loads is what the hub's status calls present. A file in
+     * {@link ModelCatalog} is the one it is pinned to: its commit's, or the blob of its sha256 in another snapshot, and
+     * not another version at that path. Any other is in the snapshot {@code refs/main} names, else any.
+     */
+    public static Optional<Path> find(Path root, String repo, String path) {
+        return ModelCatalog.source(repo, path).orElseGet(() -> new Source(repo, path)).in(root);
     }
 
     /** Like {@link #find} but fails with the {@code hf download} command that would fetch the file. */

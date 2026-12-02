@@ -4,6 +4,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.llama.LlamaModel;
 
 import java.nio.charset.StandardCharsets;
@@ -18,8 +20,13 @@ import static org.junit.jupiter.api.Assertions.*;
 class CatalogTest {
     @TempDir Path root;
 
+    /** A catalogue file's snapshot is its pinned commit's, as a pull makes it; any other file's is {@code snapshot}. */
+    static String pinned(String repo, String path, String snapshot) {
+        return ModelCatalog.source(repo, path).map(ModelSet.Source::revision).orElse(snapshot);
+    }
+
     private void file(String repo, String snapshot, String path, int bytes) throws Exception {
-        Path p = root.resolve("models--" + repo.replace("/", "--")).resolve("snapshots").resolve(snapshot).resolve(path);
+        Path p = root.resolve("models--" + repo.replace("/", "--")).resolve("snapshots").resolve(pinned(repo, path, snapshot)).resolve(path);
         Files.createDirectories(p.getParent());
         Files.write(p, new byte[bytes]);
     }
@@ -65,7 +72,7 @@ class CatalogTest {
     }
 
     private void bytes(String repo, String snapshot, String path, byte[] content) throws Exception {
-        Path p = root.resolve("models--" + repo.replace("/", "--")).resolve("snapshots").resolve(snapshot).resolve(path);
+        Path p = root.resolve("models--" + repo.replace("/", "--")).resolve("snapshots").resolve(pinned(repo, path, snapshot)).resolve(path);
         Files.createDirectories(p.getParent());
         Files.write(p, content);
     }

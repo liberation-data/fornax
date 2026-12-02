@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.hub;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -56,6 +57,13 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
 
         /** Whether this is one file for good: at a commit, with the sha256 it has there. */
         public boolean pinned() { return CacheLayout.isCommit(revision) && sha256 != null; }
+
+        /**
+         * This file in the Hugging Face cache at {@code cacheRoot}, as {@link FornaxHub#status} finds it there: at a
+         * commit, that snapshot's, or another's that links to the blob of its sha256; at a branch, the snapshot the
+         * branch's ref names, then {@code main}'s, then any. Empty when it isn't there. Model folders aren't searched.
+         */
+        public Optional<Path> in(Path cacheRoot) { return new CacheLayout(cacheRoot).find(this); }
 
         /** The last segment of {@link #file}: {@code "flux2-vae.safetensors"} of {@code "split_files/vae/flux2-vae.safetensors"}. */
         public String fileName() { return file.substring(file.lastIndexOf('/') + 1); }

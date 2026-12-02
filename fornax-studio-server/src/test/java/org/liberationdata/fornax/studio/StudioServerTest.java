@@ -65,7 +65,7 @@ class StudioServerTest {
     }
 
     private static void put(Path cache, String repo, String file) throws Exception {
-        Path p = cache.resolve("models--" + repo.replace("/", "--")).resolve("snapshots/abc").resolve(file);
+        Path p = cache.resolve("models--" + repo.replace("/", "--")).resolve("snapshots").resolve(CatalogTest.pinned(repo, file, "abc")).resolve(file);
         Files.createDirectories(p.getParent());
         Files.write(p, new byte[100]);
     }
@@ -809,7 +809,8 @@ class StudioServerTest {
 
     @Test void anOcrModelWithASchemaAndNothingToFillItIsRefused() throws Exception {
         var qwen = LlamaModel.Weights.QWEN3_VL_4B;
-        Files.delete(dir.resolve("hub").resolve("models--" + qwen.repo.replace("/", "--")).resolve("snapshots/abc").resolve(qwen.modelFile));
+        Files.delete(dir.resolve("hub").resolve("models--" + qwen.repo.replace("/", "--")).resolve("snapshots")
+                .resolve(CatalogTest.pinned(qwen.repo, qwen.modelFile, "abc")).resolve(qwen.modelFile));
         var r = call("POST", "/api/inspect", "{\"model\": \"vision:paddleocr-vl\", \"prompt\": \"OCR:\","
                 + "\"schema\": {\"type\": \"object\"}, \"image\": \"" + pngDataUrl(8, 8) + "\"}");
         assertEquals(400, r.statusCode());

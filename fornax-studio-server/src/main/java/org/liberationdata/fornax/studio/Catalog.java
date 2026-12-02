@@ -335,12 +335,6 @@ final class Catalog {
         return q != null ? new Part(role, repo2, file2, q) : new Part(role, repo1, file1, null);
     }
 
-    // HfCache.find, on this catalogue's root (HfCache reads its root from the environment, which a test can't set).
-    private Path find(String repo, String file) {
-        Path snapshots = root.resolve("models--" + repo.replace("/", "--")).resolve("snapshots");
-        if (!Files.isDirectory(snapshots)) return null;
-        try (Stream<Path> s = Files.list(snapshots)) {
-            return s.sorted().map(snap -> snap.resolve(file)).filter(Files::exists).findFirst().orElse(null);
-        } catch (IOException e) { throw new UncheckedIOException(e); }
-    }
+    // HfCache.find, on this catalogue's root: the file the catalogue pins, as the hub's status has it
+    private Path find(String repo, String file) { return HfCache.find(root, repo, file).orElse(null); }
 }
