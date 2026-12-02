@@ -305,6 +305,49 @@ class StudioServerTest {
         assertEquals(400, junk.statusCode());
     }
 
+    /** The painter gets the pictures themselves: the stub draws them along the bottom, a transparent one laid on white. */
+    @Test void referenceImagesArePaintedFromAndTransparencyIsLaidOnWhite() throws Exception {
+        var red = new java.awt.image.BufferedImage(40, 40, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        for (int y = 0; y < 40; y++) for (int x = 0; x < 40; x++) red.setRGB(x, y, 0xff0000);
+        var clear = new java.awt.image.BufferedImage(40, 40, java.awt.image.BufferedImage.TYPE_INT_ARGB);   // all transparent
+        var done = event(call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"x\", \"steps\": 1,"
+                + "\"width\": 256, \"height\": 256, \"image\": [\"" + dataUrl(red) + "\", \"" + dataUrl(clear) + "\"]}").body(), "done");
+        var out = javax.imageio.ImageIO.read(Path.of(done.get("file").toString()).toFile());
+        // 256 / 5 = 51 a side, from x = 16 and y = 256 - 51 - 16; the second 8 px after the first
+        assertEquals(0xff0000, out.getRGB(16 + 25, 189 + 25) & 0xffffff);
+        assertEquals(0xffffff, out.getRGB(16 + 51 + 8 + 25, 189 + 25) & 0xffffff);
+    }
+
+    @Test void aReferenceThatIsNoImageOrTooLargeIsRefusedAndABlankOneIsNone() throws Exception {
+        var text = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"image\": \"data:text/plain;base64,"
+                + Base64.getEncoder().encodeToString("hello".getBytes()) + "\"}");
+        assertEquals(400, text.statusCode());
+        assertTrue(text.body().contains("not a PNG or JPEG"), text.body());
+        // a header that claims 100 megapixels: refused before it is decoded
+        var ihdr = java.nio.ByteBuffer.allocate(17).put("IHDR".getBytes()).putInt(10_000).putInt(10_000)
+                .put(new byte[] {8, 2, 0, 0, 0}).array();
+        var crc = new java.util.zip.CRC32();
+        crc.update(ihdr);
+        var png = java.nio.ByteBuffer.allocate(8 + 4 + 17 + 4).put(new byte[] {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10})
+                .putInt(13).put(ihdr).putInt((int) crc.getValue()).array();
+        var huge = call("POST", "/api/image", "{\"model\": \"image:qwen-image-edit\", \"prompt\": \"a cat\", \"image\": \"data:image/png;base64,"
+                + Base64.getEncoder().encodeToString(png) + "\"}");
+        assertEquals(400, huge.statusCode());
+        assertTrue(huge.body().contains("too large"), huge.body());
+        var object = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"image\": {\"url\": \"x\"}}");
+        assertEquals(400, object.statusCode());
+        assertTrue(object.body().contains("a data: URL or a list"), object.body());
+        var blank = event(call("POST", "/api/image", "{\"model\": \"image:z-image-turbo\", \"prompt\": \"a cat\", \"steps\": 1,"
+                + "\"width\": 256, \"height\": 256, \"image\": \"\"}").body(), "done");
+        assertEquals(0L, blank.get("refImages"));
+    }
+
+    private static String dataUrl(java.awt.image.BufferedImage img) throws Exception {
+        var out = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(img, "png", out);
+        return "data:image/png;base64," + Base64.getEncoder().encodeToString(out.toByteArray());
+    }
+
     @Test void songServesTheWavWithRanges() throws Exception {
         String s = call("POST", "/api/song", "{\"model\": \"song:acestep-turbo\", \"caption\": \"country\", \"lyrics\": \"la\","
                 + "\"duration\": 2, \"seed\": 5}").body();
@@ -575,10 +618,7 @@ class StudioServerTest {
     }
 
     private static String pngDataUrl(int w, int h) throws Exception {
-        var img = new java.awt.image.BufferedImage(w, h, java.awt.image.BufferedImage.TYPE_INT_RGB);
-        var out = new java.io.ByteArrayOutputStream();
-        javax.imageio.ImageIO.write(img, "png", out);
-        return "data:image/png;base64," + java.util.Base64.getEncoder().encodeToString(out.toByteArray());
+        return dataUrl(new java.awt.image.BufferedImage(w, h, java.awt.image.BufferedImage.TYPE_INT_RGB));
     }
 
     /** seconds of silence at 16 kHz, mono, as a WAV data: URL. */

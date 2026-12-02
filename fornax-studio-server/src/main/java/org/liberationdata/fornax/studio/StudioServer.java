@@ -407,7 +407,10 @@ public final class StudioServer {
 
     /** An image request's reference images ({@code image}), checked against what the model takes, before any is decoded. */
     private static List<BufferedImage> refImages(Map<String, Object> req, Catalog.Model m) throws IOException {
-        List<Object> given = req.get("image") instanceof String one ? List.of(one) : Json.list(req, "image");
+        Object sent = req.get("image");   // "" is none, as the video request's first frame
+        if (sent != null && !(sent instanceof String) && !(sent instanceof List))
+            throw new IllegalArgumentException("image is a data: URL or a list of them");
+        List<Object> given = sent instanceof String one ? (one.isBlank() ? List.of() : List.of(one)) : Json.list(req, "image");
         String takes = Json.str(m.defaults(), "refImages", "");
         if (given.isEmpty() && takes.equals("required"))
             throw new IllegalArgumentException(m.name() + " edits an image: add a reference image");
