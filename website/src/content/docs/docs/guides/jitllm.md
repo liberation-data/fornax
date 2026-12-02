@@ -36,6 +36,11 @@ try (var llm = new JitLlmModel("unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M")) { 
 `new JitLlmModel(model, contextSize, JitLlmModel.Mode.EMBED)` loads an embedding model instead, with `embed` and
 `embeddings` as on `LlamaModel`.
 
+As with `LlamaModel`, `chat` returns the answer alone in `text()`. The thinking goes to `reasoning()` when the reply
+starts with a `<think>` block, or for a DeepSeek-R1 distill whose prompt opens the reasoning. Otherwise the thinking
+stays in `text()`, and `reasoning()` is empty. `chat(messages, options, onPiece, onReasoning)` streams the answer to
+`onPiece` and the reasoning to `onReasoning` as they are generated, so the two can be shown apart.
+
 TornadoVM needs JVM options of its own. A JVM started with the SDK's `tornado-argfile`,
 `--add-modules jdk.incubator.vector`, `-Duse.tornadovm=true` and `-Dtornado.tvm.maxbytecodesize=65536` runs the model
 in-process. Any other JVM, such as a plain `java` or `./gradlew run`, runs it in a

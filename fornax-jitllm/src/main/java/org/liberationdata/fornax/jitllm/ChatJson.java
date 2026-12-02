@@ -140,9 +140,11 @@ final class ChatJson {
      * Splits a reply as it is generated as {@link #splitThinking} splits it complete: the reasoning (a leading
      * {@code <think>} block, or with {@code opensInside} everything up to the first {@code </think>}) to
      * {@code reasoning}, or dropped when that is null, as llama.cpp streams only the content; the rest to {@code out}
-     * as it comes. Only the first characters of an ordinary reply wait, until they show it doesn't start with
-     * {@code <think>}, and in the reasoning only what could be the start of its {@code </think>}. {@link #finish} lets
-     * out what is still waiting once the reply is complete.
+     * as it comes. The first characters of a reply wait until they show whether it starts with {@code <think>}, which
+     * is dropped even for a model whose prompt opened the reasoning. In the reasoning, what could be the start of its
+     * {@code </think>} waits, and trailing whitespace waits apart from it until something else follows: the reasoning
+     * comes out stripped, as {@link #splitThinking} gives it. {@link #finish} lets out what is still waiting once the
+     * reply is complete.
      */
     static final class Content implements Consumer<String> {
         private enum State { START, THINKING, CONTENT }
@@ -150,6 +152,9 @@ final class ChatJson {
         private final Consumer<String> out;         // the content, or null
         private final Consumer<String> reasoning;   // the reasoning, or null
         private final StringBuilder held = new StringBuilder();
+        private final StringBuilder pending = new StringBuilder();   // reasoning whitespace, passed on if more follows
+        private final StringBuilder lead = new StringBuilder();      // a reply's leading whitespace, content if no <think>
+        private final boolean opensInside;          // the prompt opened the reasoning: the reply starts inside it
         private State state;
         private boolean trim;                       // after a </think>: whitespace before the content is dropped
         private boolean trimReasoning = true;       // whitespace before the reasoning is dropped
@@ -159,20 +164,33 @@ final class ChatJson {
         Content(Consumer<String> out, Consumer<String> reasoning, boolean opensInside) {
             this.out = out;
             this.reasoning = reasoning;
-            this.state = opensInside ? State.THINKING : State.START;
+            this.opensInside = opensInside;
+            this.state = State.START;
         }
 
         @Override public void accept(String piece) {
             switch (state) {
                 case CONTENT -> emit(piece);
                 case START -> {
+                    if (held.isEmpty()) {
+                        // Leading whitespace waits apart, so the look for <think> below only ever sees a few
+                        // characters. It is dropped when the reply opens the reasoning, so it is only kept when it
+                        // may turn out to be content.
+                        String rest = piece.stripLeading();
+                        if (!opensInside) lead.append(piece, 0, piece.length() - rest.length());
+                        piece = rest;
+                    }
                     held.append(piece);
-                    String t = held.toString().stripLeading();   // short: only the first characters wait here
+                    String t = held.toString();                  // short: at most <think> and one piece wait here
                     if (t.isEmpty() || OPEN.startsWith(t)) return;
                     if (t.startsWith(OPEN)) {
+                        lead.setLength(0);                       // whitespace before <think> is dropped
                         held.setLength(0);
                         held.append(t, OPEN.length(), t.length());
                         state = State.THINKING;
+                        scanThinking();
+                    } else if (opensInside) {
+                        state = State.THINKING;                  // no <think>: the reply is already reasoning
                         scanThinking();
                     } else release();
                 }
@@ -184,32 +202,58 @@ final class ChatJson {
         }
 
         /**
-         * The reply is complete: a start still waiting was content after all; reasoning never closed ends with what
-         * was held back of it.
+         * The reply is complete: a start still waiting was content after all, or reasoning for a model whose prompt
+         * opened it, unless it is a bare {@code <think>}, an empty reasoning; reasoning never closed ends with what was
+         * held back of it, less its trailing whitespace.
          */
         void finish() {
-            if (state == State.START) release();
-            else if (state == State.THINKING) {
-                think(held.toString());
+            if (state == State.START && !opensInside && !OPEN.contentEquals(held)) release();
+            else if (state != State.CONTENT) {
+                String rest = held.toString().stripTrailing();
+                if (state == State.START && rest.strip().equals(OPEN)) rest = "";   // a bare <think>: no reasoning
+                think(rest.isBlank() ? rest : pending + rest);
                 held.setLength(0);
+                pending.setLength(0);
             }
         }
 
-        /** Passes on the reasoning up to a </think>, holding back only what could be the start of one. */
+        /**
+         * Passes on the reasoning up to a </think>, less the whitespace just before it. Until one comes, what could be
+         * the start of one waits in held, and trailing whitespace waits in pending, as it may turn out to be the
+         * reasoning's last. Keeping the whitespace out of held keeps each scan short however long a run of it gets.
+         */
         private void scanThinking() {
             int end = held.indexOf(CLOSE);
             if (end < 0) {
-                int keep = partialClose();
-                think(held.substring(0, held.length() - keep));
-                held.delete(0, held.length() - keep);
+                int ready = held.length() - partialClose();
+                String body = held.substring(0, ready).stripTrailing();
+                if (!body.isEmpty()) {
+                    think(pending + body);
+                    pending.setLength(0);
+                }
+                hold(held, body.length(), ready);
+                held.delete(0, ready);
                 return;
             }
-            think(held.substring(0, end));
+            String before = held.substring(0, end).stripTrailing();
+            think(before.isBlank() ? before : pending + before);
+            pending.setLength(0);
             String rest = held.substring(end + CLOSE.length());
             held.setLength(0);
             state = State.CONTENT;
             trim = true;
             emit(rest);
+        }
+
+        /** For tests: how many characters are waiting. */
+        int heldBack() { return held.length() + pending.length(); }
+
+        /**
+         * Keeps whitespace that may be followed by more reasoning. With nobody taking the reasoning, or before any has
+         * been passed on (where it would be dropped as leading whitespace anyway), there is nothing to keep it for.
+         */
+        private void hold(CharSequence text, int from, int to) {
+            if (reasoning != null && !trimReasoning) pending.append(text, from, to);
         }
 
         /** How much of the end of held could be the start of a </think>. */
@@ -240,7 +284,8 @@ final class ChatJson {
 
         private void release() {
             state = State.CONTENT;
-            String text = held.toString();
+            String text = lead.append(held).toString();   // the reply's leading whitespace, then what followed it
+            lead.setLength(0);
             held.setLength(0);
             if (!text.isEmpty() && out != null) out.accept(text);
         }

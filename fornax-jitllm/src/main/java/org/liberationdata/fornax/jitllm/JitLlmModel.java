@@ -20,6 +20,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Flow;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * A GGUF language model running on the GPU through <a href="https://github.com/beehive-lab/jitllm">jitllm</a>, a
@@ -105,9 +106,9 @@ public final class JitLlmModel implements AutoCloseable {
             Worker.Instance r;
             try {
                 r = worker.open(JitLlmService.class.getName(), JitLlmService.config(ggufPath, contextSize, mode));
-                Wire.In info = new Wire.In(r.invoke("info", null));
-                embeddingSize = info.integer();
-                opensInside = info.bool();
+                Info info = Info.decode(r.invoke("info", null));
+                embeddingSize = info.embeddingSize();
+                opensInside = info.opensInside();
             } catch (RuntimeException e) {
                 if (ownsWorker) worker.close();
                 throw e;
@@ -128,6 +129,16 @@ public final class JitLlmModel implements AutoCloseable {
         embeddingSize = e.embeddingSize();
         opensInside = e.opensInside();
         thread = new ModelThread(name, e::close, e::cancel, null);
+    }
+
+    /** A worker's info reply: the model's embedding length (0 for chat) and whether its replies open thinking. */
+    record Info(int embeddingSize, boolean opensInside) {
+        /** Reads a worker's info reply, as JitLlmService.info writes it. */
+        static Info decode(byte[] bytes) {
+            Wire.In in = new Wire.In(bytes);
+            int embeddingSize = in.integer();
+            return new Info(embeddingSize, in.bool());
+        }
     }
 
     /** Whether a reply starts inside a think block its prompt opened (DeepSeek-R1 distills). */
@@ -204,12 +215,18 @@ public final class JitLlmModel implements AutoCloseable {
     Result chatOn(Call call, List<Message> messages, Options o, Consumer<String> onPiece, Consumer<String> onReasoning) {
         requireMode(Mode.CHAT, "chat");
         requireText(messages);
+        return split(opensInside, onPiece, onReasoning, pieces -> remote != null
+                ? JitLlmService.decodeResult(remote(call, "chat", JitLlmService.chatArgs(messages, o, pieces != null), pieces))
+                : local.chat(call, ChatJson.Request.of(messages, o), pieces).result());
+    }
+
+    /** Runs generate (fed the stream, null with no consumer) and splits answer from reasoning, live and returned. */
+    static Result split(boolean opensInside, Consumer<String> onPiece, Consumer<String> onReasoning,
+                        Function<ChatJson.Content, Result> generate) {
         // the engine streams the reply as generated; the answer and the reasoning are told apart here
         ChatJson.Content pieces = onPiece == null && onReasoning == null ? null
                 : new ChatJson.Content(onPiece, onReasoning, opensInside);
-        Result raw = remote != null
-                ? JitLlmService.decodeResult(remote(call, "chat", JitLlmService.chatArgs(messages, o, pieces != null), pieces))
-                : local.chat(call, ChatJson.Request.of(messages, o), pieces).result();
+        Result raw = generate.apply(pieces);
         if (pieces != null) pieces.finish();
         return ChatJson.result(raw, opensInside);
     }
