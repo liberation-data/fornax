@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -483,6 +484,74 @@ class FornaxHubTest {
         assertFalse(Files.exists(cache.resolve("models--test-org--Model-GGUF")), "an empty repo folder goes too");
         assertFalse(Files.exists(cache.resolve("models--other--vae-repo")));
         assertNotNull(vae);
+    }
+
+    @Test void planNamesTheSmallerSetThatEvictingTheLargerWouldBreak() throws Exception {
+        fake.add(REPO, "lm.gguf", 1_000, true);
+        fake.add(REPO, "dit.gguf", 2_000, true);
+        fake.add(OTHER, "vae.safetensors", 3_000, true);
+        Part lm = Part.of("lm", REPO, "lm.gguf"), dit = Part.of("dit", REPO, "dit.gguf"), vae = Part.of("vae", OTHER, "vae.safetensors");
+        var small = set("small", dit, vae);   // all of its files are in large, as ace-step-turbo's are in ace-step
+        var large = set("large", lm, dit, vae);
+        var unfinished = set("unfinished", lm, Part.of("x", REPO, "never-pulled.gguf"));
+        FornaxHub hub = hub(fake.token).catalogue(List.of(small, large, unfinished)).build();
+        hub.pull(large, PullListener.NONE);
+
+        EvictionPlan plan = hub.planEviction(large);
+        assertEquals(List.of("small"), plan.breaks().stream().map(ModelSet::id).toList(), "unfinished isn't complete, so isn't named");
+        assertEquals(List.of(), plan.kept());
+        assertEquals(6_000, plan.bytes());
+        assertEquals(State.PRESENT, hub.status(large).state(), "a plan deletes nothing");
+        assertEquals(State.PRESENT, hub.status(small).state());
+
+        Eviction e = hub.evict(large);
+        assertEquals(Set.copyOf(plan.files()), Set.copyOf(e.removed()));
+        assertEquals(plan.bytes(), e.bytesFreed());
+        assertEquals(State.MISSING, hub.status(small).state(), "evict itself doesn't ask: the plan is where to see this");
+    }
+
+    @Test void evictingTheSmallerSetKeepsTheLargerSetsFiles() throws Exception {
+        fake.add(REPO, "lm.gguf", 1_000, true);
+        fake.add(REPO, "dit.gguf", 2_000, true);
+        Part lm = Part.of("lm", REPO, "lm.gguf"), dit = Part.of("dit", REPO, "dit.gguf");
+        var small = set("small", dit);
+        var large = set("large", lm, dit);
+        FornaxHub hub = hub(fake.token).catalogue(List.of(small, large)).build();
+        hub.pull(large, PullListener.NONE);
+
+        EvictionPlan plan = hub.planEviction(small);
+        assertEquals(List.of(), plan.breaks());
+        assertEquals(List.of("dit"), plan.kept().stream().map(Part::role).toList());
+        assertEquals(List.of(), plan.files());
+        assertEquals(0, hub.evict(small).bytesFreed());
+        assertEquals(State.PRESENT, hub.status(large).state());
+    }
+
+    @Test void twoSetsThatShareEveryFileCanStillBeRemoved() throws Exception {
+        fake.add(REPO, "model.gguf", 4_000, true);
+        var a = set("a", Part.of("m", REPO, "model.gguf"));
+        var b = set("b", Part.of("model", REPO, "model.gguf"));
+        FornaxHub hub = hub(fake.token).catalogue(List.of(a, b)).build();
+        hub.pull(a, PullListener.NONE);
+
+        EvictionPlan plan = hub.planEviction(a);
+        assertEquals(List.of("b"), plan.breaks().stream().map(ModelSet::id).toList());
+        assertEquals(4_000, plan.bytes());
+        assertEquals(4_000, hub.evict(a).bytesFreed());
+        assertEquals(State.MISSING, hub.status(b).state());
+        assertFalse(Files.exists(cache.resolve("models--test-org--Model-GGUF")));
+    }
+
+    @Test void aSetWhoseFileIsInAModelFolderTooIsntBroken() throws Exception {
+        fake.add(REPO, "model.gguf", 4_000, true);
+        Path folder = Files.createDirectories(dir.resolve("models"));
+        Files.write(folder.resolve("model.gguf"), new byte[10]);
+        var a = set("a", Part.of("m", REPO, "model.gguf"));
+        var b = set("b", Part.of("model", REPO, "model.gguf"));
+        FornaxHub hub = hub(fake.token).modelFolders(new ModelFolders(List.of(folder))).catalogue(List.of(a, b)).build();
+        hub.pull(a, PullListener.NONE);
+
+        assertEquals(List.of(), hub.planEviction(a).breaks());
     }
 
     @Test void evictRemovesOnlyTheSourceThePartResolvesTo() throws Exception {

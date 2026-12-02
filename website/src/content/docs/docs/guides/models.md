@@ -17,7 +17,7 @@ The quickest way to fetch a model is the [`fornax` command](/docs/guides/cli/), 
 ```sh
 fornax pull flux2-klein     # an alias from the catalogue: all three files
 fornax list                 # what of each model is on disk
-fornax rm flux2-klein       # evict it again
+fornax rm flux2-klein       # evict it again (--dry-run to see what would go)
 ```
 
 To get `fornax`, choose **Install fornax command** from Fornax Studio's menu (coming in the next Fornax Studio release), or
@@ -207,6 +207,9 @@ The token is sent to the Hub's own host only. It is not sent to the CDN that the
 
 <!-- snippet: Models#evict -->
 ```java
+EvictionPlan plan = hub.planEviction(flux);
+plan.files();    // what it would delete, and plan.bytes() their size
+plan.breaks();   // other downloaded models that would lose a file: name them, and ask
 Eviction e = hub.evict(flux);
 e.bytesFreed();
 e.kept();   // parts left in place because another model on disk uses the same file
@@ -222,6 +225,11 @@ from the Qwen-Image repo, and leaves the copy in the HunyuanVideo repo, which ot
   XL turbo also needs, if XL is downloaded. "Other model sets" means the catalogue's, or the ones you pass to
   `evict(set, others)`;
 - a file that another pull is downloading right now.
+
+A file is kept for another model only while that model has files of its own on disk. A model all of whose files this
+one shares loses them: ACE-Step turbo's are all in ACE-Step, so evicting ACE-Step leaves turbo to be pulled again, and
+two models that share every file can still be removed. `planEviction` says beforehand what `evict` would delete and,
+in `breaks()`, which models complete on disk would lose a file, deleting nothing; `fornax rm` names them and asks.
 
 When a repo has no snapshots or blobs left, its folder is removed. Files in model folders are never deleted.
 

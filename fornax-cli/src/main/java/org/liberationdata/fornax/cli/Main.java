@@ -81,7 +81,7 @@ public final class Main {
             return switch (cmd) {
                 case "pull" -> new Pull(hub, RepoIndex.standard(), out, err, in, terminal()).run(a);
                 case "list" -> { noArgs(a); yield Listing.run(hub, out); }
-                case "rm" -> Remove.run(a, hub, out);
+                case "rm" -> Remove.run(a, hub, out, in, terminal());
                 case "chat" -> Chat.run(a, hub, in, out, err);
                 case "image" -> Image.run(a, hub, out, err);
                 case "song" -> Song.run(a, hub, in, out, err);
@@ -146,6 +146,7 @@ public final class Main {
             case "transcribe" -> Transcribe.FLAGS;
             case "see" -> See.FLAGS;
             case "server" -> Server.FLAGS;
+            case "rm" -> Remove.FLAGS;
             default -> Set.of();
         };
     }
