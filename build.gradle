@@ -155,8 +155,8 @@ def engineLibraries = ['fornax_llama', 'fornax_tts', 'stable-diffusion', 'fornax
 configure(subprojects.findAll { it.name.startsWith('fornax-onnxruntime-') }) { p ->
     def platform = p.name - 'fornax-onnxruntime-'
     def ort = gradle.onnxruntime
-    def ext = platform.startsWith('macos-') ? 'dylib' : 'so'
-    def file = "libonnxruntime.$ext"
+    def libExt = platform.startsWith('macos-') ? 'dylib' : 'so'
+    def libFile = "libonnxruntime.$libExt"
     def notes = 'META-INF/onnxruntime'
     tasks.named('jar', Jar) {
         manifest { attributes 'Automatic-Module-Name': "org.fornax4j.onnxruntime.${platform.replace('-', '_')}" }
@@ -166,10 +166,10 @@ configure(subprojects.findAll { it.name.startsWith('fornax-onnxruntime-') }) { p
         // the onnxruntime workflow leaves the library, ThirdPartyNotices.txt and SOURCE.txt (repository, commit, flags)
         def dir = gradle.onnxruntimeDirs[platform]
         tasks.named('jar', Jar) {
-            from(dir) { include file; into "org/fornax4j/natives/$platform" }
+            from(dir) { include libFile; into "org/fornax4j/natives/$platform" }
             from(dir) { include 'ThirdPartyNotices.txt', 'SOURCE.txt'; into notes }
             doFirst {
-                ['SOURCE.txt', file].each { if (!new File(dir, it).isFile()) throw new GradleException("$platform: no $it in $dir") }
+                ['SOURCE.txt', libFile].each { if (!new File(dir, it).isFile()) throw new GradleException("$platform: no $it in $dir") }
                 def source = new File(dir, 'SOURCE.txt').text
                 if (!source.contains(ort.getProperty('source.commit'))) throw new GradleException("$platform: $dir wasn't built at ${ort.getProperty('source.commit')}")
             }
@@ -197,8 +197,8 @@ configure(subprojects.findAll { it.name.startsWith('fornax-onnxruntime-') }) { p
                 if (sha != ort.getProperty('microsoft.sha256')) throw new GradleException("$jar has sha256 $sha, not the pinned ${ort.getProperty('microsoft.sha256')}")
             }
             from({ zipTree(configurations.microsoftOrt.singleFile) }) {
-                include "ai/onnxruntime/native/$ortPlatform/$file"
-                eachFile { it.path = "org/fornax4j/natives/$platform/$file" }
+                include "ai/onnxruntime/native/$ortPlatform/$libFile"
+                eachFile { it.path = "org/fornax4j/natives/$platform/$libFile" }
                 includeEmptyDirs = false
             }
             from({ zipTree(configurations.microsoftOrt.singleFile) }) { include 'ThirdPartyNotices.txt'; into notes }
@@ -351,10 +351,10 @@ project(':fornax-onnx') {
         environment 'ORT_DISABLE_TELEMETRY', '1'   // for ORT's own Java API in the tests too, which Fornax doesn't load
     }
     // With an ONNX Runtime natives jar for this machine in the build, the tests find the library there, as users will.
-    def os = System.getProperty('os.name').toLowerCase().contains('mac') ? 'macos' : 'linux'
-    def arch = System.getProperty('os.arch') in ['amd64', 'x86_64'] ? 'x86_64' : 'aarch64'
-    if (findProject(":fornax-onnxruntime-$os-$arch")) {
-        dependencies { testRuntimeOnly project(":fornax-onnxruntime-$os-$arch") }
+    def hostOs = System.getProperty('os.name').toLowerCase().contains('mac') ? 'macos' : 'linux'
+    def hostArch = System.getProperty('os.arch') in ['amd64', 'x86_64'] ? 'x86_64' : 'aarch64'
+    if (findProject(":fornax-onnxruntime-$hostOs-$hostArch")) {
+        dependencies { testRuntimeOnly project(":fornax-onnxruntime-$hostOs-$hostArch") }
     }
 }
 

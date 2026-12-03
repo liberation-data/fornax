@@ -65,7 +65,11 @@ jobs:
 
       - name: Build tools
         if: steps.cache.outputs.cache-hit != 'true'
-        run: python3 -m pip install --user 'cmake>=3.28,<4' ninja
+        # in a venv: Homebrew's Python (and Ubuntu's) won't install into the system's, nor with --user (PEP 668)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/pip" install -q 'cmake>=3.28,<4' ninja
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
 
       - name: Build
         if: steps.cache.outputs.cache-hit != 'true'
