@@ -39,7 +39,7 @@ class LlamaAsyncIT {
     @BeforeAll
     static void load() {
         var path = HfCache.find(REPO, FILE);
-        assumeTrue(path.isPresent(), "model not downloaded: hf download " + REPO + " " + FILE);
+        assumeTrue(path.isPresent(), "model not downloaded: " + HfCache.downloadCommand(REPO, FILE));
         model = new LlamaModel(path.get().toString(), -1, 4096);
     }
 

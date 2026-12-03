@@ -117,6 +117,9 @@ public final class WhisperModel implements AutoCloseable {
         public String path() { return HfCache.require(repo, file).toString(); }
         public boolean downloaded() { return HfCache.find(repo, file).isPresent(); }
 
+        /** The {@code hf download} command that fetches this file: at the commit the catalogue pins, for its models. */
+        public String downloadCommand() { return HfCache.downloadCommand(repo, file); }
+
         /**
          * The alignment of the entry a model reference or catalogue alias names ({@code whisper-base.en},
          * {@code ggerganov/whisper.cpp:ggml-base.en.bin}), else {@link Alignment#NONE}. A path is never looked up.
@@ -157,6 +160,9 @@ public final class WhisperModel implements AutoCloseable {
 
         public String path() { return HfCache.require(repo, file).toString(); }
         public boolean downloaded() { return HfCache.find(repo, file).isPresent(); }
+
+        /** The {@code hf download} command that fetches this file: at the commit the catalogue pins, for its models. */
+        public String downloadCommand() { return HfCache.downloadCommand(repo, file); }
 
         /** By name, ignoring case and '-', '_', '.': "silero-v6.2.0", "silero_v5_1_2". */
         public static VadWeights named(String name) {

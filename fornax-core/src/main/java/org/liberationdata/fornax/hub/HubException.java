@@ -24,6 +24,11 @@ public final class HubException extends IOException {
         CHECKSUM_MISMATCH,
         /** Not enough free disk for what is to be downloaded; nothing was downloaded. */
         DISK_SPACE,
+        /**
+         * The cache's folder can't be written (read-only, or not its owner's), and a file is missing; nothing was
+         * downloaded. A pull of files all in the cache needs no write.
+         */
+        CACHE_NOT_WRITABLE,
         /** {@code HF_HUB_OFFLINE} is set and a file is missing. */
         OFFLINE,
         /** Any other answer the Hub shouldn't give. */

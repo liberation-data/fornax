@@ -12,9 +12,9 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -135,20 +135,9 @@ final class Catalog {
             for (Path repoDir : repos.filter(p -> p.getFileName().toString().startsWith("models--")).sorted().toList()) {
                 String repo = repoDir.getFileName().toString().substring("models--".length()).replace("--", "/");
                 if (NOT_CHAT_REPOS.contains(repo)) continue;
-                Path snapshots = repoDir.resolve("snapshots");
-                if (!Files.isDirectory(snapshots)) continue;
-                // The same file in several snapshots is one model: the first snapshot to have it.
+                // The same file in several snapshots is one model: refs/main's, as HfCache has the repo's files.
                 Map<String, Path> files = new LinkedHashMap<>();
-                try (Stream<Path> snaps = Files.list(snapshots)) {
-                    for (Path snap : snaps.sorted().toList()) {
-                        try (Stream<Path> walk = Files.walk(snap)) {
-                            walk.filter(p -> p.getFileName().toString().toLowerCase().endsWith(".gguf"))
-                                .filter(Files::isRegularFile)  // follows the cache's symlinks into blobs
-                                .sorted(Comparator.comparing(Path::toString))
-                                .forEach(p -> files.putIfAbsent(snap.relativize(p).toString(), p));
-                        }
-                    }
-                }
+                HfCache.files(root, repo).forEach((f, p) -> { if (f.toLowerCase(Locale.ROOT).endsWith(".gguf")) files.put(f, p); });
                 // A speech model (text to speech, speech recognition, voice cloning) is a GGUF beside a projector that
                 // makes or transcribes audio; Chat can't talk to it, though its architecture may be a chat model's.
                 // An audio chat model, which hears or speaks and also chats, stays.

@@ -19,7 +19,7 @@ class ReferenceClipIT {
     @TempDir Path dir;
 
     @BeforeAll
-    static void downloaded() { assumeTrue(W.downloaded(), "model not downloaded: hf download " + W.repo); }
+    static void downloaded() { assumeTrue(W.downloaded(), "model not downloaded: " + W.downloadCommand()); }
 
     @Test
     void aClipOfOneSampleOnceResampledIsRefused() throws Exception {

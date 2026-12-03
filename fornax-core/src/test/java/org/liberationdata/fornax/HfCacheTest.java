@@ -8,6 +8,7 @@ import org.liberationdata.fornax.hub.ModelSet.Source;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -45,6 +46,8 @@ class HfCacheTest {
         assertEquals(List.of("a.gguf", "sub/b.json"), List.copyOf(files.keySet()));
         assertEquals(main, files.get("a.gguf"), "refs/main's snapshot first");
         assertNotEquals(old, files.get("a.gguf"));
+        assertEquals(Map.of("a.gguf", main), HfCache.snapshotFiles(root.resolve("models--org--Model-GGUF/snapshots/c2")),
+                "one snapshot's: not the dangling link, nor the copy not yet whole");
         assertTrue(HfCache.files(root, "no/such").isEmpty());
         assertTrue(HfCache.repos(root.resolve("missing")).isEmpty());
     }

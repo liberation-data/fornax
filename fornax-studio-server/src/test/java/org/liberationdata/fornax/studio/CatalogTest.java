@@ -49,6 +49,18 @@ class CatalogTest {
         assertTrue(sharded.available());
     }
 
+    @Test void aChatModelInSeveralSnapshotsIsRefsMains() throws Exception {
+        file("some/Model-GGUF", "a", "Model-Q4.gguf", 3);
+        file("some/Model-GGUF", "b", "Model-Q4.gguf", 5);
+        Path refs = root.resolve("models--some--Model-GGUF/refs");
+        Files.createDirectories(refs);
+        Files.writeString(refs.resolve("main"), "b");
+
+        List<Catalog.Model> chat = new Catalog(root).chatModels();
+        assertEquals(List.of("chat:some/Model-GGUF/Model-Q4.gguf"), chat.stream().map(Catalog.Model::id).toList());
+        assertEquals(5, chat.get(0).sizeBytes(), "refs/main's snapshot, not the first in order");
+    }
+
     @Test void speechModelsAreNotChatModelsThoughTheirArchitectureIs() throws Exception {
         // Soprano (text to speech) is a qwen3 GGUF; its projector makes audio. Qwen3-ASR's takes audio.
         file("Qwen/Qwen3-0.6B-GGUF", "a", "Qwen3-0.6B-Q8_0.gguf", 10);

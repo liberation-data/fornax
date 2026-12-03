@@ -124,6 +124,9 @@ public final class TtsModel implements AutoCloseable {
         public String mmproj() { return HfCache.require(repo, mmprojFile).toString(); }
         public boolean downloaded() { return HfCache.find(repo, modelFile).isPresent() && HfCache.find(repo, mmprojFile).isPresent(); }
 
+        /** The {@code hf download} command that fetches these weights: at the commit the catalogue pins, for its models. */
+        public String downloadCommand() { return HfCache.downloadCommand(repo, modelFile, mmprojFile); }
+
         /**
          * By name, ignoring case and '-' vs '_': "kokoro", "zonos3", "lfm3-audio", "tiny-voca", "chatterbox-turbo", ...
          * Upper-cased in {@link Locale#ROOT}, so a Turkish default locale doesn't turn "lfm3-audio" into "LFM3_AUDİO".

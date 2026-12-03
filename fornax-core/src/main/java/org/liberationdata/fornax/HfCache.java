@@ -26,6 +26,12 @@ import java.util.stream.Stream;
 public final class HfCache {
     private HfCache() {}
 
+    /**
+     * The suffix of a copy into a snapshot not yet whole: where links fail, {@link FornaxHub} copies a blob to
+     * {@code <path>.copying} and moves it to {@code <path>} once it is. Not a file of the repo.
+     */
+    public static final String COPYING = ".copying";
+
     public static Path root() {
         String hub = System.getenv("HF_HUB_CACHE");
         return hub != null && !hub.isBlank() ? expandHome(hub) : home().resolve("hub");
@@ -124,17 +130,27 @@ public final class HfCache {
             List<Path> snaps = s.filter(Files::isDirectory)
                     .sorted(Comparator.comparing((Path p) -> !p.getFileName().toString().equals(head)).thenComparing(Path::toString))
                     .toList();
-            for (Path snap : snaps) {
-                try (Stream<Path> w = Files.walk(snap)) {
-                    for (Path f : w.filter(Files::isRegularFile).filter(x -> !x.getFileName().toString().endsWith(".copying"))
-                            .sorted().toList())   // follows links; drops dangling ones, and a copy not yet whole
-                        byPath.putIfAbsent(snap.relativize(f).toString().replace('\\', '/'), f);
-                }
-            }
+            for (Path snap : snaps) snapshotFiles(snap).forEach(byPath::putIfAbsent);
         } catch (IOException e) { throw new UncheckedIOException(e); }
         Map<String, Path> sorted = new LinkedHashMap<>();
         byPath.keySet().stream().sorted().forEach(k -> sorted.put(k, byPath.get(k)));
         return sorted;
+    }
+
+    /**
+     * Every complete file in one snapshot folder ({@code snapshots/<commit>}), by its path in the repo, in path order: what
+     * {@link #files} and {@link FornaxHub} count as there. A link whose blob isn't there (a download still in progress)
+     * doesn't count, nor does a copy into the snapshot not yet whole ({@code <path>.copying}).
+     */
+    public static Map<String, Path> snapshotFiles(Path snapshot) {
+        Map<String, Path> out = new LinkedHashMap<>();
+        if (!Files.isDirectory(snapshot)) return out;
+        try (Stream<Path> w = Files.walk(snapshot)) {
+            for (Path f : w.filter(Files::isRegularFile).filter(x -> !x.getFileName().toString().endsWith(COPYING))
+                    .sorted().toList())   // follows links; drops dangling ones
+                out.put(snapshot.relativize(f).toString().replace('\\', '/'), f);
+        } catch (IOException e) { throw new UncheckedIOException(e); }
+        return out;
     }
 
     /** {@code "models--org--name"} to {@code "org/name"}, or null for anything else (datasets, spaces, {@code .locks}). */

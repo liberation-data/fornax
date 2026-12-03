@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.llama;
 
+import org.liberationdata.fornax.HfCache;
 import org.junit.jupiter.api.Test;
 import org.liberationdata.fornax.llama.LlamaModel.Image;
 import org.liberationdata.fornax.llama.LlamaModel.Options;
@@ -40,7 +41,7 @@ class RawStreamingIT {
     }
 
     private static String gguf() {
-        assumeTrue(LlamaIsolatedIT.gguf().isPresent(), "model not downloaded: hf download " + LlamaIsolatedIT.REPO + " " + LlamaIsolatedIT.FILE);
+        assumeTrue(LlamaIsolatedIT.gguf().isPresent(), "model not downloaded: " + HfCache.downloadCommand(LlamaIsolatedIT.REPO, LlamaIsolatedIT.FILE));
         return LlamaIsolatedIT.gguf().get().toString();
     }
 

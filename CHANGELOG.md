@@ -5,10 +5,16 @@
 - The model an engine loads is the pinned file: `HfCache.find`, which `LlamaModel`, `TtsModel`, `WhisperModel`,
   `DemucsModel` and Fornax Studio load through, finds a file as `FornaxHub`'s status does. Another version at the same
   path, in another snapshot, is no longer taken for a catalogue file, and `downloaded()` agrees with `status`.
-  `ModelSet.Source.in(cacheRoot)` and `ModelCatalog.source(repo, file)` are new.
+  `ModelSet.Source.in(cacheRoot)` and `ModelCatalog.source(repo, file)` are new. `HfCache.find` and `require` now
+  refuse a malformed repo or a path that leaves it (`IllegalArgumentException`), and no longer return a directory.
+- `HfCache.require`'s message, and the new `HfCache.downloadCommand(repo, files...)` and `downloadCommand()` of
+  `TtsModel`, `WhisperModel` and `DemucsModel`'s weights, name the `hf download` command at the catalogue's pinned
+  commit (`--revision`). `HfCache.snapshotFiles(snapshot)` lists one snapshot's complete files as `HfCache.files` does;
+  Fornax Studio's chat models are found through `HfCache.files`, so a file in several snapshots is `refs/main`'s.
 - On a disk where the cache can't link a file to its blob (Windows without Developer Mode), a pull counts the copy it
   makes of each file when it checks free space, reports it (`PullProgress.Phase.COPYING`), and moves a copy into place
-  only once it is whole. Evicting a pinned file frees its blob too.
+  only once it is whole. Evicting a pinned file frees its blob too, and a copy a killed pull left, but not one a live
+  pull is making. A pull that must write to a cache it can't fails with `HubException.Reason.CACHE_NOT_WRITABLE`.
 - Catalogue models are pinned to a commit, so a download is the same file every time: each file is checked against the
   sha256 it has at that commit. The file already in the cache from an earlier commit of the repo, with that hash, isn't
   downloaded again. `ModelSet.Source` takes the hash as a fourth argument (`pinned()` says whether it has both).

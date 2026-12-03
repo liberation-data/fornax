@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.hub;
 
+import org.liberationdata.fornax.HfCache;
 import org.liberationdata.fornax.hub.ModelSet.Source;
 
 import java.io.IOException;
@@ -7,6 +8,8 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessDeniedException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -31,7 +34,8 @@ import java.util.stream.Stream;
  *   snapshots/&lt;commit&gt;/&lt;path&gt;.copying   Fornax's: a copy not yet whole, moved into place when it is
  *   refs/&lt;branch&gt;                  the commit the branch pointed at when last downloaded
  * &lt;root&gt;/.locks/models--org--name/&lt;etag&gt;.lock      held while a blob is downloaded
- * &lt;root&gt;/.locks/models--org--name/&lt;etag&gt;.pending   Fornax's: which file an .incomplete blob is, for status
+ * &lt;root&gt;/.locks/models--org--name/&lt;etag&gt;.pending   Fornax's: which file a blob being fetched is (downloaded,
+ *                                                      or copied into its snapshot), for status and evict
  * </pre>
  * The lock files are where {@code huggingface_hub} keeps its own, and its cache scan skips {@code .locks/}. Whether
  * links work is found once per cache, in a {@code .fornax-links-*} folder in the root that is deleted at once.
@@ -96,10 +100,13 @@ final class CacheLayout {
         if (Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) && Files.size(file) == Files.size(blob)) return file;
         Files.createDirectories(file.getParent());
         Files.deleteIfExists(file);
-        if (links()) {
+        for (int tries = 0; tries < 2 && links(); tries++) {
+            beforeLinking.run();
             try {
                 Files.createSymbolicLink(file, file.getParent().relativize(blob));
                 return file;
+            } catch (FileAlreadyExistsException e) {   // another process (huggingface_hub) made it meanwhile: links work
+                Files.deleteIfExists(file);              // once more, then this one file is copied
             } catch (UnsupportedOperationException | FileSystemException e) {
                 links = false;
             }
@@ -121,7 +128,7 @@ final class CacheLayout {
     }
 
     /** Where {@link #link} copies a snapshot entry before moving it into place; a JVM killed mid-copy leaves it. */
-    static Path copying(Path entry) { return entry.resolveSibling(entry.getFileName() + ".copying"); }
+    static Path copying(Path entry) { return entry.resolveSibling(entry.getFileName() + HfCache.COPYING); }
 
     /**
      * Whether a snapshot entry here can be a symbolic link to its blob. Not on Windows without Developer Mode, where
@@ -131,8 +138,13 @@ final class CacheLayout {
     boolean links() throws IOException {
         Boolean l = links;
         if (l != null) return l;
-        Files.createDirectories(root);
-        Path dir = Files.createTempDirectory(root, ".fornax-links-");
+        Path dir;
+        try {
+            Files.createDirectories(root);
+            dir = Files.createTempDirectory(root, ".fornax-links-");
+        } catch (IOException e) {
+            throw new HubException(HubException.Reason.CACHE_NOT_WRITABLE, null, "the cache can't be written: " + root + ": " + why(e));
+        }
         try {
             Path target = Files.createFile(dir.resolve("target"));
             try {
@@ -150,8 +162,18 @@ final class CacheLayout {
         return l;
     }
 
+    /** What a local IO failure was, in words: an {@link AccessDeniedException}'s message is only its path. */
+    private static String why(IOException e) {
+        if (e instanceof AccessDeniedException) return "permission denied";
+        if (e instanceof FileSystemException f && f.getReason() != null) return f.getReason();
+        return e.toString();
+    }
+
     /** For tests: as on a disk where links fail. */
     void copyInsteadOfLinking() { links = false; }
+
+    /** For tests: run before each try at linking a snapshot entry, as another process could make it then. */
+    volatile Runnable beforeLinking = () -> {};
 
     /**
      * The file in a snapshot of the source's repo. A commit revision is that snapshot only, unless the source has the
