@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.3 (2026-12-04)
+## Unreleased
 
 - The model an engine loads is the pinned file: `HfCache.find`, which `LlamaModel`, `TtsModel`, `WhisperModel`,
   `DemucsModel` and Fornax Studio load through, finds a file as `FornaxHub`'s status does. Another version at the same
@@ -18,6 +18,9 @@
 - Catalogue models are pinned to a commit, so a download is the same file every time: each file is checked against the
   sha256 it has at that commit. The file already in the cache from an earlier commit of the repo, with that hash, isn't
   downloaded again. `ModelSet.Source` takes the hash as a fourth argument (`pinned()` says whether it has both).
+
+## 0.3.3 (2026-12-04)
+
 - `fornax rm` no longer deletes, unasked, the files of another downloaded model that needs them: removing `ace-step`
   took all of `ace-step-turbo`'s, and `ace-step-xl` `ace-step-xl-turbo`'s, as a model is kept files only while it has
   some of its own. It now names such a model and asks; without a terminal it refuses, and `--yes` goes ahead.
