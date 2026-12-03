@@ -4,6 +4,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.HfCache;
 import org.liberationdata.fornax.hub.HubException.Reason;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
 import org.liberationdata.fornax.hub.ModelSet.Part;
@@ -25,6 +26,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 class FornaxHubTest {
     static final String REPO = "test-org/Model-GGUF", OTHER = "other/vae-repo";
@@ -368,6 +370,27 @@ class FornaxHubTest {
         assertEquals(1, fake.gets(f));
         assertTrue(second.contains(Phase.WAITING), second.toString());
         assertFalse(second.contains(Phase.DOWNLOADING), second.toString());
+    }
+
+    @Test void whereLinksFailAPullThatWaitedUsesTheOthersCopyAndDoesNotCopyAgain() throws Exception {
+        var f = fake.add(REPO, "big.gguf", 400_000, true);
+        fake.pauseMillis = 10;
+        var set = set("one", Part.of("model", REPO, "big.gguf"));
+        List<Phase> second = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch firstStarted = new CountDownLatch(1);
+
+        FornaxHub ha = hub(), hb = hub();
+        ha.cacheLayout().copyInsteadOfLinking();
+        hb.cacheLayout().copyInsteadOfLinking();
+        PullTask a = ha.pullAsync(set, p -> { if (p.phase() == Phase.DOWNLOADING) firstStarted.countDown(); });
+        assertTrue(firstStarted.await(30, TimeUnit.SECONDS));
+        PullTask b = hb.pullAsync(set, p -> second.add(p.phase()));
+
+        Path pa = a.result().get(60, TimeUnit.SECONDS).get("model"), pb = b.result().get(60, TimeUnit.SECONDS).get("model");
+        assertEquals(pa, pb);
+        assertArrayEquals(f.content(), Files.readAllBytes(pb));
+        assertTrue(second.contains(Phase.WAITING), second.toString());
+        assertFalse(second.contains(Phase.COPYING), "the first pull's copy is whole: " + second);
     }
 
     @Test void aPullInAnotherProcessIsWaitedFor() throws Exception {
@@ -830,6 +853,165 @@ class FornaxHubTest {
         assertTrue(branch.getMessage().contains("needs a commit"), branch.getMessage());
         assertThrows(IllegalArgumentException.class, () -> new ModelSet.Source(REPO, "m.gguf", "refs/pr/1", "b".repeat(64)));
         assertFalse(new ModelSet.Source(REPO, "m.gguf", commit).pinned(), "no hash to check it against");
+    }
+
+    @Test void whereLinksFailAPullCopiesCountingTheCopyAndSayingSo() throws Exception {
+        int size = 3_000_000;
+        var f = fake.add(REPO, "model.gguf", size, true);
+        var set = set("one", Part.of("m", REPO, "model.gguf"));
+
+        FornaxHub full = hub(fake.token).reserveBytes(Long.MAX_VALUE / 2).build();
+        full.cacheLayout().copyInsteadOfLinking();
+        var e = assertThrows(HubException.class, () -> full.pull(set, PullListener.NONE));
+        assertEquals(Reason.DISK_SPACE, e.reason());
+        assertTrue(e.getMessage().contains("needs " + FornaxHub.bytes(2L * size)), "the download and its copy: " + e.getMessage());
+
+        FornaxHub h = hub();
+        h.cacheLayout().copyInsteadOfLinking();
+        List<PullProgress> seen = new ArrayList<>();
+        Path p = h.pull(set, seen::add).get("m");
+        assertFalse(Files.isSymbolicLink(p));
+        assertArrayEquals(f.content(), Files.readAllBytes(p));
+        assertTrue(seen.stream().anyMatch(x -> x.phase() == Phase.COPYING), "the copy is reported");
+        assertEquals(Phase.DONE, seen.get(seen.size() - 1).phase());
+        assertFalse(Files.exists(p.resolveSibling("model.gguf.copying")), "a copy is moved into place");
+    }
+
+    @Test void evictingAPinnedFileThatWasCopiedFreesItsBlobToo() throws Exception {
+        var f = fake.add(REPO, "model.gguf", 2_000, true);
+        var pinned = set("pinned", new Part("m", List.of(new ModelSet.Source(REPO, "model.gguf", FakeHub.commit(REPO), f.etag()))));
+        FornaxHub h = hub();
+        h.cacheLayout().copyInsteadOfLinking();
+        h.pull(pinned, PullListener.NONE);
+        Path blob = cache.resolve("models--test-org--Model-GGUF/blobs").resolve(f.etag()).toAbsolutePath().normalize();
+        assertTrue(Files.isRegularFile(blob));
+
+        var plan = h.planEviction(pinned, List.of());
+        assertTrue(plan.files().stream().anyMatch(x -> x.toAbsolutePath().normalize().equals(blob)), "its blob is in the plan");
+        h.evict(pinned, List.of());
+        assertFalse(Files.exists(blob), "no snapshot links it, but it is the pinned file's");
+        assertEquals(State.MISSING, h.status(pinned).state());
+    }
+
+    @Test void aCopyStoppedPartWayIsEvictedWithItsBlob() throws Exception {
+        var f = fake.add(REPO, "model.gguf", 2_000, true);
+        var pinned = set("pinned", new Part("m", List.of(new ModelSet.Source(REPO, "model.gguf", FakeHub.commit(REPO), f.etag()))));
+        FornaxHub h = hub();
+        h.cacheLayout().copyInsteadOfLinking();
+        Path entry = h.pull(pinned, PullListener.NONE).get("m");
+        Files.delete(entry);   // as a JVM killed while copying leaves it: the blob, and part of a copy beside the entry
+        Path copying = entry.resolveSibling("model.gguf.copying");
+        Files.write(copying, new byte[500]);
+        Path blob = cache.resolve("models--test-org--Model-GGUF/blobs").resolve(f.etag());
+        assertTrue(HfCache.files(cache, REPO).isEmpty(), "a copy not yet whole isn't a file of the repo");
+
+        var plan = h.planEviction(pinned, List.of());
+        assertTrue(plan.files().contains(copying), "the part-copy is in the plan: " + plan.files());
+        assertEquals(500 + 2_000, plan.bytes(), "the part-copy and the blob");
+        h.evict(pinned, List.of());
+        assertFalse(Files.exists(copying), "the part-copy goes");
+        assertFalse(Files.exists(blob), "and so does the blob, which nothing links");
+    }
+
+    @Test void evictLeavesTheCopyALivePullOfAPinnedFileIsMaking() throws Exception {
+        var f = fake.add(REPO, "model.gguf", 3 * FornaxHub.COPY_CHUNK, true);
+        assertEvictLeavesALiveCopy(set("pinned", new Part("m", List.of(new ModelSet.Source(REPO, "model.gguf", FakeHub.commit(REPO), f.etag())))),
+                f.content());
+    }
+
+    @Test void evictLeavesTheCopyALivePullOfAnUnpinnedFileIsMaking() throws Exception {
+        var f = fake.add(REPO, "model.gguf", 3 * FornaxHub.COPY_CHUNK, true);
+        assertEvictLeavesALiveCopy(set("one", Part.of("m", REPO, "model.gguf")), f.content());
+    }
+
+    /** Pauses a pull while it copies, evicts its set from another hub, then lets the pull finish. */
+    private void assertEvictLeavesALiveCopy(ModelSet set, byte[] content) throws Exception {
+        FornaxHub h = hub();
+        h.cacheLayout().copyInsteadOfLinking();
+        CountDownLatch copying = new CountDownLatch(1), evicted = new CountDownLatch(1);
+        PullTask t = h.pullAsync(set, p -> {
+            if (p.phase() != Phase.COPYING || copying.getCount() == 0) return;
+            copying.countDown();
+            try { evicted.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        });
+        Path part = cache.resolve("models--test-org--Model-GGUF/snapshots").resolve(FakeHub.commit(REPO)).resolve("model.gguf.copying");
+        try {
+            assertTrue(copying.await(30, TimeUnit.SECONDS));
+            assertTrue(Files.isRegularFile(part));
+            FornaxHub other = hub();
+            assertTrue(other.planEviction(set, List.of()).files().contains(part), "listed, as a blob under a held lock is");
+            Eviction e = other.evict(set, List.of());
+            assertTrue(Files.isRegularFile(part), "the live pull's copy is left");
+            assertFalse(e.removed().contains(part), e.removed().toString());
+        } finally {
+            evicted.countDown();
+        }
+        Path p = t.result().get(60, TimeUnit.SECONDS).get("m");
+        assertArrayEquals(content, Files.readAllBytes(p), "the pull moved its copy into place");
+        assertFalse(Files.exists(part));
+    }
+
+    @Test void aCopyOfAnUnpinnedFileAKilledPullLeftIsEvictedUnderItsNotesLock() throws Exception {
+        var f = fake.add(REPO, "model.gguf", 2_000, true);
+        var set = set("one", Part.of("m", REPO, "model.gguf"));
+        FornaxHub h = hub();
+        h.cacheLayout().copyInsteadOfLinking();
+        Path entry = h.pull(set, PullListener.NONE).get("m");
+        Files.delete(entry);   // a JVM killed while copying: the blob, part of a copy, and the note a pull keeps till it links
+        Path copying = entry.resolveSibling("model.gguf.copying");
+        Files.write(copying, new byte[500]);
+        h.cacheLayout().writePending(REPO, f.etag(), "model.gguf", 2_000);
+
+        assertTrue(h.planEviction(set, List.of()).files().contains(copying));
+        assertTrue(h.evict(set, List.of()).removed().contains(copying));
+        assertFalse(Files.exists(copying));
+        assertTrue(h.cacheLayout().pendings(REPO).isEmpty(), "and the note");
+    }
+
+    @Test void aPullThatMustWriteToACacheItCantSaysSo() throws Exception {
+        fake.add(REPO, "model.gguf", 2_000, true);
+        Files.createDirectories(cache);
+        var perms = Files.getPosixFilePermissions(cache);
+        Files.setPosixFilePermissions(cache, java.nio.file.attribute.PosixFilePermissions.fromString("r-xr-xr-x"));
+        try {
+            assumeFalse(Files.isWritable(cache), "running as root");
+            var e = assertThrows(HubException.class, () -> hub().pull(set("one", Part.of("m", REPO, "model.gguf")), PullListener.NONE));
+            assertEquals(Reason.CACHE_NOT_WRITABLE, e.reason());
+            assertTrue(e.getMessage().startsWith("the cache can't be written: " + cache + ": "), e.getMessage());
+        } finally {
+            Files.setPosixFilePermissions(cache, perms);
+        }
+    }
+
+    @Test void aCancelledCopyLeavesNoPartCopy() throws Exception {
+        fake.add(REPO, "model.gguf", 3 * FornaxHub.COPY_CHUNK, true);
+        var set = set("one", Part.of("m", REPO, "model.gguf"));
+        FornaxHub h = hub();
+        h.cacheLayout().copyInsteadOfLinking();
+        try {
+            assertThrows(CancellationException.class, () -> h.pull(set, p -> {
+                if (p.phase() == Phase.COPYING) Thread.currentThread().interrupt();
+            }));
+        } finally {
+            Thread.interrupted();
+        }
+        Path snap = cache.resolve("models--test-org--Model-GGUF/snapshots").resolve(FakeHub.commit(REPO));
+        assertFalse(Files.exists(snap.resolve("model.gguf.copying")), "the part-copy is deleted");
+        assertFalse(Files.exists(snap.resolve("model.gguf")));
+    }
+
+    @Test void aPullOfWhatIsAllThereNeedsNoWritableCache() throws Exception {
+        fake.add(REPO, "model.gguf", 2_000, true);
+        var set = set("one", Part.of("m", REPO, "model.gguf"));
+        Map<String, Path> files = hub().pull(set, PullListener.NONE);
+        var perms = Files.getPosixFilePermissions(cache);
+        Files.setPosixFilePermissions(cache, java.nio.file.attribute.PosixFilePermissions.fromString("r-xr-xr-x"));
+        try {
+            assumeFalse(Files.isWritable(cache), "running as root");
+            assertEquals(files, hub().pull(set, PullListener.NONE), "nothing to fetch: links aren't probed");
+        } finally {
+            Files.setPosixFilePermissions(cache, perms);
+        }
     }
 
     @Test void aRevisionOrHubCommitThatLeavesTheCacheIsRefused() {

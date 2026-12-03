@@ -1,10 +1,26 @@
 # Changelog
 
-## 0.3.3 (2026-12-04)
+## Unreleased
 
+- The model an engine loads is the pinned file: `HfCache.find`, which `LlamaModel`, `TtsModel`, `WhisperModel`,
+  `DemucsModel` and Fornax Studio load through, finds a file as `FornaxHub`'s status does. Another version at the same
+  path, in another snapshot, is no longer taken for a catalogue file, and `downloaded()` agrees with `status`.
+  `ModelSet.Source.in(cacheRoot)` and `ModelCatalog.source(repo, file)` are new. `HfCache.find` and `require` now
+  refuse a malformed repo or a path that leaves it (`IllegalArgumentException`), and no longer return a directory.
+- `HfCache.require`'s message, and the new `HfCache.downloadCommand(repo, files...)` and `downloadCommand()` of
+  `TtsModel`, `WhisperModel` and `DemucsModel`'s weights, name the `hf download` command at the catalogue's pinned
+  commit (`--revision`). `HfCache.snapshotFiles(snapshot)` lists one snapshot's complete files as `HfCache.files` does;
+  Fornax Studio's chat models are found through `HfCache.files`, so a file in several snapshots is `refs/main`'s.
+- On a disk where the cache can't link a file to its blob (Windows without Developer Mode), a pull counts the copy it
+  makes of each file when it checks free space, reports it (`PullProgress.Phase.COPYING`), and moves a copy into place
+  only once it is whole. Evicting a pinned file frees its blob too, and a copy a killed pull left, but not one a live
+  pull is making. A pull that must write to a cache it can't fails with `HubException.Reason.CACHE_NOT_WRITABLE`.
 - Catalogue models are pinned to a commit, so a download is the same file every time: each file is checked against the
   sha256 it has at that commit. The file already in the cache from an earlier commit of the repo, with that hash, isn't
   downloaded again. `ModelSet.Source` takes the hash as a fourth argument (`pinned()` says whether it has both).
+
+## 0.3.3 (2026-12-04)
+
 - `fornax rm` no longer deletes, unasked, the files of another downloaded model that needs them: removing `ace-step`
   took all of `ace-step-turbo`'s, and `ace-step-xl` `ace-step-xl-turbo`'s, as a model is kept files only while it has
   some of its own. It now names such a model and asks; without a terminal it refuses, and `--yes` goes ahead.

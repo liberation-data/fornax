@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.llama;
 
+import org.liberationdata.fornax.HfCache;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -31,7 +32,7 @@ class IsolatedBatchedLlamaIT {
     @BeforeAll
     static void load() {
         var path = LlamaIsolatedIT.gguf();
-        assumeTrue(path.isPresent(), "model not downloaded: hf download " + LlamaIsolatedIT.REPO + " " + LlamaIsolatedIT.FILE);
+        assumeTrue(path.isPresent(), "model not downloaded: " + HfCache.downloadCommand(LlamaIsolatedIT.REPO, LlamaIsolatedIT.FILE));
         model = LlamaModel.isolated(path.get().toString(), -1, 2048, 2);
     }
 

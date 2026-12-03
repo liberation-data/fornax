@@ -23,7 +23,7 @@ class TtsModelIT {
 
     @BeforeAll
     static void load() {
-        assumeTrue(W.downloaded(), "model not downloaded: hf download " + W.repo);
+        assumeTrue(W.downloaded(), "model not downloaded: " + W.downloadCommand());
         model = new TtsModel(W);
     }
 

@@ -1,5 +1,9 @@
 package org.liberationdata.fornax;
 
+import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelSet.Source;
+
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -21,6 +25,12 @@ import java.util.stream.Stream;
  */
 public final class HfCache {
     private HfCache() {}
+
+    /**
+     * The suffix of a copy into a snapshot not yet whole: where links fail, {@link FornaxHub} copies a blob to
+     * {@code <path>.copying} and moves it to {@code <path>} once it is. Not a file of the repo.
+     */
+    public static final String COPYING = ".copying";
 
     public static Path root() {
         String hub = System.getenv("HF_HUB_CACHE");
@@ -46,20 +56,39 @@ public final class HfCache {
         return Path.of(p);
     }
 
-    /** The file at {@code path} inside any downloaded snapshot of {@code repo} (e.g. "unsloth/Qwen3-4B-GGUF"). */
-    public static Optional<Path> find(String repo, String path) {
-        Path snapshots = root().resolve("models--" + repo.replace("/", "--")).resolve("snapshots");
-        if (!Files.isDirectory(snapshots)) return Optional.empty();
-        try (Stream<Path> s = Files.list(snapshots)) {
-            return s.map(snap -> snap.resolve(path)).filter(Files::exists).findFirst();
-        } catch (IOException e) { throw new UncheckedIOException(e); }
+    /** {@link #find(Path, String, String)} in the cache at {@link #root()}. */
+    public static Optional<Path> find(String repo, String path) { return find(root(), repo, path); }
+
+    /**
+     * The file at {@code path} of {@code repo} (e.g. "unsloth/Qwen3-4B-GGUF") in the cache at {@code root}, as
+     * {@link FornaxHub} finds it, so that what an engine loads is what the hub's status calls present. A file in
+     * {@link ModelCatalog} is the one it is pinned to: its commit's, or the blob of its sha256 in another snapshot, and
+     * not another version at that path. Any other is in the snapshot {@code refs/main} names, else any.
+     *
+     * @throws IllegalArgumentException when {@code repo} isn't {@code org/name} or {@code path} leaves the repo, as
+     *         {@link Source} has them
+     */
+    public static Optional<Path> find(Path root, String repo, String path) {
+        return ModelCatalog.source(repo, path).orElseGet(() -> new Source(repo, path)).in(root);
     }
 
-    /** Like {@link #find} but fails with the {@code hf download} command that would fetch the file. */
+    /**
+     * Like {@link #find} but fails with the {@code hf download} command that would fetch the file: at the commit the
+     * catalogue pins it to, since another version at that path isn't it.
+     */
     public static Path require(String repo, String path) {
         return find(repo, path).orElseThrow(() -> new IllegalStateException(
                 "Not in the Hugging Face cache (" + root() + "): " + repo + " " + path
-                        + "\n  fetch it with: hf download " + repo + " " + path));
+                        + "\n  fetch it with: " + downloadCommand(repo, path)));
+    }
+
+    /**
+     * The {@code hf download} command for files of {@code repo}: at the commit the catalogue pins them to, when they are
+     * catalogue files (a repo's files are all at one commit), so what it fetches is what {@link #find} looks for.
+     */
+    public static String downloadCommand(String repo, String... paths) {
+        String revision = paths.length == 0 ? "" : ModelCatalog.source(repo, paths[0]).map(s -> " --revision " + s.revision()).orElse("");
+        return "hf download " + repo + " " + String.join(" ", paths) + revision;
     }
 
     /** The first of several (repo, path) pairs that is present; pairs are given flat: repo1, path1, repo2, path2... */
@@ -85,7 +114,7 @@ public final class HfCache {
     /**
      * Every complete file of {@code repo} in the cache at {@code root}, by its path in the repo, in path order. A path in
      * several snapshots is the one in the snapshot {@code refs/main} names, else in the first other. A link whose blob
-     * isn't there (a download still in progress) doesn't count.
+     * isn't there (a download still in progress) doesn't count, nor does a copy into the snapshot not yet whole.
      */
     public static Map<String, Path> files(Path root, String repo) {
         Path snapshots = root.resolve("models--" + repo.replace("/", "--")).resolve("snapshots");
@@ -101,16 +130,27 @@ public final class HfCache {
             List<Path> snaps = s.filter(Files::isDirectory)
                     .sorted(Comparator.comparing((Path p) -> !p.getFileName().toString().equals(head)).thenComparing(Path::toString))
                     .toList();
-            for (Path snap : snaps) {
-                try (Stream<Path> w = Files.walk(snap)) {
-                    for (Path f : w.filter(Files::isRegularFile).sorted().toList())   // follows links; drops dangling ones
-                        byPath.putIfAbsent(snap.relativize(f).toString().replace('\\', '/'), f);
-                }
-            }
+            for (Path snap : snaps) snapshotFiles(snap).forEach(byPath::putIfAbsent);
         } catch (IOException e) { throw new UncheckedIOException(e); }
         Map<String, Path> sorted = new LinkedHashMap<>();
         byPath.keySet().stream().sorted().forEach(k -> sorted.put(k, byPath.get(k)));
         return sorted;
+    }
+
+    /**
+     * Every complete file in one snapshot folder ({@code snapshots/<commit>}), by its path in the repo, in path order: what
+     * {@link #files} and {@link FornaxHub} count as there. A link whose blob isn't there (a download still in progress)
+     * doesn't count, nor does a copy into the snapshot not yet whole ({@code <path>.copying}).
+     */
+    public static Map<String, Path> snapshotFiles(Path snapshot) {
+        Map<String, Path> out = new LinkedHashMap<>();
+        if (!Files.isDirectory(snapshot)) return out;
+        try (Stream<Path> w = Files.walk(snapshot)) {
+            for (Path f : w.filter(Files::isRegularFile).filter(x -> !x.getFileName().toString().endsWith(COPYING))
+                    .sorted().toList())   // follows links; drops dangling ones
+                out.put(snapshot.relativize(f).toString().replace('\\', '/'), f);
+        } catch (IOException e) { throw new UncheckedIOException(e); }
+        return out;
     }
 
     /** {@code "models--org--name"} to {@code "org/name"}, or null for anything else (datasets, spaces, {@code .locks}). */

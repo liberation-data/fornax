@@ -37,7 +37,7 @@ class BatchedLlamaIT {
     @BeforeAll
     static void load() {
         var p = HfCache.find(REPO, FILE);
-        assumeTrue(p.isPresent(), "model not downloaded: hf download " + REPO + " " + FILE);
+        assumeTrue(p.isPresent(), "model not downloaded: " + HfCache.downloadCommand(REPO, FILE));
         path = p.get().toString();
         batched = new LlamaModel(path, -1, 2048, 4);
     }

@@ -43,7 +43,7 @@ final class PullLine implements PullListener {
             case CHECKING -> {}
             case PRESENT -> end("  " + label(p) + "  " + Fmt.bytes(p.bytesTotal()) + "  (already downloaded)");
             case WAITING -> end("  " + label(p) + "  waiting for another download of the same file");
-            case DOWNLOADING -> {
+            case DOWNLOADING, COPYING -> {
                 long now = System.nanoTime();
                 if (now - lastDraw < (terminal ? 200_000_000L : 5_000_000_000L)) return;
                 lastDraw = now;
@@ -74,6 +74,7 @@ final class PullLine implements PullListener {
         long have = p.bytesDone(), total = p.bytesTotal();
         if (total > 0) b.append(String.format(Locale.ROOT, "  %3d%%  %s / %s", Math.min(100, have * 100 / total), Fmt.bytes(have), Fmt.bytes(total)));
         else b.append("  ").append(Fmt.bytes(have));
+        if (p.phase() == PullProgress.Phase.COPYING) return b.append("  copying into the cache").toString();   // not the download's rate
         if (p.bytesPerSecond() > 0) b.append("  ").append(Fmt.bytes((long) p.bytesPerSecond())).append("/s");
         if (!done) p.eta().ifPresent(eta -> b.append("  ").append(Fmt.seconds(eta.toMillis() / 1000.0)).append(" left"));
         return b.toString();

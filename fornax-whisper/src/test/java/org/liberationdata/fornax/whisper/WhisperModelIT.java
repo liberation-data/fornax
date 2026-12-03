@@ -32,9 +32,9 @@ class WhisperModelIT {
 
     @BeforeAll
     static void setUp() {
-        assumeTrue(TtsModel.Weights.KOKORO.downloaded(), "Kokoro not downloaded: hf download " + TtsModel.Weights.KOKORO.repo);
+        assumeTrue(TtsModel.Weights.KOKORO.downloaded(), "Kokoro not downloaded: " + TtsModel.Weights.KOKORO.downloadCommand());
         var w = WhisperModel.Weights.BASE_EN.downloaded() ? WhisperModel.Weights.BASE_EN : WhisperModel.Weights.LARGE_V3_TURBO;
-        assumeTrue(w.downloaded(), "whisper not downloaded: hf download " + w.repo + " " + w.file);
+        assumeTrue(w.downloaded(), "whisper not downloaded: " + w.downloadCommand());
         float[] a, b;
         int rate;
         try (var tts = new TtsModel(TtsModel.Weights.KOKORO)) {

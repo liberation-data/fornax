@@ -345,9 +345,9 @@ public final class LlamaModel implements AutoCloseable {
             return HfCache.find(repo, modelFile).isPresent() && (mmprojFile == null || HfCache.find(repo, mmprojFile).isPresent());
         }
 
-        /** The {@code hf download} command that fetches these weights. */
+        /** The {@code hf download} command that fetches these weights: at the commit the catalogue pins, for its models. */
         public String downloadCommand() {
-            return "hf download " + repo + " " + modelFile + (mmprojFile == null ? "" : " " + mmprojFile);
+            return mmprojFile == null ? HfCache.downloadCommand(repo, modelFile) : HfCache.downloadCommand(repo, modelFile, mmprojFile);
         }
 
         /** By name, ignoring case and '-' or '.' vs '_': "qwen3-vl-4b", "paddleocr-vl", "qwen3-embedding-0.6b". */

@@ -35,9 +35,7 @@ class ModelsTest {
      */
     static void put(Path cache, String repo, String file) throws Exception {
         Path repoDir = cache.resolve("models--" + repo.replace("/", "--"));
-        String name = org.liberationdata.fornax.hub.ModelCatalog.all().stream().flatMap(m -> m.parts().stream())
-                .flatMap(p -> p.sources().stream()).filter(s -> s.repo().equals(repo) && s.file().equals(file))
-                .map(s -> s.sha256()).findFirst().orElse(file + ".blob");
+        String name = org.liberationdata.fornax.hub.ModelCatalog.source(repo, file).map(s -> s.sha256()).orElse(file + ".blob");
         Path blob = repoDir.resolve("blobs/" + name);
         Files.createDirectories(blob.getParent());
         Files.writeString(blob, file);

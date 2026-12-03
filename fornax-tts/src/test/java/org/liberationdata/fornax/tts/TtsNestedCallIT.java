@@ -23,7 +23,7 @@ class TtsNestedCallIT {
 
     @Test
     void anotherModelSpeakingFromAChunkConsumerLeavesTheOuterStreamAlone() {
-        assumeTrue(W.downloaded(), "model not downloaded: hf download " + W.repo);
+        assumeTrue(W.downloaded(), "model not downloaded: " + W.downloadCommand());
         try (var outerModel = new TtsModel(W); var innerModel = new TtsModel(W)) {
             String voice = outerModel.voices().isEmpty() ? null : outerModel.voices().getFirst();
             List<Audio> outer = new ArrayList<>(), inner = new ArrayList<>(), innerResult = new ArrayList<>();

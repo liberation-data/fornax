@@ -392,6 +392,9 @@ hf download Comfy-Org/flux2-dev split_files/vae/flux2-vae.safetensors
 hf download Comfy-Org/z_image_turbo split_files/text_encoders/qwen_3_4b.safetensors
 ```
 
+Fornax loads a catalogue model's file at the commit the catalogue pins. `hf download` fetches `main`: if the repo has
+changed the file since, add the `--revision` that `HfCache.require`'s error names, or use `fornax pull`.
+
 ## The fornax command
 
 `fornax` fetches models and tries them without writing any code:

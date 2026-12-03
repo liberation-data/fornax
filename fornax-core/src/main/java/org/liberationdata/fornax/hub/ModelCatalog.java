@@ -86,6 +86,15 @@ public final class ModelCatalog {
     /** The set with this id or alias, ignoring case. */
     public static Optional<ModelSet> byName(String name) { return ALL.stream().filter(m -> m.isNamed(name)).findFirst(); }
 
+    /**
+     * The catalogue's source for {@code file} of {@code repo}, pinned to its commit and sha256, when a set uses it:
+     * what {@link org.liberationdata.fornax.HfCache#find} looks for, so an engine loads the file the catalogue names.
+     */
+    public static Optional<Source> source(String repo, String file) {
+        return ALL.stream().flatMap(m -> m.parts().stream()).flatMap(p -> p.sources().stream())
+                .filter(s -> s.repo().equals(repo) && s.file().equals(file)).findFirst();
+    }
+
     /** Like {@link #byName}, but fails with the names there are. */
     public static ModelSet require(String name) {
         return byName(name).orElseThrow(() -> new IllegalArgumentException("No model set named " + name + ". Known: "

@@ -32,7 +32,7 @@ class ParallelServerIT {
     @BeforeAll
     static void start() throws Exception {
         assumeTrue(HfCache.find("Qwen/Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q8_0.gguf").isPresent(),
-                "model not downloaded: hf download Qwen/Qwen3-0.6B-GGUF Qwen3-0.6B-Q8_0.gguf");
+                "model not downloaded: " + HfCache.downloadCommand("Qwen/Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q8_0.gguf"));
         server = FornaxServer.builder().port(0).model("qwen3-0.6b").contextSize(2048).parallel(2).budgetBytes(8L << 30)
                 .log(s -> {}).build().start();
     }

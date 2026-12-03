@@ -73,7 +73,13 @@ public final class FornaxHub {
     private static final Duration LOCK_POLL = Duration.ofMillis(200);
     private static final long PROGRESS_EVERY_NANOS = 100_000_000L;
 
+    /** What {@link CacheLayout#link} copies at a time where links fail; a copy's first chunk is always reported. */
+    static final int COPY_CHUNK = 1 << 20;
+
     private final CacheLayout cache;
+
+    /** The cache's layout, for tests in this package. */
+    CacheLayout cacheLayout() { return cache; }
     private final ModelFolders folders;
     private final HubHttp http;
     private final long reserveBytes;
@@ -194,16 +200,8 @@ public final class FornaxHub {
                 ref.pick(info.files().stream().map(RepoIndex.RepoFile::path).toList(), true));
     }
 
-    /** The complete files in one snapshot of repo, by path. */
-    private Map<String, Path> snapshotFiles(String repo, String commit) throws IOException {
-        Path snap = cache.snapshots(repo).resolve(commit);
-        Map<String, Path> out = new LinkedHashMap<>();
-        if (!Files.isDirectory(snap)) return out;
-        try (var w = Files.walk(snap)) {   // follows links; drops dangling ones (a download in progress)
-            for (Path f : w.filter(Files::isRegularFile).sorted().toList()) out.put(snap.relativize(f).toString().replace('\\', '/'), f);
-        }
-        return out;
-    }
+    /** The complete files in one snapshot of repo, by path, as {@link HfCache#files} counts them. */
+    private Map<String, Path> snapshotFiles(String repo, String commit) { return HfCache.snapshotFiles(cache.snapshots(repo).resolve(commit)); }
 
     /** The sets this hub knows by name. */
     List<ModelSet> catalogue() { return catalogue; }
@@ -351,8 +349,9 @@ public final class FornaxHub {
         RemoteFile rf = new RemoteFile(s, item.commit(), etag, item.size());
         try (BlobLock lock = BlobLock.acquire(cache.lock(repo, etag), cancel,
                 () -> progress.event(index, Phase.WAITING, sizeOrZero(part), item.size(), false))) {
+            // The note names the file until it is linked, so that evict knows whose lock a part-copy is under
+            cache.writePending(repo, etag, s.file(), item.size());
             if (!isComplete(blob, item.size())) {
-                cache.writePending(repo, etag, s.file(), item.size());
                 progress.started(index, sizeOrZero(part));
                 try {
                     http.download(rf, part, bytes -> progress.event(index, Phase.DOWNLOADING, bytes, item.size(), false), cancel);
@@ -361,9 +360,16 @@ public final class FornaxHub {
                     throw e;
                 }
                 Files.move(part, blob, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            }
+            Path file;
+            try {
+                file = cache.link(repo, item.commit(), s.file(), etag, n -> {
+                    cancel.check();   // a copy deletes what it made when this throws
+                    progress.event(index, Phase.COPYING, n, item.size(), n <= COPY_CHUNK);
+                });
+            } finally {
                 Files.deleteIfExists(cache.pending(repo, etag));
             }
-            Path file = cache.link(repo, item.commit(), s.file(), etag);
             if (!CacheLayout.isCommit(s.revision())) cache.writeRef(repo, s.revision(), item.commit());
             progress.event(index, Phase.DONE, item.size() >= 0 ? item.size() : sizeOf(blob), item.size(), true);
             return file;
@@ -371,7 +377,10 @@ public final class FornaxHub {
     }
 
     private void checkDisk(PullPlan plan) throws IOException {
+        if (plan.complete()) return;   // before the links probe, which writes: a read-only cache with it all is fine
         long need = plan.bytesToDownload();
+        if (!cache.links())   // each file fetched is copied into its snapshot too, beside its blob
+            need += plan.items().stream().filter(PullPlan.Item::needed).mapToLong(i -> Math.max(0, i.size())).sum();
         if (need == 0) return;
         Files.createDirectories(cache.root());
         var store = Files.getFileStore(cache.root());
@@ -408,9 +417,9 @@ public final class FornaxHub {
                 if (startNanos < 0) startNanos = System.nanoTime();
                 if (bytes > done[i]) transferred += bytes - done[i];   // less: the server restarted the file from 0
             }
-            if (items.get(i).needed()) done[i] = bytes;
+            if (items.get(i).needed() && phase != Phase.COPYING) done[i] = bytes;   // a copy's bytes aren't the download's
             long now = System.nanoTime();
-            boolean phaseEvent = phase != Phase.DOWNLOADING && phase != Phase.WAITING;
+            boolean phaseEvent = phase != Phase.DOWNLOADING && phase != Phase.WAITING && phase != Phase.COPYING;
             if (!always && !phaseEvent && now - lastEvent < PROGRESS_EVERY_NANOS) return;
             lastEvent = now;
             double rate = startNanos < 0 ? 0 : transferred / Math.max(1e-3, (now - startNanos) / 1e9);
@@ -474,13 +483,15 @@ public final class FornaxHub {
      * Removes the set's files from the Hugging Face cache. For each part, only the source it resolves to there (the
      * one {@link #find} and {@link #status} report) is removed, not the same file published in its other sources'
      * repos, which Fornax did not pull for this set: that source's entries in every snapshot of its repo, then each blob
-     * they pointed at unless another snapshot entry still points at it. Any partial download a Fornax pull left of the
-     * part, from whichever source, goes too. A part
+     * they pointed at unless another snapshot entry still points at it (a pinned source's blob of its sha256 counts as
+     * pointed at: where links fail, the entry is a copy, and a pull stopped while copying leaves only the blob). Any
+     * partial download a Fornax pull left of the part, from whichever source, goes too. A part
      * is kept whole when a set in {@code others} that is on disk (has a part present that this set doesn't share)
      * uses the same file: evicting ACE-Step turbo keeps the VAE that ACE-Step XL, also downloaded, needs. A set all of
      * whose files this one shares (ACE-Step turbo, evicting ACE-Step) isn't kept whole, so call
      * {@link #planEviction} first to see which sets would break.
-     * Files in model folders are never touched. A blob another pull is downloading (its lock is held) is left.
+     * Files in model folders are never touched. A blob another pull is downloading (its lock is held) is left, and so
+     * is a copy into a snapshot that a pull is making where links fail.
      */
     @SuppressWarnings("try")
     public Eviction evict(ModelSet set, Collection<ModelSet> others) throws IOException {
@@ -489,10 +500,26 @@ public final class FornaxHub {
         long freed = 0;
         Map<String, Set<Path>> candidates = new LinkedHashMap<>();
         for (String repo : d.repos()) candidates.put(repo, new LinkedHashSet<>());
+        for (PinnedBlob b : d.pinnedBlobs()) candidates.get(b.repo()).add(b.blob());
         for (Entry e : d.entries()) {
             if (e.blob() != null) candidates.get(e.repo()).add(e.blob());
             else if (Files.isRegularFile(e.path(), LinkOption.NOFOLLOW_LINKS)) freed += sizeOrZero(e.path());
             if (Files.deleteIfExists(e.path())) removed.add(e.path());
+        }
+        for (PartCopy c : d.partCopies()) {   // under its blob's lock: a live pull's copy is left to it
+            List<BlobLock> locks = new ArrayList<>();
+            try {
+                for (String etag : c.etags()) {
+                    BlobLock lock = BlobLock.tryAcquire(cache.lock(c.repo(), etag));
+                    if (lock == null) break;
+                    locks.add(lock);
+                }
+                if (locks.size() < c.etags().size()) continue;
+                long size = sizeOrZero(c.path());
+                if (Files.deleteIfExists(c.path())) { freed += size; removed.add(c.path()); }
+            } finally {
+                for (BlobLock lock : locks) lock.close();
+            }
         }
         for (Partial p : d.partials()) {   // partial downloads are Fornax's own (its .pending notes), from any source
             Path incomplete = cache.incomplete(p.repo(), p.etag());
@@ -525,7 +552,8 @@ public final class FornaxHub {
     /**
      * What {@link #evict(ModelSet, Collection) evict(set, others)} would delete, and which sets in {@code others} that
      * are complete on disk would lose a file to it, without deleting anything. An app removing a model can name those
-     * sets and ask before it evicts.
+     * sets and ask before it evicts. A file another pull holds the lock of (a blob or copy it is making) is listed,
+     * though evict leaves it while that pull runs.
      */
     public EvictionPlan planEviction(ModelSet set, Collection<ModelSet> others) throws IOException {
         Doomed d = doomed(set, others);
@@ -539,6 +567,7 @@ public final class FornaxHub {
             if (e.blob() != null) blobs.computeIfAbsent(e.repo(), r -> new LinkedHashSet<>()).add(e.blob());
             else if (Files.isRegularFile(e.path(), LinkOption.NOFOLLOW_LINKS)) bytes += sizeOrZero(e.path());
         }
+        for (PinnedBlob b : d.pinnedBlobs()) blobs.computeIfAbsent(b.repo(), r -> new LinkedHashSet<>()).add(b.blob());
         for (var e : blobs.entrySet()) {
             Set<Path> stillUsed = blobsLinked(e.getKey(), entries);
             for (Path blob : e.getValue()) {
@@ -546,6 +575,10 @@ public final class FornaxHub {
                 files.add(blob);
                 bytes += sizeOrZero(blob);
             }
+        }
+        for (PartCopy c : d.partCopies()) {
+            files.add(c.path());
+            bytes += sizeOrZero(c.path());
         }
         for (Partial p : d.partials()) {
             Path incomplete = cache.incomplete(p.repo(), p.etag());
@@ -563,13 +596,20 @@ public final class FornaxHub {
     }
 
     /** What an eviction deletes, found before deleting anything, for {@link #evict} to delete and {@link #planEviction} to show. */
-    private record Doomed(List<Part> kept, Set<Gone> gone, List<Entry> entries, Set<Partial> partials, Set<String> repos) {}
+    private record Doomed(List<Part> kept, Set<Gone> gone, List<Entry> entries, Set<Partial> partials, Set<String> repos,
+                          Set<PinnedBlob> pinnedBlobs, Set<PartCopy> partCopies) {}
 
     /** A file whose entries go from every snapshot of its repo. */
     private record Gone(String repo, String file) {}
 
     /** A snapshot entry, and the blob it links to (null for a file copied into the snapshot). */
     private record Entry(String repo, Path path, Path blob) {}
+
+    /** A pinned file's blob, named by its sha256: where links fail, its snapshot entries are copies, which name no blob. */
+    private record PinnedBlob(String repo, Path blob) {}
+
+    /** A copy into a snapshot not yet whole, and the etags whose blob locks a pull making it would hold. */
+    private record PartCopy(String repo, Path path, Set<String> etags) {}
 
     /** A partial download Fornax left. */
     private record Partial(String repo, String etag) {}
@@ -580,9 +620,13 @@ public final class FornaxHub {
         List<Entry> entries = new ArrayList<>();
         Set<Partial> partials = new LinkedHashSet<>();   // two parts with one source find its partial twice
         Set<String> repos = new LinkedHashSet<>();
+        Set<PinnedBlob> pinnedBlobs = new LinkedHashSet<>();
+        Set<PartCopy> partCopies = new LinkedHashSet<>();   // as partials: two parts with one source find it twice
         for (Part part : set.parts()) {
             if (sharedWithAnother(set, part, others)) { kept.add(part); continue; }
-            Optional<Source> resolved = part.sources().stream().filter(s -> cache.find(s).isPresent()).findFirst();
+            Optional<Source> resolved = part.sources().stream().filter(s -> cache.find(s).isPresent()).findFirst()
+                    .or(() -> part.sources().stream()   // only its blob: a pull stopped before (or while) linking it
+                            .filter(s -> s.pinned() && Files.isRegularFile(cache.blob(s.repo(), s.sha256()))).findFirst());
             if (resolved.isPresent() && gone.add(new Gone(resolved.get().repo(), resolved.get().file()))) {
                 Source s = resolved.get();
                 String repo = s.repo();
@@ -596,6 +640,7 @@ public final class FornaxHub {
                         }
                     }
                 }
+                if (s.sha256() != null) pinnedBlobs.add(new PinnedBlob(repo, cache.blob(repo, s.sha256()).toAbsolutePath().normalize()));
             }
             for (Source s : part.sources()) {
                 for (CacheLayout.Pending p : cache.pendings(s.repo())) {
@@ -603,9 +648,38 @@ public final class FornaxHub {
                     partials.add(new Partial(s.repo(), p.etag()));
                     repos.add(s.repo());   // to prune its folder
                 }
+                for (Path copying : partCopies(s)) {
+                    Set<String> etags = copyLocks(s);
+                    if (etags.isEmpty()) continue;
+                    partCopies.add(new PartCopy(s.repo(), copying, etags));
+                    repos.add(s.repo());
+                }
             }
         }
-        return new Doomed(kept, gone, entries, partials, repos);
+        return new Doomed(kept, gone, entries, partials, repos, pinnedBlobs, partCopies);
+    }
+
+    /** The copies of the source's path into any snapshot of its repo that aren't whole: being made, or left by a killed pull. */
+    private List<Path> partCopies(Source s) throws IOException {
+        Path snaps = cache.snapshots(s.repo());
+        if (!Files.isDirectory(snaps)) return List.of();
+        try (Stream<Path> l = Files.list(snaps)) {
+            return l.map(snap -> CacheLayout.copying(snap.resolve(s.file())))
+                    .filter(c -> Files.isRegularFile(c, LinkOption.NOFOLLOW_LINKS)).toList();
+        }
+    }
+
+    /**
+     * The blob locks to hold to delete a copy of the source's path into a snapshot: a pull copying a file holds its
+     * blob's, and keeps the {@code .pending} note naming the etag until the file is linked, so each note's for the path
+     * (whichever version it is), and the pinned sha256's. Empty for an unpinned source with no note: then no pull is
+     * copying it, but one could start, and the copy is left.
+     */
+    private Set<String> copyLocks(Source s) {
+        Set<String> etags = new LinkedHashSet<>();
+        if (s.sha256() != null) etags.add(s.sha256());
+        for (CacheLayout.Pending p : cache.pendings(s.repo())) if (p.path().equals(s.file())) etags.add(p.etag());
+        return etags;
     }
 
     /** The blobs of repo that a snapshot entry, other than those in {@code except}, links to. */

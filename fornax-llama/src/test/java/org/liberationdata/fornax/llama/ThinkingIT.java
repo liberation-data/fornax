@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.llama;
 
+import org.liberationdata.fornax.HfCache;
 import org.junit.jupiter.api.Test;
 import org.liberationdata.fornax.llama.LlamaModel.Message;
 import org.liberationdata.fornax.llama.LlamaModel.Mode;
@@ -21,7 +22,7 @@ class ThinkingIT {
 
     static String gguf() {
         var p = LlamaIsolatedIT.gguf();
-        assumeTrue(p.isPresent(), "model not downloaded: hf download " + LlamaIsolatedIT.REPO + " " + LlamaIsolatedIT.FILE);
+        assumeTrue(p.isPresent(), "model not downloaded: " + HfCache.downloadCommand(LlamaIsolatedIT.REPO, LlamaIsolatedIT.FILE));
         return p.get().toString();
     }
 

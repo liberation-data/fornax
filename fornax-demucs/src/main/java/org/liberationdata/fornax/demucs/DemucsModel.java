@@ -63,6 +63,9 @@ public final class DemucsModel implements AutoCloseable {
         public String path() { return HfCache.require(repo, file).toString(); }
         public boolean downloaded() { return HfCache.find(repo, file).isPresent(); }
 
+        /** The {@code hf download} command that fetches this file: at the commit the catalogue pins, for its models. */
+        public String downloadCommand() { return HfCache.downloadCommand(repo, file); }
+
         /** By name, ignoring case and '-' or '_': "htdemucs", "htdemucs-6s", "htdemucs_ft". */
         public static Weights named(String name) { return valueOf(name.toUpperCase().replace('-', '_')); }
     }

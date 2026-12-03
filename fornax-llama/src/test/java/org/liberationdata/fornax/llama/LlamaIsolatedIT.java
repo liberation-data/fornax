@@ -49,7 +49,7 @@ class LlamaIsolatedIT {
     @BeforeAll
     static void load() {
         var path = gguf();
-        assumeTrue(path.isPresent(), "model not downloaded: hf download " + REPO + " " + FILE);
+        assumeTrue(path.isPresent(), "model not downloaded: " + HfCache.downloadCommand(REPO, FILE));
         model = LlamaModel.isolated(path.get().toString(), null, -1, 4096);
     }
 

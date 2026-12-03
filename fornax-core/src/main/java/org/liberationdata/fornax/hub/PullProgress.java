@@ -32,6 +32,11 @@ public record PullProgress(ModelSet set, Part part, int index, int count, Phase 
         WAITING,
         /** Bytes are arriving. */
         DOWNLOADING,
+        /**
+         * Downloaded (or already in the cache), and copied into its snapshot, as on a disk where the snapshot can't link
+         * to it (Windows without Developer Mode). The bytes are the part's, copied so far.
+         */
+        COPYING,
         /** Downloaded, verified and linked into the cache. */
         DONE
     }

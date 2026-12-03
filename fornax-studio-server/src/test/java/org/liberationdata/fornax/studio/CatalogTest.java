@@ -4,6 +4,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.llama.LlamaModel;
 
 import java.nio.charset.StandardCharsets;
@@ -18,8 +20,13 @@ import static org.junit.jupiter.api.Assertions.*;
 class CatalogTest {
     @TempDir Path root;
 
+    /** A catalogue file's snapshot is its pinned commit's, as a pull makes it; any other file's is {@code snapshot}. */
+    static String pinned(String repo, String path, String snapshot) {
+        return ModelCatalog.source(repo, path).map(ModelSet.Source::revision).orElse(snapshot);
+    }
+
     private void file(String repo, String snapshot, String path, int bytes) throws Exception {
-        Path p = root.resolve("models--" + repo.replace("/", "--")).resolve("snapshots").resolve(snapshot).resolve(path);
+        Path p = root.resolve("models--" + repo.replace("/", "--")).resolve("snapshots").resolve(pinned(repo, path, snapshot)).resolve(path);
         Files.createDirectories(p.getParent());
         Files.write(p, new byte[bytes]);
     }
@@ -40,6 +47,18 @@ class CatalogTest {
         assertEquals(12, sharded.sizeBytes());
         assertEquals("Model-Q4", sharded.name());
         assertTrue(sharded.available());
+    }
+
+    @Test void aChatModelInSeveralSnapshotsIsRefsMains() throws Exception {
+        file("some/Model-GGUF", "a", "Model-Q4.gguf", 3);
+        file("some/Model-GGUF", "b", "Model-Q4.gguf", 5);
+        Path refs = root.resolve("models--some--Model-GGUF/refs");
+        Files.createDirectories(refs);
+        Files.writeString(refs.resolve("main"), "b");
+
+        List<Catalog.Model> chat = new Catalog(root).chatModels();
+        assertEquals(List.of("chat:some/Model-GGUF/Model-Q4.gguf"), chat.stream().map(Catalog.Model::id).toList());
+        assertEquals(5, chat.get(0).sizeBytes(), "refs/main's snapshot, not the first in order");
     }
 
     @Test void speechModelsAreNotChatModelsThoughTheirArchitectureIs() throws Exception {
@@ -65,7 +84,7 @@ class CatalogTest {
     }
 
     private void bytes(String repo, String snapshot, String path, byte[] content) throws Exception {
-        Path p = root.resolve("models--" + repo.replace("/", "--")).resolve("snapshots").resolve(snapshot).resolve(path);
+        Path p = root.resolve("models--" + repo.replace("/", "--")).resolve("snapshots").resolve(pinned(repo, path, snapshot)).resolve(path);
         Files.createDirectories(p.getParent());
         Files.write(p, content);
     }

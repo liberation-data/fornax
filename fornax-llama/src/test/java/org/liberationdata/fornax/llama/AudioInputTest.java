@@ -123,7 +123,8 @@ class AudioInputTest {
             assertEquals(asr, w.audio(), w.name());
             assertEquals(!asr && w.mmprojFile != null, w.vision(), w.name());
         }
-        assertEquals("hf download ggml-org/Qwen3-ASR-0.6B-GGUF Qwen3-ASR-0.6B-Q8_0.gguf mmproj-Qwen3-ASR-0.6B-Q8_0.gguf",
+        assertEquals("hf download ggml-org/Qwen3-ASR-0.6B-GGUF Qwen3-ASR-0.6B-Q8_0.gguf mmproj-Qwen3-ASR-0.6B-Q8_0.gguf --revision "
+                        + org.liberationdata.fornax.hub.ModelCatalog.source(Weights.QWEN3_ASR_0_6B.repo, Weights.QWEN3_ASR_0_6B.modelFile).orElseThrow().revision(),
                 Weights.QWEN3_ASR_0_6B.downloadCommand());
     }
 
