@@ -280,6 +280,17 @@ project(':fornax-whisper') {
     dependencies { testImplementation project(':fornax-tts') }
 }
 
+project(':fornax-onnx') {
+    // The spike's tests read ONNX Runtime from -Pfornax.onnx.library (a libonnxruntime extracted from the 1.29.0 jar)
+    // and skip without it; ORT's own Java API, from the same jar, is the reference the binding is checked against.
+    def jar = new File(System.getProperty('user.home'), '.m2/repository/com/microsoft/onnxruntime/onnxruntime/1.29.0/onnxruntime-1.29.0.jar')
+    dependencies { if (jar.exists()) testImplementation files(jar) }
+    tasks.withType(Test).configureEach {
+        def cli = gradle.startParameter.projectProperties
+        ['fornax.onnx.library'].each { p -> if (cli.containsKey(p)) systemProperty p, cli[p] }
+    }
+}
+
 project(':fornax-demucs') {
     // The episode test reads a private song and its reference stems from these paths (-P or the environment), and
     // skips without them: FORNAX_DEMUCS_SONG, FORNAX_DEMUCS_VOCALS, FORNAX_DEMUCS_OUT.
