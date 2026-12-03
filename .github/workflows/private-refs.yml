@@ -1,0 +1,39 @@
+# Fails a pull request whose text, commits or added lines name the maintainers' private tracker or
+# repository. Findings there stay private until a fix and its advisory are public. The patterns are
+# split up below so this file doesn't match itself.
+name: Private references
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Look for private references
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          pattern="(ops""#[0-9]|fornax""-private)"
+          found=0
+          check() {
+            if printf '%s\n' "$2" | grep -inE "$pattern"; then
+              echo "::error::$1 names a private reference. Describe it in public terms instead."
+              found=1
+            fi
+          }
+          check "The pull request title" "$TITLE"
+          check "The pull request description" "$BODY"
+          check "A commit message" "$(git log --format=%B "$BASE..$HEAD")"
+          check "An added line" "$(git diff "$BASE...$HEAD" | grep '^+' | grep -v '^+++')"
+          exit $found
