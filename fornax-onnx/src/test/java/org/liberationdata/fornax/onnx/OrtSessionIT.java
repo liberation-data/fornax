@@ -103,8 +103,8 @@ class OrtSessionIT {
 
     /**
      * Fornax's whole path (WordPiece in Java, ORT 1.29.0 through FFM, mean pooling) against Embabel's
-     * OnnxEmbeddingService (DJL's tokenizer, ORT 1.22.0 through JNI, mean pooling without normalising), whose vectors are in minilm-embabel-vectors.json,
-     * recorded from embabel-agent-onnx 1.5.5-SNAPSHOT (embabel-agent main at 0a0c20d, 3 December 2026).
+     * OnnxEmbeddingService (DJL's tokenizer, ORT 1.22.0 through JNI), pooled the same way. Its vectors are in
+     * minilm-embabel-vectors.json, recorded from embabel-agent-onnx 1.5.5-SNAPSHOT on 3 December 2026.
      */
     @Test
     @SuppressWarnings("unchecked")
@@ -151,7 +151,7 @@ class OrtSessionIT {
         assertEquals(0, differ, "vectors that differ from Embabel's by more than 1e-5");
     }
 
-    /** As Embabel's OnnxEmbeddingService: the mean over the attended tokens, not normalised. */
+    /** The mean over the attended tokens, as Embabel's OnnxEmbeddingService pools. */
     static float[] meanPool(float[] hidden, long[] mask, int dim) {
         float[] v = new float[dim];
         int n = 0;

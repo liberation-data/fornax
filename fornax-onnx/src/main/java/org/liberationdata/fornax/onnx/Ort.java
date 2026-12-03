@@ -18,8 +18,8 @@ import java.nio.file.Path;
  *
  * <p>The C API is one table of function pointers ({@code OrtApi}), reached through {@code OrtGetApiBase()->GetApi}.
  * The slots below were checked, all 41, against {@code include/onnxruntime/core/session/onnxruntime_c_api.h} at two
- * commits of intel/onnxruntime (Microsoft's repository is gone from GitHub since November 2026; Intel's fork keeps
- * its history):
+ * commits of intel/onnxruntime (Microsoft's repository has been unavailable on GitHub since November 2026; Intel's
+ * fork keeps its history):
  * <ul>
  *   <li>53211cd33520871e43a346cef69fcfd408f54429 (10 August 2026): the header's last change before "Bump ORT
  *       Version to 1.30", so 1.29's API ({@code ORT_API_VERSION 29}, 425 entries);</li>
