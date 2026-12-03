@@ -3,15 +3,37 @@ package org.liberationdata.fornax.hub;
 import org.junit.jupiter.api.Test;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
 import org.liberationdata.fornax.hub.ModelSet.Part;
+import org.liberationdata.fornax.hub.ModelSet.Source;
 
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class ModelCatalogTest {
+    /** A catalogue model is the same files on every pull: each at a commit, with the sha256 its download must have. */
+    @Test void everyFileIsPinnedToACommitAndItsHash() {
+        for (ModelSet m : ModelCatalog.all())
+            for (Part p : m.parts())
+                for (Source s : p.sources())
+                    assertTrue(s.pinned(), m.id() + ": " + s.repo() + " " + s.file() + " follows " + s.revision()
+                            + (s.sha256() == null ? ", with no sha256" : ""));
+    }
+
+    @Test void aRepoIsAtOneCommitAndAFileHasOneHash() {
+        Map<String, String> commits = new HashMap<>(), hashes = new HashMap<>();
+        for (ModelSet m : ModelCatalog.all())
+            for (Part p : m.parts())
+                for (Source s : p.sources()) {
+                    assertEquals(commits.computeIfAbsent(s.repo(), r -> s.revision()), s.revision(), s.repo());
+                    assertEquals(hashes.computeIfAbsent(s.repo() + " " + s.file(), f -> s.sha256()), s.sha256(), s.file());
+                }
+    }
+
     @Test void namesAreUnique() {
         Set<String> seen = new HashSet<>();
         for (ModelSet m : ModelCatalog.all()) {

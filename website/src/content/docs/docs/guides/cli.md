@@ -111,8 +111,8 @@ An alias is a model set from [the catalogue](/docs/guides/models/#the-catalogue)
 them. `fornax pull` downloads with [`FornaxHub`](/docs/guides/models/): into the Hugging Face cache, in the layout
 `hf download` uses, so `fornax`, `hf`, Fornax Studio and your own app share one copy of each file. Files already in the
 cache, or in a [model folder](/docs/guides/models/#model-folders), are used as they are. An interrupted download
-resumes; each file is checked against the Hub's hash. The progress line shows each file's bytes, the download rate
-and the time left.
+resumes; each file is checked against its hash (for an alias, the one the catalogue pins it to). The progress line
+shows each file's bytes, the download rate and the time left.
 
 A gated repo (`ltx-2.5-distilled`, for one) needs its terms accepted on its huggingface.co page and a token in
 `HF_TOKEN` (or from `hf auth login`). Without them, the pull stops with a message that names the repo and what to do.

@@ -81,7 +81,9 @@ A pull:
   the other started.
 - **verifies.** Each file is checked against the hash the Hub gives for it: the SHA-256 of an LFS file (the
   `X-Linked-Etag` header), or the git blob hash of a small file. If the hash does not match, the file is deleted and the
-  pull fails with `HubException` (reason `CHECKSUM_MISMATCH`).
+  pull fails with `HubException` (reason `CHECKSUM_MISMATCH`). A `Source` with its own SHA-256 (every catalogue file
+  has one) is checked against that instead: if the Hub gives another, the pull fails with the same reason before it
+  downloads anything.
 - **checks free space first.** Before it downloads anything, the pull adds up what it still needs to fetch. If that
   would leave less than 1 GB free on the cache's disk, it fails with reason `DISK_SPACE`. Change the margin with
   `FornaxHub.builder().reserveBytes(...)`.
@@ -123,7 +125,8 @@ Cancelling closes the connection immediately. The partial file stays on disk, so
 `task.result()` then completes with a `CancellationException`. A blocking `pull` is cancelled by interrupting its
 thread.
 
-To show the download size before the user starts a pull, call `plan`. It makes one HEAD request for each missing part:
+To show the download size before the user starts a pull, call `plan`. It makes one HEAD request for each missing part
+(none for a pinned one whose blob is already in the cache):
 
 <!-- snippet: Models#plan -->
 ```java
@@ -153,7 +156,9 @@ it and did not finish; its `size()` is then the full size, recorded when the pul
 `find(part)` looks for a part's file:
 
 1. In the Hugging Face cache: in the snapshot that the source's branch (usually `main`) points to, then in any other
-   snapshot. An older snapshot's file still loads, and when you are offline it is the only one there is.
+   snapshot. An older snapshot's file still loads, and when you are offline it is the only one there is. A source
+   pinned to a commit (every catalogue file is) looks in that commit's snapshot only, unless it names the file's SHA-256:
+   then another snapshot's file is it too when it links to the blob of that hash.
 2. In the configured model folders, in order.
 
 `require(set)` returns every part's file, by role, or throws an exception that names the missing parts.
@@ -265,6 +270,10 @@ hub.pull(mine, PullListener.NONE);
 ```
 
 A `Source` can pin a revision: `new ModelSet.Source(repo, file, "<40-character commit>")`. Without one, it uses `main`.
+Give the file's sha256 at that commit as well, `new ModelSet.Source(repo, file, commit, sha256)`, and a download is
+checked against it, and the file already in the cache from another commit of the repo, with that hash, isn't downloaded
+again.
+The catalogue's models are all pinned so, so a download is the same file every time.
 
 ## Trusting a model file
 

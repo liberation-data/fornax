@@ -288,7 +288,7 @@ final class HubHttp {
 
         /** The digest to check {@code f} against, or null when its etag is neither kind (or a git blob of unknown size). */
         static Digest of(RemoteFile f) {
-            if (f.etag().matches("[0-9a-f]{64}")) return new Digest("sha256", "SHA-256", new byte[0]);
+            if (CacheLayout.isSha256(f.etag())) return new Digest("sha256", "SHA-256", new byte[0]);
             if (f.etag().matches("[0-9a-f]{40}") && f.size() >= 0)
                 return new Digest("git blob sha1", "SHA-1", ("blob " + f.size() + "\0").getBytes(StandardCharsets.US_ASCII));
             return null;

@@ -236,7 +236,8 @@ class PooledEnginesTest {
             assertFalse(wrongKind.getMessage().contains("qwen3-asr"), wrongKind.getMessage());   // not offered where it's refused
         }
         // downloaded, it still isn't listed: the server can't run it
-        Path snapshot = dir.resolve("hf/models--ggml-org--Qwen3-ASR-0.6B-GGUF/snapshots/abc");
+        Path snapshot = dir.resolve("hf/models--ggml-org--Qwen3-ASR-0.6B-GGUF/snapshots")
+                .resolve(ModelCatalog.require("qwen3-asr-0.6b").parts().getFirst().primary().revision());   // the commit it's pinned to
         Files.createDirectories(snapshot);
         Files.writeString(snapshot.resolve("Qwen3-ASR-0.6B-Q8_0.gguf"), "x");
         Files.writeString(snapshot.resolve("mmproj-Qwen3-ASR-0.6B-Q8_0.gguf"), "x");

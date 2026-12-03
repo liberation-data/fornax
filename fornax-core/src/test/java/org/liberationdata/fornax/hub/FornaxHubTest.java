@@ -746,6 +746,92 @@ class FornaxHubTest {
         assertEquals(State.MISSING, hub().status(other).state());
     }
 
+    @Test void aPinnedFileIsCheckedAgainstItsOwnHashNotTheHubs() throws Exception {
+        var f = fake.add(REPO, "model.gguf", 2_000, true);
+        String commit = FakeHub.commit(REPO);
+        var right = set("right", new Part("m", List.of(new ModelSet.Source(REPO, "model.gguf", commit, f.etag()))));
+        var wrong = set("wrong", new Part("m", List.of(new ModelSet.Source(REPO, "model.gguf", commit, "0".repeat(64)))));
+
+        var e = assertThrows(HubException.class, () -> hub().pull(wrong, PullListener.NONE));
+        assertEquals(Reason.CHECKSUM_MISMATCH, e.reason());
+        assertTrue(e.getMessage().contains("0".repeat(64)) && e.getMessage().contains(f.etag()), e.getMessage());
+        assertEquals(0, fake.gets(f), "refused before any of it is downloaded");
+        assertEquals(State.MISSING, hub().status(wrong).state());
+
+        Path p = hub().pull(right, PullListener.NONE).get("m");
+        assertArrayEquals(f.content(), Files.readAllBytes(p));
+    }
+
+    @Test void aPinnedFileAlreadyInAnotherSnapshotWithItsHashIsPresent() throws Exception {
+        var f = fake.add(REPO, "model.gguf", 2_000, true);
+        Path onMain = hub().pull(set("main", Part.of("m", REPO, "model.gguf")), PullListener.NONE).get("m");
+        String later = "1".repeat(40);   // the repo has moved on since, the file unchanged
+
+        var same = set("same", new Part("m", List.of(new ModelSet.Source(REPO, "model.gguf", later, f.etag()))));
+        assertEquals(State.PRESENT, hub().status(same).state());
+        assertEquals(onMain, hub().pull(same, PullListener.NONE).get("m"));
+        assertEquals(1, fake.gets(f), "not downloaded again");
+
+        var changed = set("changed", new Part("m", List.of(new ModelSet.Source(REPO, "model.gguf", later, "2".repeat(64)))));
+        assertEquals(State.MISSING, hub().status(changed).state(), "another file at that path");
+    }
+
+    @Test void aPinnedFileWhoseBlobNoSnapshotLinksIsLinkedWithoutTheHub() throws Exception {
+        var f = fake.add(REPO, "model.gguf", 2_000, true);
+        Path onMain = hub().pull(set("main", Part.of("m", REPO, "model.gguf")), PullListener.NONE).get("m");
+        Files.delete(onMain);
+        Files.copy(cache.resolve("models--test-org--Model-GGUF/blobs").resolve(f.etag()), onMain);   // where links fail
+        String later = "1".repeat(40);
+        var pinned = set("pinned", new Part("m", List.of(new ModelSet.Source(REPO, "model.gguf", later, f.etag()))));
+        assertEquals(State.MISSING, hub().status(pinned).state(), "a copy isn't known to be that file");
+
+        int heads = fake.heads.get();
+        var plan = hub().plan(pinned).items().getFirst();
+        assertTrue(plan.needed(), "to be linked");
+        assertEquals(List.of(later, f.etag(), 0L), List.of(plan.commit(), plan.etag(), plan.bytesToDownload()));
+        assertEquals(heads, fake.heads.get(), "no request online either");
+        Path p = hub(fake.token).offline(true).build().pull(pinned, PullListener.NONE).get("m");
+        assertEquals(cache.resolve("models--test-org--Model-GGUF/snapshots").resolve(later).resolve("model.gguf"), p);
+        assertArrayEquals(f.content(), Files.readAllBytes(p));
+        assertEquals(heads, fake.heads.get(), "no request");
+        assertEquals(1, fake.gets(f), "not downloaded again");
+        assertEquals(State.PRESENT, hub().status(pinned).state());
+    }
+
+    @Test void aPinnedFilesPartialIsOnlyADownloadOfItsHash() throws Exception {
+        String commit = "1".repeat(40), other = "c".repeat(64), mine = "d".repeat(64);
+        Path incomplete = cache.resolve("models--test-org--Model-GGUF/blobs").resolve(other + ".incomplete");
+        Files.createDirectories(incomplete.getParent());
+        Files.write(incomplete, new byte[300]);
+        Path pending = cache.resolve(".locks/models--test-org--Model-GGUF").resolve(other + ".pending");
+        Files.createDirectories(pending.getParent());
+        Files.writeString(pending, "big.gguf\n2000\n");   // another version of the file, half downloaded
+        var pinned = set("pinned", new Part("m", List.of(new ModelSet.Source(REPO, "big.gguf", commit, mine))));
+        var itsOwn = set("own", new Part("m", List.of(new ModelSet.Source(REPO, "big.gguf", commit, other))));
+        FornaxHub hub = hub();
+
+        assertEquals(State.MISSING, hub.status(pinned).state());
+        assertEquals(State.PARTIAL, hub.status(itsOwn).state());
+        assertEquals(List.of(), hub.planEviction(pinned).files());
+        hub.evict(pinned);
+        assertTrue(Files.exists(incomplete), "another version's partial stays");
+        hub.evict(itsOwn);
+        assertFalse(Files.exists(incomplete), "its own goes");
+        assertFalse(Files.exists(pending));
+    }
+
+    @Test void aSourcesHashIsASha256() {
+        String commit = "a".repeat(40);
+        assertThrows(IllegalArgumentException.class, () -> new ModelSet.Source(REPO, "m.gguf", commit, "abc"));
+        assertThrows(IllegalArgumentException.class, () -> new ModelSet.Source(REPO, "m.gguf", commit, "A".repeat(64)));
+        assertTrue(new ModelSet.Source(REPO, "m.gguf", commit, "b".repeat(64)).pinned());
+        var branch = assertThrows(IllegalArgumentException.class, () -> new ModelSet.Source(REPO, "m.gguf", "main", "b".repeat(64)),
+                "a branch follows the repo, so no one hash is its file");
+        assertTrue(branch.getMessage().contains("needs a commit"), branch.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> new ModelSet.Source(REPO, "m.gguf", "refs/pr/1", "b".repeat(64)));
+        assertFalse(new ModelSet.Source(REPO, "m.gguf", commit).pinned(), "no hash to check it against");
+    }
+
     @Test void aRevisionOrHubCommitThatLeavesTheCacheIsRefused() {
         assertThrows(IllegalArgumentException.class, () -> new ModelSet.Source(REPO, "m.gguf", "../../../outside"));
         assertThrows(IllegalArgumentException.class, () -> new ModelSet.Source(REPO, "m.gguf", "/etc/x"));
