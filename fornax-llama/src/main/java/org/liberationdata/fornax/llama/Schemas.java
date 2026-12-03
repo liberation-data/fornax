@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Deque;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -14,13 +15,59 @@ import java.util.Set;
  * grammar that chains one rule per optional property of an object, and refuses a grammar whose rules chain more than
  * {@value #MAX_OPTIONAL_PROPERTIES} deep. Its converter also recurses once per optional property, in time that grows
  * with their cube: a few thousand take minutes, and enough of them overflow the native stack, which crashes the
- * process. So an object with more optional properties than llama.cpp could take is refused before it gets there.
+ * process. So an object with more optional properties than llama.cpp could take is refused before it gets there, and so is
+ * a schema whose patterns would have it follow more than {@value #MAX_PATTERN_COST} places in them at once.
  */
 public final class Schemas {
     /** The most optional properties one object can have: llama.cpp's grammar recursion limit. */
     public static final int MAX_OPTIONAL_PROPERTIES = 256;
 
+    /**
+     * The most places in a schema's patterns that a grammar may be at once (see {@link #patternCost}). It lets
+     * through what schemas hold in practice, a host name's 513 being the most of those tried. Measured for the grammar's
+     * advance alone, not the vocabulary pass that follows it: at 1000, up to 50 ms a character; at 2500, up to 112.
+     */
+    public static final int MAX_PATTERN_COST = 1000;
+
+    /** What isn't a schema, though it may look like one. */
+    private static final Set<String> VALUES = Set.of("enum", "const", "default", "example", "examples", "required", "description", "title");
+
     private Schemas() {}
+
+    /**
+     * At how many places in doc's patterns a grammar may be at once, the sum over alternatives, which begin together (an
+     * {@code anyOf} of two patterns costs both). A reference costs what it is to. 0 when there are no patterns.
+     */
+    public static long patternCost(Object doc) { return cost(new Node(doc, null), new IdentityHashMap<>(), new int[1]); }
+
+    /** Costs of what has been seen; one that is being worked out counts 0 to what is in it, as a recursive schema is its own part. */
+    private static long cost(Node at, Map<Object, Long> seen, int[] depth) {
+        if (!(at.value instanceof Map<?, ?> || at.value instanceof Collection<?>)) return 0;
+        Long known = seen.get(at.value);
+        if (known != null) return known;
+        if (depth[0] >= 2 * MAX_DEPTH) return Patterns.MOST;   // as deep as references can be followed
+        seen.put(at.value, 0L);
+        depth[0]++;
+        long most = 0;
+        if (at.value instanceof Map<?, ?> m) {
+            if (m.get("pattern") instanceof String p) most = Patterns.cost(p);
+            if (m.get("$ref") instanceof String ref) most = Math.max(most, cost(new Node(resolve(ref, at), at), seen, depth));
+            for (Map.Entry<?, ?> e : m.entrySet()) {
+                if (VALUES.contains(e.getKey()) && !(e.getValue() instanceof Map<?, ?>)) continue;
+                boolean together = Set.of("anyOf", "oneOf", "allOf").contains(e.getKey());
+                long c = 0;
+                if (together && e.getValue() instanceof Collection<?> parts) {
+                    for (Object part : parts) c = Math.min(Patterns.MOST, c + cost(new Node(part, at), seen, depth));
+                } else c = cost(new Node(e.getValue(), at), seen, depth);
+                most = Math.max(most, c);
+            }
+        } else {
+            for (Object v : (Collection<?>) at.value) most = Math.max(most, cost(new Node(v, at), seen, depth));
+        }
+        depth[0]--;
+        seen.put(at.value, most);
+        return most;
+    }
 
     /**
      * The most optional properties of any object schema in doc (a schema, or a request that holds schemas), as
@@ -100,13 +147,17 @@ public final class Schemas {
 
     /**
      * Throws an IllegalArgumentException, saying why, when an object schema in doc has more optional properties than
-     * llama.cpp's grammar can take. what names doc in the message ("response_format", say).
+     * llama.cpp's grammar can take, or doc's patterns cost more than {@link #MAX_PATTERN_COST}. what names doc in the message ("response_format", say).
      */
     public static void requireBuildable(Object doc, String what) {
         int n = mostOptionalProperties(doc);
         if (n > MAX_OPTIONAL_PROPERTIES)
             throw new IllegalArgumentException(what + " has an object with " + n + " optional properties; a grammar takes at most "
                     + MAX_OPTIONAL_PROPERTIES + " (llama.cpp chains a rule for each): list more of them in \"required\", or split the object");
+        if (patternCost(doc) > MAX_PATTERN_COST)
+            throw new IllegalArgumentException(what + " has a \"pattern\" that would take too long: a grammar may be at no more than "
+                    + MAX_PATTERN_COST + " places in its patterns at once, and a repetition inside another multiplies them, as"
+                    + " (x{0,50}){0,50} does. Use fewer levels or smaller counts, or check the value yourself");
     }
 
     /**
@@ -118,14 +169,14 @@ public final class Schemas {
 
     /**
      * requireBuildable on a request's json_schema and tools, the parts the engine makes grammars of, parsing its JSON
-     * text only if it could hold an object schema: if it names "properties", or escapes a character, as
+     * text only if it could hold what is limited: if it names "properties" or "pattern", or escapes a character, as
      * {@code "propert\\u0069es"} could. First, without parsing, it refuses JSON nested more than {@link #MAX_DEPTH}
      * levels; what names the request in that message.
      */
     static void requireBuildableJson(String json, String what) {
         if (depth(json) > MAX_DEPTH)
             throw new IllegalArgumentException(what + " is nested more than " + MAX_DEPTH + " levels deep");
-        if ((json.contains("\"properties\"") || json.contains("\\u")) && Json.parse(json) instanceof Map<?, ?> req) {
+        if ((json.contains("\"properties\"") || json.contains("\"pattern\"") || json.contains("\\u")) && Json.parse(json) instanceof Map<?, ?> req) {
             requireBuildable(req.get("json_schema"), "json_schema");
             requireBuildable(req.get("tools"), "tools");
         }

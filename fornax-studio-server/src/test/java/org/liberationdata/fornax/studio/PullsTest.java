@@ -36,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Getting models from inside the studio, over HTTP, from a Hub on localhost: no network, no engine. */
 class PullsTest {
+    static final String PASSWORD = "pa55-in-the-endpoint";
     static final String COMMIT = "0123456789abcdef0123456789abcdef01234567";
     static final String TOKEN = "hf_studio_test_token";
 
@@ -94,7 +95,8 @@ class PullsTest {
             } catch (Exception gone) { /* the client cancelled */ }
         });
         hub.start();
-        URI endpoint = URI.create("http://127.0.0.1:" + hub.getAddress().getPort());
+        // with a user and password, as HF_ENDPOINT may have, which no answer may hold
+        URI endpoint = URI.create("http://someone:" + PASSWORD + "@127.0.0.1:" + hub.getAddress().getPort());
         Path cache = dir.resolve("hub");
         pulls = new Pulls(SETS, token -> FornaxHub.builder().cacheRoot(cache).modelFolders(ModelFolders.none())
                 .endpoint(endpoint).token(token).offline(false).reserveBytes(reserveBytes).retryDelay(Duration.ofMillis(10))
@@ -121,10 +123,14 @@ class PullsTest {
         catch (Exception e) { throw new IllegalStateException(e); }
     }
 
-    private HttpResponse<String> call(String method, String path, String body) throws Exception {
-        var b = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + path)).timeout(Duration.ofSeconds(30));
+    private HttpResponse<String> call(String method, String path, String body) throws Exception { return call(server.port(), method, path, body); }
+
+    private HttpResponse<String> call(int port, String method, String path, String body) throws Exception {
+        var b = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)).timeout(Duration.ofSeconds(30));
         b = body == null ? b.method(method, HttpRequest.BodyPublishers.noBody()) : b.method(method, HttpRequest.BodyPublishers.ofString(body));
-        return client.send(b.build(), HttpResponse.BodyHandlers.ofString());
+        var r = client.send(b.build(), HttpResponse.BodyHandlers.ofString());
+        assertFalse(r.body().contains(PASSWORD), r.body());
+        return r;
     }
 
     /** A pull's stream, read as it arrives: each event as "name data". */
@@ -136,6 +142,7 @@ class PullsTest {
             r.body().forEach(line -> {
                 if (line.startsWith("event: ")) name[0] = line.substring(7);
                 else if (line.startsWith("data: ")) events.add(name[0] + " " + line.substring(6));
+                assertFalse(line.contains(PASSWORD), line);
             });
         });
     }
@@ -384,6 +391,87 @@ class PullsTest {
         } finally {
             broken.stop();
         }
+    }
+
+    /**
+     * A Hub address without a host (user, password and all) doesn't stop the studio: its list works, with no terms page
+     * for a gated set, a set on disk is still got, and a pull or plan that needs the Hub says the address is unusable.
+     */
+    @Test void anUnusableEndpointKeepsTheStudioWorkingAndIsRefusedWhenTheHubIsNeeded() throws Exception {
+        assertTrue(call("POST", "/api/models/pull", "{\"id\": \"tiny\"}").body().contains("event: done"));
+        int got = gets.size();
+        URI bad = URI.create("someone:" + PASSWORD + "@hub.example");
+        Path cache = dir.resolve("hub");
+        var unusable = new StudioServer(studio, 0, null, new Pulls(SETS, token -> FornaxHub.builder().cacheRoot(cache)
+                .modelFolders(ModelFolders.none()).endpoint(bad).token(token).offline(false).catalogue(SETS).build(), bad));
+        unusable.start();
+        try {
+            int port = unusable.port();
+            @SuppressWarnings("unchecked") var models = Json.list(Json.object(call(port, "GET", "/api/catalogue", null).body()), "models")
+                    .stream().map(m -> (Map<String, Object>) m).toList();
+            assertEquals("PRESENT", models.get(0).get("state"), models.toString());
+            assertEquals(true, models.get(1).get("gated"));
+            assertNull(models.get(1).get("termsUrl"), models.toString());
+            assertTrue(call(port, "POST", "/api/models/pull", "{\"id\": \"tiny\"}").body().contains("event: done"));
+            var error = event(call(port, "POST", "/api/models/pull", "{\"id\": \"locked\"}").body(), "error");
+            assertEquals("a Hub's URL has a host, as https://huggingface.co has", error.get("message"), error.toString());
+            assertNull(error.get("termsUrl"), error.toString());
+            var plan = call(port, "POST", "/api/models/plan", "{\"id\": \"locked\", \"token\": \"" + TOKEN + "\"}");
+            assertEquals(400, plan.statusCode(), plan.body());
+            assertTrue(plan.body().contains("a Hub's URL has a host"), plan.body());
+            assertEquals(got, gets.size());
+        } finally {
+            unusable.stop();
+        }
+    }
+
+    /** The standard studio server, with HF_ENDPOINT as set: its catalogue, then a pull of a gated set; in a JVM of its own. */
+    static final class StandardWithHfEndpoint {
+        public static void main(String[] a) throws Exception {
+            var studio = new Studio(new Catalog(Path.of(a[0]), List.of(Path.of(a[1]))), 1L << 30, null,
+                    EnumSet.allOf(Catalog.Kind.class), Path.of(a[2]));
+            var server = new StudioServer(studio, 0, null);
+            server.start();
+            try {
+                var client = HttpClient.newHttpClient();
+                String at = "http://127.0.0.1:" + server.port();
+                System.out.println(client.send(HttpRequest.newBuilder(URI.create(at + "/api/catalogue")).build(),
+                        HttpResponse.BodyHandlers.ofString()).body().replace('\n', ' '));
+                System.out.println(client.send(HttpRequest.newBuilder(URI.create(at + "/api/models/pull"))
+                        .POST(HttpRequest.BodyPublishers.ofString("{\"id\": \"" + a[3] + "\"}")).build(), HttpResponse.BodyHandlers.ofString()).body());
+            } finally {
+                server.stop();
+                studio.close();
+            }
+        }
+    }
+
+    /** An HF_ENDPOINT that isn't a URL doesn't stop the studio's server from starting, or listing what is on disk. */
+    @Test void theStudioStartsWithAnUnusableHfEndpoint() throws Exception {
+        Path folder = Files.createDirectories(dir.resolve("models"));
+        ModelSet onDisk = org.liberationdata.fornax.hub.ModelCatalog.all().getFirst();
+        for (Part p : onDisk.parts()) {
+            Path f = folder.resolve(p.primary().file());
+            Files.createDirectories(f.getParent());
+            Files.write(f, new byte[] {1});
+        }
+        ModelSet gated = org.liberationdata.fornax.hub.ModelCatalog.all().stream().filter(ModelSet::gated).findFirst().orElseThrow();
+        var pb = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-cp", System.getProperty("java.class.path"),
+                StandardWithHfEndpoint.class.getName(), dir.resolve("hub").toString(), folder.toString(), dir.resolve("out").toString(), gated.id())
+                .redirectErrorStream(true);
+        for (String k : List.of("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HF_HUB_OFFLINE")) pb.environment().remove(k);
+        pb.environment().put("HF_TOKEN_PATH", dir.resolve("no-login").toString());
+        pb.environment().put("HF_ENDPOINT", "someone:" + PASSWORD + "@hub.example");
+        Process p = pb.start();
+        String out = new String(p.getInputStream().readAllBytes());
+        assertEquals(0, p.waitFor(), out);
+        assertFalse(out.contains(PASSWORD), out);
+        String catalogue = out.substring(0, out.indexOf('\n'));
+        @SuppressWarnings("unchecked") var models = Json.list(Json.object(catalogue), "models").stream().map(m -> (Map<String, Object>) m).toList();
+        assertEquals("PRESENT", models.stream().filter(m -> m.get("id").equals(onDisk.id())).findFirst().orElseThrow().get("state"), catalogue);
+        assertTrue(models.stream().filter(m -> m.get("gated").equals(true)).allMatch(m -> m.get("termsUrl") == null), catalogue);
+        var error = event(out.substring(out.indexOf('\n') + 1), "error");
+        assertEquals("HF_ENDPOINT isn't a URL; set it to one such as https://huggingface.co", error.get("message"), error.toString());
     }
 
     @Test void theStandardPullsLookInTheStudiosModelFolders() throws Exception {

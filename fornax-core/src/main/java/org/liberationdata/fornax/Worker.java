@@ -23,15 +23,20 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 /**
@@ -42,8 +47,13 @@ import java.util.stream.Stream;
  *
  * <ul>
  *   <li><b>Process.</b> {@code java} from this JVM's {@code java.home}, with the same class path, every {@code -Dfornax.*}
- *   property, the same environment (so {@code FORNAX_*} too), and {@code --enable-native-access=ALL-UNNAMED}: it finds
- *   the same natives this JVM would. It starts on first use.</li>
+ *   property, and {@code --enable-native-access=ALL-UNNAMED}: it finds the same natives this JVM would. It starts on first
+ *   use.</li>
+ *   <li><b>Environment.</b> Only what a worker needs: the system's own variables, and the GPU drivers', the engines' and
+ *   Fornax's settings. Not the rest of this JVM's, where an app keeps its tokens, keys and passwords. Pass a service what
+ *   else it needs with {@link Options#withEnvironment}.</li>
+ *   <li><b>No core files.</b> On Linux and macOS a worker turns its core dumps off as it starts: a core holds the prompts
+ *   and the model.</li>
  *   <li><b>Transport.</b> A Unix domain socket in a private temporary directory, for calls, results, cancels and each
  *   streamed item. Payloads over {@link Options#sharedMemoryThreshold} (images, audio) go through a memory-mapped file
  *   on {@code /dev/shm} instead.</li>
@@ -62,21 +72,31 @@ public final class Worker implements AutoCloseable {
      * @param jvmArgs               more JVM options for the worker ({@code -Xmx2g}, ...), after Fornax's own
      * @param classPath             the worker's class path: this JVM's {@code java.class.path} by default
      * @param heartbeat             how often to ping the worker
-     * @param heartbeatTimeout      how long the worker may stay silent before it is killed
+     * @param heartbeatTimeout      how long the worker may stay silent before it is killed, not counting what this JVM takes
+     *                              to copy the calls it sends
      * @param startTimeout          how long the worker has to start and connect
      * @param sharedMemoryThreshold payloads bigger than this many bytes go through shared memory
      * @param backoff               the wait before the first restart after a crash; it doubles with each crash in a row
      * @param maxBackoff            the longest wait before a restart
      * @param echoOutput            copy the worker's output (the engines' logs) to this JVM's standard error
+     * @param environment           environment variables for the worker, beside those it is passed anyway (or in their place).
+     *                              Not shown by {@link #toString}. The way to pass a secret: every {@code -Dfornax.*} property
+     *                              of this JVM, and jvmArgs, are on the worker's command line, which other users can see
      */
     public record Options(List<String> jvmArgs, String classPath, Duration heartbeat, Duration heartbeatTimeout,
                           Duration startTimeout, int sharedMemoryThreshold, Duration backoff, Duration maxBackoff,
-                          boolean echoOutput) {
+                          boolean echoOutput, Map<String, String> environment) {
         public static final Options DEFAULT = new Options(List.of(), null, Duration.ofSeconds(2), Duration.ofSeconds(30),
-                Duration.ofSeconds(60), 64 << 10, Duration.ofMillis(250), Duration.ofSeconds(30), true);
+                Duration.ofSeconds(60), 64 << 10, Duration.ofMillis(250), Duration.ofSeconds(30), true, Map.of());
 
         public Options {
             jvmArgs = List.copyOf(jvmArgs);
+            environment = Map.copyOf(environment);
+            environment.forEach((n, v) -> {
+                if (n.isEmpty() || n.indexOf('=') >= 0 || n.indexOf('\0') >= 0)
+                    throw new IllegalArgumentException("not a name for an environment variable: " + n.replace('\0', '?'));
+                if (v.indexOf('\0') >= 0) throw new IllegalArgumentException("the environment variable " + n + " has a NUL character in its value");
+            });
             Objects.requireNonNull(heartbeat);
             Objects.requireNonNull(heartbeatTimeout);
             Objects.requireNonNull(startTimeout);
@@ -85,12 +105,26 @@ public final class Worker implements AutoCloseable {
             if (sharedMemoryThreshold < 0) throw new IllegalArgumentException("sharedMemoryThreshold must be at least 0");
         }
 
-        public Options withJvmArgs(String... args) { return new Options(List.of(args), classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput); }
-        public Options withClassPath(String cp) { return new Options(jvmArgs, cp, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput); }
-        public Options withHeartbeat(Duration every, Duration timeout) { return new Options(jvmArgs, classPath, every, timeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput); }
-        public Options withSharedMemoryThreshold(int bytes) { return new Options(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, bytes, backoff, maxBackoff, echoOutput); }
-        public Options withBackoff(Duration first, Duration max) { return new Options(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, first, max, echoOutput); }
-        public Options withEchoOutput(boolean echo) { return new Options(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echo); }
+        public Options withJvmArgs(String... args) { return new Options(List.of(args), classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput, environment); }
+        public Options withClassPath(String cp) { return new Options(jvmArgs, cp, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput, environment); }
+        public Options withHeartbeat(Duration every, Duration timeout) { return new Options(jvmArgs, classPath, every, timeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput, environment); }
+        public Options withSharedMemoryThreshold(int bytes) { return new Options(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, bytes, backoff, maxBackoff, echoOutput, environment); }
+        public Options withBackoff(Duration first, Duration max) { return new Options(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, first, max, echoOutput, environment); }
+        public Options withEchoOutput(boolean echo) { return new Options(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echo, environment); }
+        public Options withEnvironment(Map<String, String> variables) { return new Options(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput, variables); }
+
+        /** With no environment variables of its own. */
+        public Options(List<String> jvmArgs, String classPath, Duration heartbeat, Duration heartbeatTimeout, Duration startTimeout,
+                       int sharedMemoryThreshold, Duration backoff, Duration maxBackoff, boolean echoOutput) {
+            this(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput, Map.of());
+        }
+
+        /** The environment's names only: its values may be secrets. */
+        @Override public String toString() {
+            return "Options[jvmArgs=" + jvmArgs + ", classPath=" + classPath + ", heartbeat=" + heartbeat + ", heartbeatTimeout=" + heartbeatTimeout
+                    + ", startTimeout=" + startTimeout + ", sharedMemoryThreshold=" + sharedMemoryThreshold + ", backoff=" + backoff
+                    + ", maxBackoff=" + maxBackoff + ", echoOutput=" + echoOutput + ", environment=" + environment.keySet() + "]";
+        }
     }
 
     private static final int TAIL_LINES = 40;
@@ -106,6 +140,7 @@ public final class Worker implements AutoCloseable {
     private final java.util.concurrent.locks.Condition changed = lock.newCondition();
     private final AtomicLong ids = new AtomicLong();
     private final Map<Long, Instance> instances = new ConcurrentHashMap<>();
+    volatile Consumer<byte[]> beforeCopy = payload -> {};   // for tests: a copy that takes long
     private Incarnation current;          // guarded by lock
     private int generation;               // guarded by lock: the number of workers started
     private int crashesInARow;            // guarded by lock
@@ -228,7 +263,7 @@ public final class Worker implements AutoCloseable {
             }
             generation++;
             try {
-                current = new Incarnation(generation);
+                current = onItsOwnThread(() -> new Incarnation(generation));
             } catch (WorkerCrashedException e) {
                 crashed();
                 throw e;
@@ -272,8 +307,10 @@ public final class Worker implements AutoCloseable {
         final ArrayDeque<String> tail = new ArrayDeque<>();     // guarded by itself
         final CountDownLatch gone = new CountDownLatch(1);
         final Thread pump;
+        final LinkedBlockingDeque<Outgoing> outbox = new LinkedBlockingDeque<>();
+        final AtomicBoolean pingWaits = new AtomicBoolean();
         final ScheduledFuture<?> heartbeat;
-        volatile long lastHeard = System.nanoTime();
+        final Silence silence = new Silence(System::nanoTime);
         volatile boolean dead, stopping, unresponsive;
         volatile RuntimeException death;
 
@@ -287,12 +324,17 @@ public final class Worker implements AutoCloseable {
                 shared = Files.isDirectory(dev) && Files.isWritable(dev) ? Files.createTempDirectory(dev, "fornax-worker-") : dir;
                 Path sock = dir.resolve("s");
                 if (sock.toString().length() > 100) {  // sun_path is 104 to 108 bytes
+                    if (shared != dir) deleteQuietly(dir);
                     dir = Files.createTempDirectory(Path.of("/tmp"), "fornax-worker-");
                     sock = dir.resolve("s");
                 }
                 try (ServerSocketChannel server = ServerSocketChannel.open(StandardProtocolFamily.UNIX)) {
                     server.bind(UnixDomainSocketAddress.of(sock));
-                    p = new ProcessBuilder(command(sock, shared)).redirectErrorStream(true).start();
+                    ProcessBuilder b = new ProcessBuilder(command(sock, shared)).redirectErrorStream(true);
+                    b.environment().keySet().removeIf(v -> !WorkerEnvironment.passes(v));
+                    b.environment().putAll(options.environment);
+                    WorkerEnvironment.warn(System.getenv().keySet(), options.environment.keySet());
+                    p = b.start();
                     this.process = p;
                     this.dir = dir;
                     this.sharedDir = shared;
@@ -301,24 +343,41 @@ public final class Worker implements AutoCloseable {
                 } finally {
                     Files.deleteIfExists(sock);
                 }
-            } catch (IOException e) {
-                if (p != null) p.destroyForcibly();
-                deleteQuietly(dir);
-                deleteQuietly(shared);
-                throw new UncheckedIOException("could not start worker " + name, e);
+            } catch (IOException | RuntimeException | Error e) {   // a thread or the memory for it may be what there is no more of
+                abandon(p, dir, shared);
+                if (e instanceof IOException io) throw new UncheckedIOException("could not start worker " + name, io);
+                throw unchecked(e);
             }
-            this.writer = new Frames.Writer(channel, sharedDir, options.sharedMemoryThreshold, "p");
-            long every = Math.max(1, options.heartbeat.toMillis());
-            this.heartbeat = HEARTBEATS.scheduleWithFixedDelay(this::beat, every, every, TimeUnit.MILLISECONDS);
-            // after the heartbeat is set: a worker that dies at once has the reader call died(), which cancels it
-            Thread.ofPlatform().name("fornax-worker-reader-" + name).daemon(true).start(this::readFrames);
+            ScheduledFuture<?> beats = null;
+            try {
+                this.writer = new Frames.Writer(channel, sharedDir, options.sharedMemoryThreshold, "p");
+                Thread.ofPlatform().name("fornax-worker-writer-" + name).daemon(true).start(this::writeFrames);
+                silence.heard();   // its start isn't silence: the start timeout has that
+                long every = Math.max(1, options.heartbeat.toMillis());
+                this.heartbeat = beats = HEARTBEATS.scheduleWithFixedDelay(this::beat, every, every, TimeUnit.MILLISECONDS);
+                // after the heartbeat is set: a worker that dies at once has the reader call died(), which cancels it
+                Thread.ofPlatform().name("fornax-worker-reader-" + name).daemon(true).start(this::readFrames);
+            } catch (RuntimeException | Error e) {
+                if (beats != null) beats.cancel(false);
+                outbox.add(END);
+                try { channel.close(); } catch (IOException ignored) {}
+                abandon(p, dir, shared);
+                throw e;
+            }
+        }
+
+        /** What there is of a worker that couldn't be started. */
+        private static void abandon(Process p, Path dir, Path shared) {
+            if (p != null) p.destroyForcibly();
+            deleteQuietly(dir);
+            deleteQuietly(shared);
         }
 
         private List<String> command(Path sock, Path shared) {
             List<String> cmd = new ArrayList<>();
             cmd.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
             cmd.add("--enable-native-access=ALL-UNNAMED");
-            // A crash report, not a core file: a core of a process holding a model's weights is gigabytes.
+            // A crash report, not a core file. This is for the JVM's own crash handler only; WorkerMain sees to the rest.
             cmd.add("-XX:-CreateCoredumpOnCrash");
             cmd.add("-XX:ErrorFile=" + errorFile());
             for (String key : System.getProperties().stringPropertyNames().stream().sorted().toList())
@@ -385,7 +444,7 @@ public final class Worker implements AutoCloseable {
             try (Frames.Reader reader = new Frames.Reader(channel, sharedDir)) {
                 while (true) {
                     Frames.Frame f = reader.read();
-                    lastHeard = System.nanoTime();
+                    silence.heard();
                     Pending p = pending.get(f.id());
                     if (p != null) p.queue.add(f);
                 }
@@ -397,21 +456,50 @@ public final class Worker implements AutoCloseable {
 
         private void beat() {
             if (dead) return;
-            if (System.nanoTime() - lastHeard > options.heartbeatTimeout.toNanos()) {
+            if (silence.nanos() > options.heartbeatTimeout.toNanos()) {
                 unresponsive = true;
                 process.destroyForcibly();  // the reader sees the socket close, and reports the crash
                 return;
             }
-            try { writer.trySend(Frames.PING, 0); } catch (IOException ignored) { /* the reader reports it */ }
+            if (pingWaits.compareAndSet(false, true)) outbox.addFirst(PING);   // ahead of calls: their copies take what they take
         }
 
+        /**
+         * Sends a frame, without waiting for it to go. One that can't fails the call it is for; a cancel
+         * that can't is lost, and its call goes on to its end. Nothing bounds what waits to
+         * be sent but that its callers wait for their answers: a frame with a payload and nobody waiting would need a bound.
+         */
         void send(byte type, long id, long ref, String method, byte[] payload) {
+            outbox.add(new Outgoing(type, id, ref, method, payload));
+        }
+
+        /**
+         * Writes what callers send, on a thread of its own: an interrupt of the thread that writes to a channel, even one
+         * from before, closes the channel, and a caller's interrupt must not end the worker under everyone else's calls. What
+         * waits here is as much as the callers have: each waits for its answer, and its bytes aren't copied until it is written.
+         */
+        private void writeFrames() {
             try {
-                writer.send(type, id, ref, method, payload);
-            } catch (IOException e) {
-                // the worker is gone: report its crash, which the reader is about to establish
-                awaitGone();
-                throw death instanceof WorkerCrashedException w ? w.copy() : new IllegalStateException("worker " + name + " is closed", e);
+                for (Outgoing o; (o = outbox.take()) != END; ) {
+                    if (o == PING) pingWaits.set(false);
+                    java.nio.ByteBuffer[] frame;
+                    silence.begin();
+                    try {
+                        beforeCopy.accept(o.payload);
+                        frame = writer.prepare(o.type, o.id, o.ref, o.method, o.payload);
+                    } catch (Throwable e) {   // no room in shared memory, or on the heap: nothing has been sent
+                        Pending p = o.type != Frames.CANCEL && channel.isOpen() ? pending.get(o.id) : null;   // else the reader says why, or the call goes on
+                        if (p != null) p.queue.add(new IllegalStateException("could not send the call to worker " + name, e));
+                        continue;
+                    } finally {
+                        silence.end();
+                    }
+                    writer.write(frame);
+                }
+            } catch (Throwable e) {
+                // what has been written of a frame can't be taken back
+            } finally {
+                try { channel.close(); } catch (IOException ignored) {}   // so that the reader fails the calls, however this ended
             }
         }
 
@@ -442,6 +530,7 @@ public final class Worker implements AutoCloseable {
             }
             death = why;
             dead = true;
+            outbox.add(END);
             lock.lock();
             try {
                 if (current == this) current = null;
@@ -454,12 +543,16 @@ public final class Worker implements AutoCloseable {
             if (sharedDir != dir) deleteQuietly(sharedDir);
         }
 
-        void awaitGone() {
+        /** Whether it has gone, within 30 s; an interrupt doesn't cut the wait short. */
+        private boolean awaitGone() {
+            boolean interrupted = false;
             try {
-                if (!gone.await(30, TimeUnit.SECONDS)) throw new IllegalStateException("worker " + name + " did not finish dying");
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException(e);
+                for (long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(30); ; ) {
+                    try { return gone.await(end - System.nanoTime(), TimeUnit.NANOSECONDS); }
+                    catch (InterruptedException e) { interrupted = true; }
+                }
+            } finally {
+                if (interrupted) Thread.currentThread().interrupt();
             }
         }
 
@@ -468,9 +561,14 @@ public final class Worker implements AutoCloseable {
             stopping = true;
             try { OutputStream in = process.getOutputStream(); in.close(); } catch (IOException ignored) {}
             try { channel.close(); } catch (IOException ignored) {}
-            awaitGone();
+            if (!awaitGone()) throw new IllegalStateException("worker " + name + " did not finish dying");
         }
     }
+
+    private record Outgoing(byte type, long id, long ref, String method, byte[] payload) {}
+
+    private static final Outgoing PING = new Outgoing(Frames.PING, 0, 0, null, null);
+    private static final Outgoing END = new Outgoing((byte) 0, 0, 0, null, null);
 
     /** The frames (or the crash) for one call, which its caller waits for. */
     private final class Pending {
@@ -521,6 +619,12 @@ public final class Worker implements AutoCloseable {
                 if (interrupted) Thread.currentThread().interrupt();
             }
         }
+    }
+
+    /** To throw: never returns. */
+    private static RuntimeException unchecked(Throwable t) {
+        throwUnchecked(t);
+        return null;
     }
 
     private static void throwUnchecked(Throwable t) {
@@ -667,6 +771,26 @@ public final class Worker implements AutoCloseable {
     }
 
     // ---- helpers ----
+
+    /** Runs body on a thread nobody interrupts, and waits for it: an interrupted caller's would close the channels it opens. */
+    private static <T> T onItsOwnThread(Supplier<T> body) {
+        var done = new FutureTask<>(body::get);
+        Thread.ofPlatform().name("fornax-worker-start").daemon(true).start(done);
+        boolean interrupted = false;
+        try {
+            while (true) {
+                try { return done.get(); }
+                catch (InterruptedException e) { interrupted = true; }
+                catch (ExecutionException e) {
+                    Throwable t = e.getCause();
+                    t.addSuppressed(new Throwable("the worker was started for a call from here"));   // t's own trace is of the other thread
+                    throwUnchecked(t);
+                }
+            }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
+    }
 
     private static int exitCode(Process p) {
         try { return p.exitValue(); } catch (IllegalThreadStateException running) { return -1; }

@@ -9,6 +9,7 @@
 #include "common.h"
 #include "llama.h"
 #include "log.h"
+#include "fornax_llama_vocab.h"
 #include "mtmd.h"
 #include "mtmd-helper.h"
 #include "sampling.h"
@@ -107,6 +108,9 @@ fornax_tts * fornax_tts_create(const char * model_path, const char * mmproj_path
     postprocess_cpu_params(p.cpuparams, nullptr);
     postprocess_cpu_params(p.cpuparams_batch, &p.cpuparams);
 
+    // A model whose vocabulary would end the process is refused (fornax_llama_vocab.h): before llama.cpp loads it, when
+    // its header says so, or after.
+    if (std::string why = fornax_vocab::header_refusal(model_path); !why.empty()) { g_err = why; delete h; return nullptr; }
     try {
         h->init = common_init_from_params(p);
     } catch (const std::exception & e) {
@@ -117,6 +121,11 @@ fornax_tts * fornax_tts_create(const char * model_path, const char * mmproj_path
     h->model = h->init ? h->init->model() : nullptr;
     h->lctx  = h->init ? h->init->context() : nullptr;
     if (!h->model || !h->lctx) { g_err = std::string("unable to load model: ") + model_path; fornax_tts_destroy(h); return nullptr; }
+    if (std::string why = fornax_vocab::loaded_refusal(llama_model_get_vocab(h->model), model_path); !why.empty()) {
+        g_err = why;
+        fornax_tts_destroy(h);
+        return nullptr;
+    }
 
     mtmd_context_params mp = mtmd_context_params_default();
     mp.use_gpu   = p.mmproj_use_gpu;

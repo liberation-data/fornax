@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -382,6 +383,130 @@ class WorkerTest {
         assertEquals(1, w.starts());
     }
 
+    /** A call that takes longer to copy than the timeout: the worker is heard from after it, and it wasn't silent. */
+    @Test
+    void aLongCopyDoesntKillTheWorker() {
+        Worker w = worker(FAST.withHeartbeat(Duration.ofMillis(100), Duration.ofSeconds(1)));
+        var svc = w.open(SERVICE, null);
+        w.beforeCopy = p -> { if (p != null) pause(3000); };
+        assertEquals("a", new Wire.In(svc.invoke("echo", str("a"))).string());
+        assertEquals(1, w.starts());
+    }
+
+    /** Calls that wait for a copy: the ping goes next, before them, and only one however long the copy took. */
+    @Test
+    void aPingGoesAheadOfTheCallsThatWait() throws Exception {
+        Worker w = worker(FAST.withHeartbeat(Duration.ofMillis(50), Duration.ofSeconds(30)));
+        var svc = w.open(SERVICE, str("lanes:8"), 8);
+        var sent = java.util.Collections.synchronizedList(new ArrayList<String>());
+        var go = new CountDownLatch(1);
+        w.beforeCopy = p -> {
+            sent.add(p == null ? "ping" : "call");
+            if (p != null) await(go);
+        };
+        var calls = whileFirstIsCopied(svc, 8);
+        Thread.sleep(1000);   // twenty beats
+        go.countDown();
+        for (var c : calls) c.get(30, TimeUnit.SECONDS);
+        var all = List.copyOf(sent);
+        int first = all.indexOf("call"), second = first + 1 + all.subList(first + 1, all.size()).indexOf("call");
+        int pings = second - first - 1;
+        assertTrue(pings >= 1 && pings < 5, () -> "between the first call and the second: " + all);
+        assertEquals(8, all.stream().filter("call"::equals).count());
+    }
+
+    /** Copies don't hide a worker that has stopped: its silence after them counts. */
+    @Test
+    void aWorkerThatStopsIsKilledThoughCopiesGoOn() throws Exception {
+        Worker w = worker(FAST.withHeartbeat(Duration.ofMillis(100), Duration.ofSeconds(1)));
+        var svc = w.open(SERVICE, str("lanes:8"), 8);
+        long pid = pid(svc);
+        var go = new CountDownLatch(1);
+        w.beforeCopy = p -> { if (p != null) { await(go); pause(200); } };
+        var calls = whileFirstIsCopied(svc, 8);
+        assertEquals(0, new ProcessBuilder("kill", "-STOP", Long.toString(pid)).start().waitFor());
+        go.countDown();
+        for (var c : calls) {
+            var e = assertThrows(ExecutionException.class, () -> c.get(30, TimeUnit.SECONDS));
+            assertTrue(e.getCause().getMessage().contains("stopped answering"), e.toString());
+        }
+    }
+
+    /** n calls at once, all of them sent, while what copies the first is held. */
+    private static List<CompletableFuture<byte[]>> whileFirstIsCopied(Worker.Instance svc, int n) throws Exception {
+        var threads = new ArrayList<Thread>();
+        var calls = new ArrayList<CompletableFuture<byte[]>>();
+        for (int i = 0; i < n; i++) {
+            var c = new CompletableFuture<byte[]>();
+            calls.add(c);
+            Thread t = new Thread(() -> {
+                try { c.complete(svc.invoke("echo", str("a"))); } catch (Throwable e) { c.completeExceptionally(e); }
+            });
+            t.setDaemon(true);
+            t.start();
+            threads.add(t);
+        }
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while (!threads.stream().allMatch(WorkerTest::awaitsItsAnswer)) {
+            assertTrue(System.nanoTime() < end, "calls are sent");
+            Thread.sleep(10);
+        }
+        return calls;
+    }
+
+    private static boolean awaitsItsAnswer(Thread t) {
+        return java.util.Arrays.stream(t.getStackTrace()).anyMatch(f -> f.getClassName().endsWith("Worker$Pending") && f.getMethodName().equals("await"));
+    }
+
+    private static void await(CountDownLatch l) {
+        try { assertTrue(l.await(30, TimeUnit.SECONDS)); } catch (InterruptedException e) { throw new AssertionError(e); }
+    }
+
+    /** More than the socket holds, so that nothing more is written, pings included: the wait for it to be read counts. */
+    @Test
+    void aWorkerThatStopsReadingIsKilled() throws Exception {
+        Worker w = worker(FAST.withHeartbeat(Duration.ofMillis(100), Duration.ofSeconds(1)).withSharedMemoryThreshold(16 << 20));
+        var svc = w.open(SERVICE, str("lanes:2"), 2);
+        long pid = pid(svc);
+        var go = new CountDownLatch(1);
+        w.beforeCopy = p -> { if (p != null) await(go); };
+        var call = new CompletableFuture<byte[]>();
+        Thread t = new Thread(() -> {
+            try { call.complete(svc.invoke("echo", TestService.pattern(8 << 20))); } catch (Throwable e) { call.completeExceptionally(e); }
+        });
+        t.setDaemon(true);
+        t.start();
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while (!awaitsItsAnswer(t)) {
+            assertTrue(System.nanoTime() < end, "the call is sent");
+            Thread.sleep(10);
+        }
+        assertEquals(0, new ProcessBuilder("kill", "-STOP", Long.toString(pid)).start().waitFor());
+        go.countDown();
+        var e = assertThrows(ExecutionException.class, () -> call.get(30, TimeUnit.SECONDS));
+        assertTrue(e.getCause().getMessage().contains("stopped answering"), e.toString());
+    }
+
+    /** The call runs on in the worker: one that can't be told to stop isn't one that failed. */
+    @Test
+    void aCancelThatCantBeSentLeavesTheCallRunning() throws Exception {
+        Worker w = worker(FAST.withHeartbeat(Duration.ofSeconds(20), Duration.ofSeconds(60)));
+        var svc = w.open(SERVICE, null);
+        var started = new CountDownLatch(1);
+        var spin = CompletableFuture.supplyAsync(() -> svc.invoke("spin", null, null, b -> started.countDown()));
+        assertTrue(started.await(20, TimeUnit.SECONDS));
+        var failed = new CountDownLatch(1);
+        w.beforeCopy = p -> { w.beforeCopy = q -> {}; failed.countDown(); throw new OutOfMemoryError("for the test"); };
+        svc.cancel();
+        assertTrue(failed.await(20, TimeUnit.SECONDS));
+        svc.cancel();   // behind the first: that has been dealt with when this is
+        assertEquals("stopped", new Wire.In(spin.get(20, TimeUnit.SECONDS)).string());
+    }
+
+    private static void pause(long ms) {
+        try { Thread.sleep(ms); } catch (InterruptedException e) { throw new AssertionError(e); }
+    }
+
     @Test
     void closeEndsTheWorkerAndFailsTheCallInFlight() throws Exception {
         Worker w = worker(FAST);
@@ -439,5 +564,230 @@ class WorkerTest {
         var a = Worker.errorFile();
         assertNotEquals(a, Worker.errorFile());
         assertTrue(a.getFileName().toString().matches("fornax-worker-[0-9a-f-]{36}-hs_err_pid%p\\.log"), a.toString());
+    }
+
+    // ---- an interrupted caller is its own business: never another call's ----
+
+    /** Runs body on a thread that is interrupted before it starts. What it throws, if anything. */
+    static Throwable interrupted(Runnable body) throws InterruptedException {
+        var thrown = new AtomicReference<Throwable>();
+        var flag = new java.util.concurrent.atomic.AtomicBoolean();
+        Thread t = new Thread(() -> {
+            Thread.currentThread().interrupt();
+            try { body.run(); } catch (Throwable e) { thrown.set(e); }
+            flag.set(Thread.currentThread().isInterrupted());
+        });
+        t.start();
+        t.join(45_000);
+        assertFalse(t.isAlive(), "still at it");
+        assertTrue(flag.get(), "its interrupt is kept for it to see");
+        return thrown.get();
+    }
+
+    /** The worker with a call of one model running in it, while what follows happens to it. */
+    private void whileAnotherRuns(java.util.function.BiConsumer<Worker, Worker.Instance> what) throws Exception {
+        Worker w = worker(FAST);
+        var other = w.open(SERVICE, null);
+        var mine = w.open(SERVICE, null);
+        long pid = w.pid();
+        var started = new CountDownLatch(1);
+        var spin = CompletableFuture.supplyAsync(() -> other.invoke("spin", null, null, b -> started.countDown()));
+        assertTrue(started.await(20, TimeUnit.SECONDS));
+        what.accept(w, mine);
+        assertFalse(spin.isDone(), () -> "the other model's call: " + spin);
+        assertEquals(pid, w.pid());
+        other.cancel();
+        assertEquals("stopped", new Wire.In(spin.get(20, TimeUnit.SECONDS)).string());
+        assertEquals(1, w.starts());
+    }
+
+    @Test void anInterruptedCallersCallLeavesTheWorkerAlone() throws Exception {
+        whileAnotherRuns((w, mine) -> {
+            try { assertNull(interrupted(() -> assertEquals("a", new Wire.In(mine.invoke("echo", str("a"))).string()))); }
+            catch (InterruptedException e) { throw new AssertionError(e); }
+        });
+    }
+
+    @Test void anInterruptedCallersBigCallLeavesTheWorkerAlone() throws Exception {
+        byte[] big = TestService.pattern(3 << 20);
+        whileAnotherRuns((w, mine) -> {
+            try { assertNull(interrupted(() -> assertArrayEquals(big, mine.invoke("echo", big)))); }
+            catch (InterruptedException e) { throw new AssertionError(e); }
+        });
+    }
+
+    @Test void anInterruptedCloseOfAModelLeavesTheWorkerAlone() throws Exception {
+        whileAnotherRuns((w, mine) -> {
+            try { assertNull(interrupted(mine::close)); } catch (InterruptedException e) { throw new AssertionError(e); }
+        });
+    }
+
+    @Test void anInterruptedPingLoadOrCancelLeavesTheWorkerAlone() throws Exception {
+        whileAnotherRuns((w, mine) -> {
+            try {
+                assertNull(interrupted(w::ping));
+                assertNull(interrupted(() -> w.open(SERVICE, null).invoke("echo", str("a"))));
+                assertNull(interrupted(mine::cancel));
+            } catch (InterruptedException e) { throw new AssertionError(e); }
+        });
+    }
+
+    @Test void interruptsThatKeepComingLeaveTheWorkerAlone() throws Exception {
+        byte[] big = TestService.pattern(60 << 10);   // through the socket: a write long enough to land in
+        whileAnotherRuns((w, mine) -> {
+            var end = new java.util.concurrent.atomic.AtomicBoolean();
+            var thrown = new AtomicReference<Throwable>();
+            Thread t = new Thread(() -> {
+                try { for (int i = 0; i < 2000; i++) mine.invoke("echo", big); } catch (Throwable e) { thrown.set(e); }
+            });
+            t.start();
+            while (t.isAlive() && !end.get()) { t.interrupt(); Thread.yield(); }
+            assertNull(thrown.get());
+        });
+    }
+
+    @Test void anInterruptedCallerStartsAWorker() throws Exception {
+        Worker w = worker(FAST);
+        assertNull(interrupted(() -> assertEquals("a", new Wire.In(w.open(SERVICE, null).invoke("echo", str("a"))).string())));
+        assertEquals(1, w.starts());
+    }
+
+    @Test void anInterruptedCloseOfTheWorkerEndsIt() throws Exception {
+        Worker w = worker(FAST);
+        long pid = pid(w.open(SERVICE, null));
+        assertNull(interrupted(w::close));
+        assertFalse(ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false), "it has gone when close returns");
+    }
+
+    // ---- what a worker is given, and leaves ----
+
+    @Test void aWorkerIsGivenNoneOfTheAppsOwnEnvironment() {
+        assertNotNull(System.getenv("FORNAX_TEST_SECRET"), "build.gradle sets it, to be kept from the worker");
+        var names = new Wire.In(worker(FAST).open(SERVICE, null).invoke("env", null)).string().split("\n");
+        for (String n : names) assertTrue(WorkerEnvironment.passes(n), n);
+        assertTrue(List.of(names).contains("PATH"));
+        assertTrue(List.of(names).contains("HOME") || List.of(names).contains("USERPROFILE"));
+    }
+
+    @Test void aWorkerIsGivenWhatTheAppPassesIt() {
+        var o = FAST.withEnvironment(java.util.Map.of("MY_SETTING", "mine", "TZ", "Antarctica/Troll"));
+        var svc = worker(o.withEchoOutput(false).withJvmArgs().withClassPath(null).withSharedMemoryThreshold(1 << 10)
+                .withHeartbeat(Duration.ofSeconds(2), Duration.ofSeconds(30)).withBackoff(Duration.ofMillis(50), Duration.ofSeconds(1))).open(SERVICE, null);
+        assertEquals("mine", new Wire.In(svc.invoke("var", str("MY_SETTING"))).string());
+        assertEquals("Antarctica/Troll", new Wire.In(svc.invoke("var", str("TZ"))).string(), "in place of this JVM's");
+        assertFalse(o.toString().contains("mine"), o.toString());
+        assertTrue(o.toString().contains("MY_SETTING"), o.toString());
+    }
+
+    @Test void theEnvironmentPassedIsAListOfWhatPasses() {
+        for (String n : List.of("PATH", "HOME", "LC_ALL", "LD_LIBRARY_PATH", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "VK_ICD_FILENAMES", "VK_DRIVER_FILES",
+                "GGML_VK_VISIBLE_DEVICES", "GGML_VK_MAX_NODES_PER_SUBMIT", "GGML_CUDA_DISABLE_GRAPHS", "HSA_OVERRIDE_GFX_VERSION", "HIP_VISIBLE_DEVICES",
+                "CUDA_VISIBLE_DEVICES", "MESA_VK_DEVICE_SELECT", "RADV_DEBUG", "DRI_PRIME", "FORNAX_VERBOSE", "FORNAX_LIBRARY_PATH", "HF_HUB_CACHE",
+                "ASAN_OPTIONS", "MALLOC_ARENA_MAX", "NODEVICE_SELECT", "DISABLE_LAYER_AMD_SWITCHABLE_GRAPHICS_1", "ENABLE_LAYER_MESA_X", "ROCBLAS_LAYER", "TENSILE_DB", "LIBGL_DEBUG", "GALLIUM_HUD", "ACO_DEBUG", "AMDVLK_ENABLE_DEVELOPING_EXT"))
+            assertTrue(WorkerEnvironment.passes(n, false), n);
+        for (String n : List.of("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HF_TOKEN_PATH", "FORNAX_API_KEY", "FORNAX_STUDIO_SECRET", "AWS_SECRET_ACCESS_KEY",
+                "GITHUB_TOKEN", "DATABASE_URL", "PGPASSWORD", "NVIDIA_API_KEY", "LLAMA_API_KEY", "LLAMA_ARG_HF_TOKEN", "AMD_PASSWORD", "INTEL_CREDENTIALS",
+                "http_proxy", "SSH_AUTH_SOCK", "JAVA_TOOL_OPTIONS", "FORNAX_ANYTHING_ELSE", "FORNAX_ISOLATION", "HF_ANYTHING_ELSE", "GGML_my_token", "path", "NGC_CLI"))
+            assertFalse(WorkerEnvironment.passes(n, false), n);
+        assertTrue(WorkerEnvironment.passes("SystemRoot", true));
+        assertTrue(WorkerEnvironment.passes("Path", true));
+        assertFalse(WorkerEnvironment.passes("llama_api_key", true));
+    }
+
+    @Test void macOSsTextEncodingPassesOnMacOSAndNothingLikeIt() {
+        assertTrue(WorkerEnvironment.passes("__CF_USER_TEXT_ENCODING", false, true));
+        assertFalse(WorkerEnvironment.passes("__CF_USER_TEXT_ENCODING", false, false));
+        assertFalse(WorkerEnvironment.passes("__CF_USER_TEXT_ENCODING", true, false));
+        for (String n : List.of("__CF_USER_TEXT_ENCODING_X", "__cf_user_text_encoding", "__CF_OTHER", "__CFPREFERENCES_AVOID_DAEMON", "Apple_PubSub_Socket_Render",
+                "APPLE_ID_PASSWORD", "SECURITYSESSIONID", "__CFBundleIdentifier", "XPC_SERVICE_NAME"))
+            assertFalse(WorkerEnvironment.passes(n, false, true), n);
+    }
+
+    /** A limit of 1 and not 0: see WorkerMain. */
+    @Test
+    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
+    void aWorkerTurnsItsCoreDumpsOff() throws Exception {
+        String limits = new Wire.In(worker(FAST).open(SERVICE, null).invoke("limits", null)).string();
+        String core = limits.lines().filter(l -> l.startsWith("Max core file size")).findFirst().orElseThrow();
+        String here = Files.readString(java.nio.file.Path.of("/proc/self/limits"));
+        String most = here.lines().filter(l -> l.startsWith("Max core file size")).findFirst().orElseThrow().trim().split(" +")[5];
+        String set = most.equals("0") ? "0" : "1";   // a hard limit of 0 can't be raised
+        assertTrue(core.matches("Max core file size +" + set + " +" + set + " .*"), core);
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
+    void aPayloadThatCantBeSentFailsItsCallAndNoMore() throws Exception {
+        Worker w = worker(FAST);
+        var svc = w.open(SERVICE, null);
+        var was = Files.getPosixFilePermissions(w.sharedDir());
+        Files.setPosixFilePermissions(w.sharedDir(), java.nio.file.attribute.PosixFilePermissions.fromString("r-x------"));
+        org.junit.jupiter.api.Assumptions.assumeFalse(Files.isWritable(w.sharedDir()), "root");
+        var e = assertThrows(IllegalStateException.class, () -> svc.invoke("echo", new byte[3 << 20]));
+        assertTrue(e.getMessage().contains("could not send"), e.getMessage());
+        assertEquals("a", new Wire.In(svc.invoke("echo", str("a"))).string());
+        Files.setPosixFilePermissions(w.sharedDir(), was);
+        assertEquals(3 << 20, svc.invoke("echo", new byte[3 << 20]).length);
+        assertEquals(1, w.starts());
+    }
+
+    @Test void jvmOptionsFromTheEnvironmentAreSaidNotToPass() {
+        var none = java.util.Set.<String>of();
+        assertNull(WorkerEnvironment.message(java.util.Set.of("PATH", "HF_TOKEN"), none));
+        String m = WorkerEnvironment.message(java.util.Set.of("PATH", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS"), none);
+        assertTrue(m.startsWith("JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS are set"), m);
+        assertNull(WorkerEnvironment.message(java.util.Set.of("JAVA_TOOL_OPTIONS"), java.util.Set.of("JAVA_TOOL_OPTIONS")), "passed after all");
+    }
+
+    @Test void aClosedWorkersThreadsEnd() throws Exception {
+        Worker w = new Worker("threads", FAST);
+        pid(w.open(SERVICE, null));
+        java.util.function.Supplier<List<String>> threads = () -> Thread.getAllStackTraces().keySet().stream().map(Thread::getName)
+                .filter(n -> n.startsWith("fornax-worker-") && n.endsWith("-threads")).toList();
+        assertEquals(3, threads.get().size(), () -> "its output, its reader and its writer: " + threads.get());
+        w.close();
+        for (int i = 0; i < 100 && !threads.get().isEmpty(); i++) Thread.sleep(50);
+        assertEquals(List.of(), threads.get());
+    }
+
+    @Test void aWorkerThatCantStartSaysWhoStartedIt() {
+        Worker w = worker(FAST.withJvmArgs("-XX:NoSuchOption"));
+        var e = assertThrows(WorkerCrashedException.class, () -> w.open(SERVICE, null));
+        assertTrue(java.util.Arrays.stream(e.getSuppressed()).flatMap(t -> java.util.Arrays.stream(t.getStackTrace()))
+                .anyMatch(f -> f.getMethodName().contains("aWorkerThatCantStartSaysWhoStartedIt")), () -> java.util.Arrays.toString(e.getSuppressed()));
+    }
+
+    @Test void anEnvironmentThatCantBeIsRefusedWhereItIsMade() {
+        for (String n : List.of("", "A=B", "=A", "A\0B"))
+            assertThrows(IllegalArgumentException.class, () -> FAST.withEnvironment(java.util.Map.of(n, "v")), n);
+        var e = assertThrows(IllegalArgumentException.class, () -> FAST.withEnvironment(java.util.Map.of("A", "sec\0ret")));
+        assertFalse(e.getMessage().contains("sec"), e.getMessage());
+        FAST.withEnvironment(java.util.Map.of("A", "", "B", "x=y"));
+    }
+
+    @Test void aStartThatFailsForAnyReasonLeavesNothing() throws Exception {
+        Worker w = worker(FAST.withJvmArgs("no\0argument"));   // ProcessBuilder's IOException
+        var before = workerDirs();
+        assertThrows(RuntimeException.class, () -> w.open(SERVICE, null));
+        Worker v = worker(FAST.withHeartbeat(Duration.ofSeconds(Long.MAX_VALUE), Duration.ofSeconds(30)));   // ArithmeticException, after it connected
+        assertThrows(ArithmeticException.class, () -> v.open(SERVICE, null));
+        assertFalse(v.isRunning());
+        java.util.Set<java.nio.file.Path> left = workerDirs();
+        for (int i = 0; i < 100; i++) {   // another process on this machine may start and end one meanwhile
+            left.removeAll(before);
+            left.retainAll(workerDirs());
+            if (left.isEmpty()) break;
+            Thread.sleep(50);
+        }
+        assertEquals(java.util.Set.of(), left);
+        for (int i = 0; i < 100 && ProcessHandle.current().children().anyMatch(ProcessHandle::isAlive); i++) Thread.sleep(50);
+        assertEquals(0, ProcessHandle.current().children().filter(ProcessHandle::isAlive).count(), "nor the process");
+    }
+
+    private static java.util.Set<java.nio.file.Path> workerDirs() throws java.io.IOException {
+        var dirs = new java.util.TreeSet<java.nio.file.Path>();
+        for (var d : List.of(java.nio.file.Path.of(System.getProperty("java.io.tmpdir")), java.nio.file.Path.of("/dev/shm")))
+            if (Files.isDirectory(d)) try (var s = Files.list(d)) { s.filter(f -> f.getFileName().toString().startsWith("fornax-worker-") && Files.isDirectory(f)).forEach(dirs::add); }
+        return dirs;
     }
 }

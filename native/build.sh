@@ -124,7 +124,7 @@ build_llama() {  # text and vision: links libmtmd (images in, through an mmproj)
     cmake_build "$s" "$b" "llama llama-common mtmd" $GGML -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=OFF \
         -DLLAMA_BUILD_SERVER=OFF -DLLAMA_CURL=OFF -DLLAMA_BUILD_MTMD=ON -DMTMD_VIDEO=OFF
     $CXX -std=c++17 -O2 -fPIC $SHARED -o "$OUT/${PRE}fornax_llama.$EXT" "$ROOT/fornax-llama/native/fornax_llama.cpp" \
-        -I"$s/include" -I"$s/ggml/include" -I"$s/common" -I"$s/vendor" -I"$s/tools/mtmd" \
+        -I"$ROOT/native" -I"$s/include" -I"$s/ggml/include" -I"$s/common" -I"$s/vendor" -I"$s/tools/mtmd" \
         $(group "$(archive "$b" mtmd)" "$(archive "$b" llama-common)" "$(archive "$b" llama-common-base)" \
                 $(find "$b/vendor" -name '*.a' 2>/dev/null) "$(archive "$b" llama)") $(ggml_archives "$b") \
         $PRIVATE $OMP $LIBS $THREADS
@@ -138,7 +138,7 @@ build_tts() {  # llama.cpp's text to speech (libmtmd's audio generation), in the
     cmake_build "$s" "$b" "llama llama-common mtmd" $GGML -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=OFF \
         -DLLAMA_BUILD_SERVER=OFF -DLLAMA_CURL=OFF -DLLAMA_BUILD_MTMD=ON -DMTMD_VIDEO=OFF
     $CXX -std=c++17 -O2 -fPIC $SHARED -o "$OUT/${PRE}fornax_tts.$EXT" "$ROOT/fornax-tts/native/fornax_tts.cpp" \
-        -I"$s/include" -I"$s/ggml/include" -I"$s/common" -I"$s/vendor" -I"$s/tools/mtmd" \
+        -I"$ROOT/native" -I"$s/include" -I"$s/ggml/include" -I"$s/common" -I"$s/vendor" -I"$s/tools/mtmd" \
         $(group "$(archive "$b" mtmd)" "$(archive "$b" llama-common)" "$(archive "$b" llama-common-base)" \
                 $(find "$b/vendor" -name '*.a' 2>/dev/null) "$(archive "$b" llama)") $(ggml_archives "$b") \
         $PRIVATE $OMP $LIBS $THREADS

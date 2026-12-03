@@ -11,7 +11,7 @@ public final class HubException extends IOException {
     private static final long serialVersionUID = 1L;
 
     public enum Reason {
-        /** HTTP 401 or 403: a gated or private repo, and no token, or a token without access. */
+        /** HTTP 401 or 403: a gated or private repo, and no token, or a token without access. Or a token that can't be sent at all. */
         ACCESS_DENIED,
         /** HTTP 404: no such repo, revision or file. */
         NOT_FOUND,
@@ -38,6 +38,6 @@ public final class HubException extends IOException {
 
     public Reason reason() { return reason; }
 
-    /** The repo the failure is about, or null when it is about none (the disk). */
+    /** The repo the failure is about, or null when it is about none (the disk, the token). */
     public String repo() { return repo; }
 }

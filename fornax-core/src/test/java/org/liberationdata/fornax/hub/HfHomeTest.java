@@ -39,9 +39,27 @@ class HfHomeTest {
         }
     }
 
-    Map<String, Path> run(Map<String, String> env, String... args) throws Exception {
+    /**
+     * The standard hub and index, with HF_ENDPOINT as set: the hub's description, a model in the cache, and what a
+     * listing, a plan and a fetch that need the Hub say.
+     */
+    static final class Unusable {
+        public static void main(String[] args) throws Exception {
+            var hub = FornaxHub.builder().modelFolders(ModelFolders.none()).catalogue(List.of()).build();
+            System.out.println("hub=/" + hub);
+            System.out.println("cached=" + hub.fetch("o/m:Q8_0", PullListener.NONE).get("gguf"));
+            try { RepoIndex.standard().info("o/m", "main"); } catch (IllegalArgumentException e) { System.out.println("standard=/" + e.getMessage()); }
+            try { hub.plan(ModelSet.of("n", ModelSet.Kind.SONG, "N", "e", ModelSet.Part.of("model", "o/n", "n.gguf"))); }
+            catch (IllegalArgumentException e) { System.out.println("plan=/" + e.getMessage()); }
+            try { hub.fetch("o/n:Q8_0", PullListener.NONE); } catch (IllegalArgumentException e) { System.out.println("fetch=/" + e.getMessage()); }
+        }
+    }
+
+    Map<String, Path> run(Map<String, String> env, String... args) throws Exception { return run(Print.class, env, args); }
+
+    Map<String, Path> run(Class<?> main, Map<String, String> env, String... args) throws Exception {
         var pb = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                "-Duser.home=" + dir.resolve("home"), "-cp", System.getProperty("java.class.path"), Print.class.getName());
+                "-Duser.home=" + dir.resolve("home"), "-cp", System.getProperty("java.class.path"), main.getName());
         pb.command().addAll(List.of(args));
         pb.redirectErrorStream(true);
         for (String k : List.of("HF_HUB_CACHE", "HF_HOME", "XDG_CACHE_HOME", "HF_TOKEN_PATH", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HF_HUB_OFFLINE")) pb.environment().remove(k);
@@ -109,7 +127,34 @@ class HfHomeTest {
             }
             String none = run(Map.of(), endpoint).get("refused").toString();
             assertTrue(none.contains("then set HF_TOKEN"), none);
+
+            // two lines; and the byte order mark some editors put first, which isn't a space to trim
+            for (String text : List.of("hf_secret\nhf_other", "\ufeffhf_secret")) {
+                var bad = run(Map.of("HF_TOKEN_PATH", Files.writeString(file, text).toString()), endpoint);
+                for (String at : List.of("refused", "listing", "standard")) {   // refused with our own message, which doesn't repeat the token
+                    assertTrue(bad.get(at).toString().contains("The token from '" + file + "'"), bad.toString());
+                    assertFalse(bad.get(at).toString().contains("hf_"), bad.toString());
+                }
+            }
         } finally { hub.stop(0); }
+    }
+
+    /** An HF_ENDPOINT that isn't a URL doesn't stop the standard hub: the cache is served, and the Hub refused unrepeated. */
+    @Test void anUnusableHfEndpointStillServesTheCache() throws Exception {
+        String commit = "0123456789abcdef0123456789abcdef01234567";
+        Path model = dir.resolve("cache/models--o--m/snapshots/" + commit + "/m-Q8_0.gguf");
+        Files.createDirectories(model.getParent());
+        Files.write(model, new byte[] {1});
+        Files.writeString(Files.createDirectories(dir.resolve("cache/models--o--m/refs")).resolve("main"), commit);
+        String password = "pa55-in-the-endpoint";
+        for (String bad : List.of("someone:" + password + "@hub.example", "https://someone:" + password + "@hub example")) {
+            var m = run(Unusable.class, Map.of("HF_HUB_CACHE", dir.resolve("cache").toString()), bad);
+            assertEquals(model, m.get("cached"), m.toString());
+            assertFalse(m.toString().contains(password), m.toString());
+            assertTrue(m.get("hub").toString().contains("an unusable Hub URL"), m.toString());
+            for (String use : List.of("standard", "plan", "fetch"))
+                assertEquals(Path.of("/HF_ENDPOINT isn't a URL; set it to one such as https://huggingface.co"), m.get(use), use + " " + m);
+        }
     }
 
     @Test void aLeadingTildeIsTheHomeDirectory() throws Exception {

@@ -32,6 +32,25 @@ class PooledEnginesTest {
         return new PooledEngines(hub(), new ModelPool(1L << 30, null), List.of(models), 0, 1, PullListener.NONE, s -> {}, allowDownloads);
     }
 
+    /** Neither a token nor where it is kept reaches whoever asks for a model, however the token is malformed. */
+    @Test void aRefusedTokenIsNotRepeated() {
+        for (String token : List.of("hf_secret\nhf_other", "\ufeffhf_secret")) unsendable(token);
+    }
+
+    private void unsendable(String token) {
+        var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(new ModelFolders(List.of(dir.resolve("models"))))
+                .offline(false).endpoint(java.net.URI.create("http://127.0.0.1:9")).token(token, "/home/someone/private/token").build();
+        try (var e = new PooledEngines(hub, new ModelPool(1L << 30, null), List.of(REF, "qwen3-4b"), 0, 1, PullListener.NONE, s -> {}, false)) {
+            for (String model : List.of(REF, "qwen3-4b")) {   // a reference, and a catalogue model
+                ApiError x = assertThrows(ApiError.class, () -> e.chat(model, "{}", false, null, new Engines.Stopper()), model);
+                assertEquals(500, x.status, model);
+                String sent = x.body().toString();
+                assertTrue(sent.contains("can't be sent"), sent);
+                assertFalse(sent.contains("hf_secret") || sent.contains("hf_other") || sent.contains("/home/someone"), sent);
+            }
+        }
+    }
+
     static ApiError notServed(org.junit.jupiter.api.function.Executable call) {
         ApiError e = assertThrows(ApiError.class, call);
         assertEquals(404, e.status, e.getMessage());
@@ -122,6 +141,52 @@ class PooledEnginesTest {
             e.checkChat("qwen3-0.6b", false);
             assertTrue(e.models().stream().anyMatch(m -> m.id().equals("qwen3-0.6b")));
             notServed(() -> e.checkChat("qwen3-4b", false));
+        }
+    }
+
+    /** HF_ENDPOINT's user and password, which a Hub's failure named, aren't sent to a caller: a 404, and a 500. */
+    @Test void aFailureOfTheHubDoesntSendTheEndpointsPassword() throws Exception {
+        var answer = new java.util.concurrent.atomic.AtomicInteger(404);
+        var fake = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        fake.createContext("/", x -> { x.getResponseHeaders().set("X-Error-Code", "RepoNotFound"); x.sendResponseHeaders(answer.get(), -1); x.close(); });
+        fake.start();
+        String password = "pa55-in-the-endpoint";
+        var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(false)
+                .endpoint(java.net.URI.create("http://someone:" + password + "@127.0.0.1:" + fake.getAddress().getPort()))
+                .retryDelay(java.time.Duration.ofMillis(1)).build();
+        try (var e = new PooledEngines(hub, new ModelPool(1L << 30, null), List.of(), 0, 1, PullListener.NONE, s -> {}, true)) {
+            for (int status : new int[]{404, 500}) {
+                answer.set(status);
+                ApiError a = assertThrows(ApiError.class, () -> e.embed(REF, List.of("a")));
+                assertEquals(status, a.status, a.getMessage());
+                assertFalse(a.getMessage().contains(password) || a.body().toString().contains(password), a.getMessage());
+            }
+        } finally {
+            fake.stop(0);
+        }
+    }
+
+    /**
+     * A Hub address without a host doesn't stop the engines being made, or serving what is on disk; a request that needs
+     * the Hub is refused with words that don't repeat the address.
+     */
+    @Test void anUnusableEndpointIsRefusedOnlyByARequestThatNeedsTheHub() throws Exception {
+        String password = "pa55-in-the-endpoint";
+        var set = ModelCatalog.byName("qwen3-0.6b").orElseThrow();
+        for (var p : set.parts()) {
+            Path f = dir.resolve("models").resolve(p.primary().file());
+            Files.createDirectories(f.getParent());
+            Files.write(f, new byte[]{0});
+        }
+        var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(new ModelFolders(List.of(dir.resolve("models"))))
+                .offline(false).endpoint(java.net.URI.create("someone:" + password + "@hub.example")).build();
+        try (var e = new PooledEngines(hub, new ModelPool(1L << 30, null), List.of(), 0, 1, PullListener.NONE, s -> {}, true)) {
+            assertTrue(e.models().stream().anyMatch(m -> m.id().equals("qwen3-0.6b")));
+            e.checkChat("qwen3-0.6b", false);
+            ApiError a = assertThrows(ApiError.class, () -> e.embed(REF, List.of("a")));
+            assertEquals(400, a.status, a.getMessage());
+            assertEquals("a Hub's URL has a host, as https://huggingface.co has", a.getMessage());
+            assertFalse(a.body().toString().contains(password), a.body().toString());
         }
     }
 

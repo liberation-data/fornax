@@ -18,7 +18,7 @@ Find out whether a local model copes with what the user is building, from their 
    ```
 
    It needs Java 22 or newer. If there is only JBang, ask first, as it may download a JDK, then use `jbang --java 22+ -R-Xmx512m` in place of `java -Xmx512m`. A trial can take many minutes, so run it in the background and wait for it to finish. Match the app with `--ctx` (default 8192) and give slow models time with `--timeout` (180 seconds a reply) and `--budget-gb` (24). If it says the server stopped, look there for the wrapper's exit 64 or 65 message. It starts a server on localhost for each model in turn, and stops it. Tools are stubbed: **it never calls the user's real ones, and neither should you.**
-5. **Read `report.md`, then the replies in `results.json`, passes as well as failures**, then report. A model can pass `not_called` and still tell a customer it has done the thing: say so beside the count.
+5. **Read `report.md`, then the replies in `results.json`, passes as well as failures**, then report. Both hold what the server said, so check them before sharing them. A model can pass `not_called` and still tell a customer it has done the thing: say so beside the count.
 
 ## Keeping it honest
 

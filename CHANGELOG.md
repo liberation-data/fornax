@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.3 (2026-12-04)
 
 - `fornax rm` no longer deletes, unasked, the files of another downloaded model that needs them: removing `ace-step`
   took all of `ace-step-turbo`'s, and `ace-step-xl` `ace-step-xl-turbo`'s, as a model is kept files only while it has
@@ -27,6 +27,26 @@
   they are read, or if none is found), and Fornax's version (`fornaxVersion`).
 - When the Hub refuses a token, the message says where the token came from: `HF_TOKEN`, the file `hf auth login` writes,
   or what an app names with the new `FornaxHub.Builder.token(token, from)`. Fornax Studio names itself.
+- Docs: [trusting a model file](https://fornax4j.org/docs/guides/models/#trusting-a-model-file). A model file from a
+  source you don't know can end the process; pinning it to a commit, or loading it in an isolation worker, protects
+  against that.
+- A Hub token or an `HF_ENDPOINT` that can't be used is refused when the Hub is first used, with a message that doesn't
+  repeat it; models already downloaded still work. A user name and password in `HF_ENDPOINT` are dropped: Java's HTTP
+  client never sent them. **Check before you upgrade** if your mirror's address has an `@` in its path: write it `%40`,
+  as a `/`, `?` or `#` in a password must be.
+- A model file whose vocabulary is missing or malformed is refused with an error at load.
+- A JSON schema or grammar the model can't satisfy at some point fails that request with an error; the model, and other
+  requests to it, go on.
+- When there isn't memory for a compute buffer, that call fails and the next one allocates its own.
+- Interrupting a caller's thread ends only that caller's call; the worker and its other calls go on.
+- A worker process is given the environment it needs and not the rest, so none of an app's tokens and keys
+  ([Isolation](https://fornax4j.org/docs/guides/isolation/#how-it-works) lists what passes), and turns its core dumps off
+  on Linux and macOS. **Check before you upgrade:** `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` and `_JAVA_OPTIONS` no longer
+  reach a worker, so heap and trust-store flags set there don't either (a warning says so): pass them with
+  `Worker.Options.withJvmArgs`. A `WorkerService` of your own that reads other variables is given them with the new
+  `withEnvironment`.
+- A JSON schema whose patterns are too costly to follow is refused (400 from the server), at most 1000 places at once
+  (`Schemas.MAX_PATTERN_COST`). **Check before you upgrade** if your schemas nest one repetition inside another.
 
 ## 0.3.2 (2026-11-30)
 

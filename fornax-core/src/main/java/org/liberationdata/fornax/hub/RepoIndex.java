@@ -28,7 +28,7 @@ public final class RepoIndex {
         public Optional<RepoFile> file(String path) { return files.stream().filter(f -> f.path().equals(path)).findFirst(); }
     }
 
-    private final URI endpoint;
+    private final Endpoint endpoint;
     private final String token;
     /** Where the token came from, in words, or null when nobody said. */
     private final String tokenFrom;
@@ -36,16 +36,24 @@ public final class RepoIndex {
     // redirects are followed by hand, so the token goes to the endpoint only (Java 22's client forwards it anywhere)
     private final HttpClient http;
 
-    /** The Hub at {@code endpoint}, with {@code token} (or null) for private and gated repos, online. */
+    /**
+     * The Hub at {@code endpoint}, with {@code token} (or null) for private and gated repos, online. An endpoint
+     * {@link #endpoint(URI)} refuses is refused by {@link #info}, not here.
+     */
     public RepoIndex(URI endpoint, String token) { this(endpoint, token, false); }
 
-    /** {@code offline}: {@link #info} fails at once, as {@code FornaxHub} does for a missing file under HF_HUB_OFFLINE. */
-    public RepoIndex(URI endpoint, String token, boolean offline) { this(endpoint, token, null, offline, HubHttp.defaultClient()); }
+    /**
+     * {@code offline}: {@link #info} fails at once, as {@code FornaxHub} does for a missing file under HF_HUB_OFFLINE.
+     * An endpoint {@link #endpoint(URI)} refuses is refused by {@link #info}, not here.
+     */
+    public RepoIndex(URI endpoint, String token, boolean offline) {
+        this(Endpoint.of(() -> endpoint(endpoint)), token, null, offline, HubHttp.defaultClient());
+    }
 
     /** {@code http} must not follow redirects ({@link FornaxHub.Builder#httpClient}): they're followed by hand. */
-    RepoIndex(URI endpoint, String token, String tokenFrom, boolean offline, HttpClient http) {
+    RepoIndex(Endpoint endpoint, String token, String tokenFrom, boolean offline, HttpClient http) {
         this.http = http;
-        this.endpoint = URI.create(endpoint.toString().replaceAll("/+$", ""));
+        this.endpoint = endpoint;
         this.token = token;
         this.tokenFrom = tokenFrom;
         this.offline = offline;
@@ -56,24 +64,60 @@ public final class RepoIndex {
         String off = System.getenv("HF_HUB_OFFLINE");
         boolean offline = off != null && java.util.Set.of("1", "true", "yes", "on").contains(off.trim().toLowerCase(java.util.Locale.ROOT));
         HubToken.Found found = HubToken.found().orElse(null);
-        return new RepoIndex(endpoint(), found != null ? found.token() : null, found != null ? found.from() : null, offline, HubHttp.defaultClient());
+        return new RepoIndex(Endpoint.of(RepoIndex::endpoint), found != null ? found.token() : null, found != null ? found.from() : null, offline, HubHttp.defaultClient());
     }
 
-    /** {@code HF_ENDPOINT}, else https://huggingface.co. */
-    public static URI endpoint() {
-        String ep = System.getenv("HF_ENDPOINT");
-        return URI.create(ep == null || ep.isBlank() ? "https://huggingface.co" : ep.strip());
+    /**
+     * {@code HF_ENDPOINT}, else https://huggingface.co, as {@link #endpoint(URI)} has it.
+     *
+     * @throws IllegalArgumentException for a value that isn't a URL with a host, without repeating it
+     */
+    public static URI endpoint() { return endpoint(System.getenv("HF_ENDPOINT")); }
+
+    /** The setting's value; one that isn't a URI is refused without being repeated, as it may hold a password. */
+    static URI endpoint(String setting) {
+        if (setting == null || setting.isBlank()) return endpoint(URI.create("https://huggingface.co"));
+        try {
+            return endpoint(new URI(setting.strip()));
+        } catch (java.net.URISyntaxException | IllegalArgumentException e) {
+            throw new IllegalArgumentException("HF_ENDPOINT isn't a URL; set it to one such as https://huggingface.co");
+        }
     }
 
-    /** The repo's files at {@code revision} (a branch, tag or commit). */
+    /**
+     * A Hub's address as Fornax uses it, and puts in messages: without a trailing slash, or a user name and password,
+     * which Java's HTTP client never sends anyway. One with no host part ({@code user:password@mirror}), or with an
+     * {@code @} after it (a password whose {@code /}, {@code ?} or {@code #} isn't percent-encoded ends the host part
+     * early, and would be kept), is refused unrepeated.
+     * A {@link FornaxHub} or {@code RepoIndex} given a refused address is still made, and serves what is on disk: the
+     * refusal is thrown by each use of the Hub (a listing, a download), and {@link FornaxHub#toString()} doesn't show it.
+     *
+     * @throws IllegalArgumentException for an address without a host, or with an {@code @} after it, without repeating it
+     */
+    public static URI endpoint(URI given) {
+        if (given.getRawAuthority() == null) throw new IllegalArgumentException("a Hub's URL has a host, as https://huggingface.co has");
+        if (java.util.stream.Stream.of(given.getRawPath(), given.getRawQuery(), given.getRawFragment()).anyMatch(p -> p != null && p.contains("@")))
+            throw new IllegalArgumentException("a Hub's URL has no @ after its host: percent-encode a /, ? or # in its password");
+        String s = given.toString().replaceAll("/+$", ""), authority = given.getRawAuthority();
+        if (authority != null && authority.contains("@"))
+            s = s.replaceFirst(java.util.regex.Pattern.quote("//" + authority), java.util.regex.Matcher.quoteReplacement("//" + authority.substring(authority.lastIndexOf('@') + 1)));
+        return URI.create(s);
+    }
+
+    /**
+     * The repo's files at {@code revision} (a branch, tag or commit).
+     *
+     * @throws IllegalArgumentException when the endpoint is one {@link #endpoint(URI)} refuses, with its message
+     */
     public RepoInfo info(String repo, String revision) throws IOException {
         if (offline) throw new HubException(Reason.OFFLINE, repo, repo + ": listing its files needs the Hub, and HF_HUB_OFFLINE "
                 + "is set. Unset it to download from " + repo + "; a model already in the cache is used without the Hub.");
+        URI endpoint = this.endpoint.get();
         URI uri = URI.create(endpoint + "/api/models/" + repo + "/revision/" + encode(revision) + "?blobs=true");
         HttpResponse<String> r = null;
         for (int hops = 0; hops < 10; hops++) {   // the Hub's own redirects (a renamed repo) keep the token; others don't get it
             HttpRequest.Builder req = HttpRequest.newBuilder(uri).header("User-Agent", "fornax");
-            if (token != null && HubHttp.sendsToken(uri, endpoint)) req.header("Authorization", "Bearer " + token);
+            if (token != null && HubHttp.sendsToken(uri, endpoint)) HubHttp.authorize(req, token, tokenFrom);
             try { r = http.send(req.build(), HttpResponse.BodyHandlers.ofString()); }
             catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IOException("interrupted", e); }
             if (r.statusCode() < 300 || r.statusCode() >= 400) break;
@@ -112,6 +156,26 @@ public final class RepoIndex {
                     + (token == null ? ", or set HF_TOKEN." : "."));
             default -> new HubException(Reason.PROTOCOL, repo, repo + ": HTTP " + code + " from " + endpoint);
         };
+    }
+
+    /**
+     * A Hub's address as {@link #endpoint(URI)} has it or, for one it refuses, the refusal, which {@link #get()} throws
+     * at each use of the Hub, so that a hub with an unusable HF_ENDPOINT still serves what is on disk.
+     */
+    record Endpoint(URI uri, String refusal) {
+        static Endpoint of(java.util.function.Supplier<URI> address) {
+            try { return new Endpoint(address.get(), null); }
+            catch (IllegalArgumentException e) { return new Endpoint(null, e.getMessage()); }
+        }
+
+        /** The address, or the refusal, thrown again (its message never holds the address). */
+        URI get() {
+            if (uri == null) throw new IllegalArgumentException(refusal);
+            return uri;
+        }
+
+        /** The address, or for a refused one, words that don't repeat it. */
+        @Override public String toString() { return uri != null ? uri.toString() : "an unusable Hub URL"; }
     }
 
     private static String encode(String s) { return URLEncoder.encode(s, StandardCharsets.UTF_8).replace("+", "%20"); }

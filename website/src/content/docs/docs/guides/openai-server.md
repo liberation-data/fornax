@@ -130,7 +130,9 @@ A request's `model` is one of the `-m` models, or a [catalogue model](/docs/guid
 already downloaded (`fornax pull`), as is `qwen3-embedding-0.6b`. Any other is refused with a 404 (`model_not_found`, whose message says how to
 allow it), so that whoever can call the server can't make it download many gigabytes. `--allow-downloads`
 (`.allowDownloads(true)`) lets a request name anything Fornax4j loads: a catalogue alias, an `org/name[:TAG]` reference
-or a path to a GGUF, downloaded the first time it's asked for.
+or a path to a GGUF, downloaded the first time it's asked for. A model file is trusted as a native library is
+([trusting a model file](/docs/guides/models/#trusting-a-model-file)): with `--allow-downloads` and callers you don't
+trust, run the server with `FORNAX_ISOLATION=process`.
 
 An alias in any case (`QWEN3-4B`) is the same model as its catalogue id (`qwen3-4b`), loaded once; an
 `org/name:TAG` reference or a path is taken as given, as the Hub and the filesystem may care about its case.
