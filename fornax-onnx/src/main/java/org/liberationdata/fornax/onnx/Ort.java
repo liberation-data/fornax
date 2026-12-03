@@ -11,6 +11,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandle;
 import java.nio.file.Path;
+import org.liberationdata.fornax.NativeLibrary;
 
 /**
  * ONNX Runtime's C API through FFM: the library, its function table, and its status handling. Package-private; the
@@ -31,6 +32,9 @@ final class Ort {
 
     /** The API version the binding asks for: the oldest whose table has every slot below. */
     static final int API_VERSION = 29;
+
+    /** The library's name, as {@link NativeLibrary#locate} and the memory check take it. */
+    static final String LIBRARY = "onnxruntime";
 
     // Slots in OrtApi, from onnxruntime_c_api.h.
     static final int CREATE_STATUS = 0, GET_ERROR_CODE = 1, GET_ERROR_MESSAGE = 2, CREATE_ENV = 3,
@@ -53,25 +57,30 @@ final class Ort {
 
     final String version;
     private final MemorySegment api;
+    // Made here, not on first use: one Ort is shared by every session, and check runs on any thread.
+    private final MethodHandle errorCode, errorMessage, releaseStatus;
 
     private Ort(String version, MemorySegment api) {
         this.version = version;
         this.api = api;
+        errorCode = fn(GET_ERROR_CODE, FunctionDescriptor.of(JAVA_INT, ADDRESS));
+        errorMessage = fn(GET_ERROR_MESSAGE, FunctionDescriptor.of(ADDRESS, ADDRESS));
+        releaseStatus = release(RELEASE_STATUS);
     }
 
     private static Ort shared;
 
     /**
-     * The library {@code -Dfornax.onnx.library} names, loaded once for the process. A worker JVM is given every
-     * {@code -Dfornax.*} property, so it loads the same one.
+     * The library {@link NativeLibrary#locate} finds as {@value #LIBRARY} ({@code -Dfornax.onnxruntime.lib}, or in
+     * {@code fornax.library.path}), loaded once for the process. Found as other engines' libraries are, so that
+     * {@link org.liberationdata.fornax.MemoryCheck} finds it too. A worker JVM is given every {@code -Dfornax.*}
+     * property, so it loads the same one.
      */
     static synchronized Ort shared() {
         if (shared == null) {
-            String path = System.getProperty("fornax.onnx.library");
-            if (path == null || path.isBlank()) {
-                throw new IllegalStateException("no ONNX Runtime library: set -Dfornax.onnx.library to a libonnxruntime");
-            }
-            shared = load(Path.of(path));
+            Path path = NativeLibrary.locate(LIBRARY).orElseThrow(() -> new IllegalStateException(
+                    "no ONNX Runtime library: set -Dfornax.onnxruntime.lib to a libonnxruntime's full path"));
+            shared = load(path);
         }
         return shared;
     }
@@ -83,7 +92,7 @@ final class Ort {
         try {
             var base = ((MemorySegment) getApiBase.invokeExact()).reinterpret(2 * ADDRESS.byteSize());
             var getVersion = LINKER.downcallHandle(base.get(ADDRESS, ADDRESS.byteSize()), FunctionDescriptor.of(ADDRESS));
-            String version = ((MemorySegment) getVersion.invokeExact()).reinterpret(64).getString(0);
+            String version = NativeLibrary.string((MemorySegment) getVersion.invokeExact());
             if (!atLeast(version, 1, API_VERSION)) {
                 throw new IllegalStateException("ONNX Runtime " + version + " is older than 1." + API_VERSION);
             }
@@ -126,8 +135,6 @@ final class Ort {
         return fn(slot, FunctionDescriptor.ofVoid(ADDRESS));
     }
 
-    private MethodHandle errorCode, errorMessage, releaseStatus;
-
     /**
      * Throws {@link RuntimeFailure} if {@code status} isn't null, after releasing it. The message is ORT's own text,
      * which describes the model and the call; it can quote names from the model, so callers that answer requests
@@ -136,14 +143,14 @@ final class Ort {
     void check(MemorySegment status) {
         if (status.equals(MemorySegment.NULL)) return;
         try {
-            if (errorCode == null) {
-                errorCode = fn(GET_ERROR_CODE, FunctionDescriptor.of(JAVA_INT, ADDRESS));
-                errorMessage = fn(GET_ERROR_MESSAGE, FunctionDescriptor.of(ADDRESS, ADDRESS));
-                releaseStatus = release(RELEASE_STATUS);
+            int code;
+            String message;
+            try {
+                code = (int) errorCode.invokeExact(status);
+                message = NativeLibrary.string((MemorySegment) errorMessage.invokeExact(status));
+            } finally {
+                releaseStatus.invokeExact(status);
             }
-            int code = (int) errorCode.invokeExact(status);
-            String message = ((MemorySegment) errorMessage.invokeExact(status)).reinterpret(16 * 1024).getString(0);
-            releaseStatus.invokeExact(status);
             throw new RuntimeFailure(code, message);
         } catch (RuntimeFailure e) {
             throw e;

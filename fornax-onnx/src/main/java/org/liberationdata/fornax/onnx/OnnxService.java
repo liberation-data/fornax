@@ -114,11 +114,18 @@ public final class OnnxService implements WorkerService {
         for (int i = 0; i < n; i++) {
             String name = in.string();
             var type = ElementType.valueOf(in.string());
-            long[] shape = new long[in.integer()];
+            int rank = in.integer();
+            if (rank < 0 || rank > Tensor.MAX_RANK) {
+                throw new IllegalArgumentException("a tensor's rank is out of range");
+            }
+            long[] shape = new long[rank];
             for (int d = 0; d < shape.length; d++) shape[d] = in.longValue();
             byte[] data = in.bytes();
+            // Checked before anything is allocated: a shape from the other side mustn't size an allocation by itself.
+            if (data == null || data.length != Tensor.byteSize(type, shape)) {
+                throw new IllegalArgumentException("a tensor's bytes don't match its shape");
+            }
             var t = Tensor.of(arena, type, shape);
-            if (data.length != t.data().byteSize()) throw new IllegalArgumentException("a tensor's bytes don't match its shape");
             MemorySegment.copy(data, 0, t.data(), ValueLayout.JAVA_BYTE, 0, data.length);
             tensors.put(name, t);
         }

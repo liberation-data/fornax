@@ -35,7 +35,7 @@ class OrtSessionIT {
 
     @BeforeAll
     static void load() {
-        String lib = System.getProperty("fornax.onnx.library");
+        String lib = System.getProperty("fornax.onnxruntime.lib");
         assumeTrue(lib != null, "no -Pfornax.onnx.library");
         ort = Ort.shared();
     }
@@ -217,7 +217,7 @@ class OrtSessionIT {
              var arena = Arena.ofConfined()) {
             float[] y = session.run(Map.of(), arena).get("y").floats();
             System.out.println("ORT OPENED the absolute path from a model loaded from bytes: canary read = " + java.util.Arrays.equals(y, new float[] {1, 2, 3, 4}));
-        } catch (RuntimeFailure e) {
+        } catch (RuntimeFailure | SessionBroken e) {
             System.out.println("ORT refused the absolute path: " + e.getMessage());
         }
     }
@@ -237,8 +237,39 @@ class OrtSessionIT {
             float[] y = session.run(Map.of(), arena).get("y").floats();
             System.out.println("ORT OPENED the upward path from a model loaded from bytes: canary read = "
                     + java.util.Arrays.equals(y, new float[] {9, 10, 11, 12}));
-        } catch (RuntimeFailure e) {
+        } catch (RuntimeFailure | SessionBroken e) {
             System.out.println("ORT refused the upward path: " + e.getMessage());
+        }
+    }
+
+    /** Names the scan doesn't read (inputs, symbolic dimensions) can be any length; they are read to their end. */
+    @Test
+    void longNamesAreReadWhole() {
+        String name = "x".repeat(5000);
+        String dim = "n".repeat(5000);
+        var vector = new Pb().msg(1, new Pb().varint(1, 1).msg(2, new Pb().msg(1, new Pb().str(2, dim))));
+        var graph = new Pb().msg(1, new Pb().str(1, name).str(2, "y").str(4, "Identity"))
+                .str(2, "g").msg(11, new Pb().str(1, name).msg(2, vector))
+                .msg(12, new Pb().str(1, "y").msg(2, new Pb().msg(1, new Pb().varint(1, 1))));
+        byte[] model = new Pb().varint(1, 8).msg(8, new Pb().str(1, "").varint(2, 17)).msg(7, graph).build();
+        try (var session = OrtSession.open(ort, model, Map.of(), OrtSession.Options.defaults());
+             var arena = Arena.ofConfined()) {
+            assertEquals(List.of(new TensorSpec(name, ElementType.FLOAT32, List.of(new TensorSpec.Dim.Named(dim)))),
+                    session.inputs());
+            var x = Tensor.ofFloats(arena, new float[] {1, 2}, 2);
+            assertArrayEquals(new float[] {1, 2}, session.run(Map.of(name, x), arena).get("y").floats());
+        }
+    }
+
+    /** A NUL in an input's name would end it early in C: refused, not run under a shorter name. */
+    @Test
+    void anInputNameWithANulIsRefused() {
+        byte[] model = OnnxModelIT.reshapeTo3();
+        try (var session = OrtSession.open(ort, model, Map.of(), OrtSession.Options.defaults());
+             var arena = Arena.ofConfined()) {
+            var x = Tensor.ofFloats(arena, new float[] {1, 2, 3}, 3);
+            assertThrows(IllegalArgumentException.class, () -> session.run(Map.of("x\0ignored", x), arena));
+            assertEquals(null, session.broken());
         }
     }
 

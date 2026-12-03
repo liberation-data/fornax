@@ -281,13 +281,13 @@ project(':fornax-whisper') {
 }
 
 project(':fornax-onnx') {
-    // The spike's tests read ONNX Runtime from -Pfornax.onnx.library (a libonnxruntime extracted from the 1.29.0 jar)
-    // and skip without it; ORT's own Java API, from the same jar, is the reference the binding is checked against.
+    // The spike's tests read ONNX Runtime from -Pfornax.onnx.library (a libonnxruntime extracted from the 1.29.0 jar),
+    // given to them as -Dfornax.onnxruntime.lib, where NativeLibrary.locate finds it, and skip without it; ORT's own Java API, from the same jar, is the reference the binding is checked against.
     def jar = new File(System.getProperty('user.home'), '.m2/repository/com/microsoft/onnxruntime/onnxruntime/1.29.0/onnxruntime-1.29.0.jar')
     dependencies { if (jar.exists()) testImplementation files(jar) }
     tasks.withType(Test).configureEach {
         def cli = gradle.startParameter.projectProperties
-        ['fornax.onnx.library'].each { p -> if (cli.containsKey(p)) systemProperty p, cli[p] }
+        if (cli.containsKey('fornax.onnx.library')) systemProperty 'fornax.onnxruntime.lib', cli['fornax.onnx.library']
     }
 }
 

@@ -2,7 +2,7 @@ package org.liberationdata.fornax.onnx;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -32,7 +32,7 @@ class OnnxModelIT {
 
     @BeforeAll
     static void library() {
-        assumeTrue(System.getProperty("fornax.onnx.library") != null, "no -Pfornax.onnx.library");
+        assumeTrue(System.getProperty("fornax.onnxruntime.lib") != null, "no -Pfornax.onnx.library");
     }
 
     static String sha256(byte[] b) throws Exception {
@@ -73,21 +73,23 @@ class OnnxModelIT {
             assertEquals(OrtSession.ORT_INVALID_ARGUMENT, invalid.code());
             assertArrayEquals(new float[] {4, 5, 6}, model.run(floats(arena, 4, 5, 6), arena).get("y").floats());
 
-            // A failure inside a kernel: what code, and does it break the session?
-            var kernel = assertThrows(RuntimeFailure.class, () -> model.run(floats(arena, 1, 2, 3, 4), arena));
+            // A failure inside a kernel (ORT_FAIL) breaks the session, and that run says so.
+            var broke = assertThrows(SessionBroken.class, () -> model.run(floats(arena, 1, 2, 3, 4), arena));
+            var kernel = assertInstanceOf(RuntimeFailure.class, broke.getCause());
             System.out.println("reshape 4 -> 3: code " + kernel.code() + ": " + kernel.getMessage());
-            if (OrtSession.breaks(kernel.code())) {
-                assertThrows(SessionBroken.class, () -> model.run(floats(arena, 1, 2, 3), arena));
-            } else {
-                assertArrayEquals(new float[] {1, 2, 3}, model.run(floats(arena, 1, 2, 3), arena).get("y").floats());
-            }
+            assertTrue(OrtSession.breaks(kernel.code()), "code " + kernel.code());
+            assertThrows(SessionBroken.class, () -> model.run(floats(arena, 1, 2, 3), arena));
         }
     }
 
     @Test
-    void whatBreaks() {
-        for (int code : new int[] {1, 5, 6, 11, 15}) assertTrue(OrtSession.breaks(code), "code " + code);
-        for (int code : new int[] {-1, 0, 2, 9}) assertFalse(OrtSession.breaks(code), "code " + code);
+    void theMemoryCheckFindsTheLibraryTheModelLoads(@TempDir Path dir) throws Exception {
+        var notices = new java.util.ArrayList<String>();
+        try (var model = OnnxModel.open(write(dir, "r.onnx", reshapeTo3()), OrtSession.Options.defaults(),
+                Isolation.IN_PROCESS, notices::add)) {
+            assertEquals(reshapeTo3().length, model.expectedBytes());
+        }
+        assertTrue(notices.stream().noneMatch(n -> n.startsWith("couldn't check")), notices.toString());
     }
 
     @Test
@@ -96,14 +98,16 @@ class OnnxModelIT {
                 Isolation.PROCESS, n -> {}); var arena = Arena.ofConfined()) {
             assertTrue(model.isolated());
             assertArrayEquals(new float[] {1, 2, 3}, model.run(floats(arena, 1, 2, 3), arena).get("y").floats());
-            var kernel = assertThrows(RuntimeFailure.class, () -> model.run(floats(arena, 1, 2, 3, 4), arena));
+            // The run that breaks the session says so across the worker, so the next request goes to a fresh one.
+            var broke = assertThrows(SessionBroken.class, () -> model.run(floats(arena, 1, 2, 3, 4), arena));
+            var kernel = assertInstanceOf(RuntimeFailure.class, broke.getCause());
             assertEquals(-1, kernel.code(), "the code doesn't cross; the message does");
-            var after = assertThrows(RuntimeException.class, () -> model.run(floats(arena, 1, 2, 3), arena));
-            System.out.println("in the worker, after the kernel failure: " + after);
-            if (after instanceof SessionBroken) {
-                // replaced: the next run opens the model again in the worker
-                assertArrayEquals(new float[] {7, 8, 9}, model.run(floats(arena, 7, 8, 9), arena).get("y").floats());
-            }
+            assertArrayEquals(new float[] {7, 8, 9}, model.run(floats(arena, 7, 8, 9), arena).get("y").floats());
+
+            // A failure that leaves the session usable crosses as RuntimeFailure, and the instance is kept.
+            var wrongType = Map.of("x", Tensor.ofLongs(arena, new long[] {1, 2, 3}, 3));
+            assertThrows(RuntimeFailure.class, () -> model.run(wrongType, arena));
+            assertArrayEquals(new float[] {4, 5, 6}, model.run(floats(arena, 4, 5, 6), arena).get("y").floats());
         }
     }
 

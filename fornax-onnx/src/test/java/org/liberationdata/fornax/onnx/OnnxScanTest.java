@@ -215,6 +215,8 @@ class OnnxScanTest {
         refused(model(pb().msg(5, noLocation)).build(), SIBLING, "plain file name");
         var oddLocation = pb().str(8, "w").varint(14, 7);
         refused(model(pb().msg(5, oddLocation)).build(), SIBLING, "data location");
+        var entriesButDefaultLocation = pb().str(8, "w").msg(13, entry("location", "model.onnx_data"));
+        refused(model(pb().msg(5, entriesButDefaultLocation)).build(), SIBLING, "data location");
     }
 
     @Test
@@ -233,6 +235,24 @@ class OnnxScanTest {
         refused(model(pb()).msg(25, fn), "plain file name");                                       // function default
     }
 
+    @Test
+    void aSingleTensorFieldGivenTwiceIsRefusedNotMerged() {
+        // Each passes on its own; merged, as a parser would, the offset is the second's and the length the first's.
+        var first = externalTensor("model.onnx_data", "0", "1000");
+        var second = externalTensor("model.onnx_data", "1000", null);
+        var twice = "a tensor field that onnx.proto has once";
+        refused(model(pb().msg(1, node("Constant", null).msg(5, pb().msg(5, first).msg(5, second)))).build(),
+                SIBLING, twice);                                                                   // t
+        refused(model(pb().msg(15, pb().msg(1, first).msg(1, second))).build(), SIBLING, twice);   // sparse values
+        refused(model(pb().msg(15, pb().msg(2, first).msg(2, second))).build(), SIBLING, twice);   // sparse indices
+        var sparse = pb().msg(1, first);
+        refused(model(pb().msg(1, node("C", null).msg(5, pb().msg(22, sparse).msg(22, sparse)))).build(),
+                SIBLING, twice);                                                                   // sparse_tensor
+        // The repeated fields are lists, not merged: each tensor stands alone.
+        var list = pb().msg(1, node("C", null).msg(5, pb().msg(10, first).msg(10, second)));
+        assertEquals(2, scan(model(list), SIBLING).external().size());
+    }
+
     // ---- domains and the rest
 
     @Test
@@ -241,6 +261,8 @@ class OnnxScanTest {
         refused(model(pb()).msg(8, opset("com.example.custom", 1)), "operator domain");
         var body = pb().msg(1, node("Evil", "com.example.custom"));
         refused(model(pb().msg(1, node("If", null).msg(5, pb().msg(6, body)))), "operator domain");
+        var function = pb().str(1, "F").str(10, "f").msg(9, opset("com.example.custom", 1));
+        refused(model(pb()).msg(25, function), "operator domain");                                  // a function's opset
     }
 
     @Test
@@ -284,5 +306,9 @@ class OnnxScanTest {
                 () -> OnnxScan.Policy.standard().withSiblings(Map.of("../x", 1L)));
         assertThrows(IllegalArgumentException.class,
                 () -> OnnxScan.Policy.standard().withSiblings(Map.of("x", -1L)));
+        assertThrows(IllegalArgumentException.class,
+                () -> new OnnxScan.Policy(OnnxScan.RUNTIME_DOMAINS, Map.of(), -1, 100));
+        assertThrows(IllegalArgumentException.class,
+                () -> new OnnxScan.Policy(OnnxScan.RUNTIME_DOMAINS, Map.of(), 16, 0));
     }
 }

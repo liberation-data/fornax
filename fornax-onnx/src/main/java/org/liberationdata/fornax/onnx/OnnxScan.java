@@ -28,7 +28,8 @@ import java.util.TreeSet;
  *   <li>a node or opset in a domain the policy doesn't allow, other than a model-local function's own domain;</li>
  *   <li>training information (Fornax only runs inference), and an IR version newer than this scan knows;</li>
  *   <li>malformed bytes: a varint over 10 bytes, a length past its enclosing message, a group or reserved wire type,
- *       a known field with the wrong wire type, a string that isn't UTF-8;</li>
+ *       a known field with the wrong wire type, a string that isn't UTF-8, a single tensor field given twice
+ *       (which a parser would merge, past the checks on each);</li>
  *   <li>a file over the policy's caps: subgraph depth, or the number of fields read.</li>
  * </ul>
  * Over a cap is a refusal, never a truncation. Nothing is allocated from a length read from the file.
@@ -191,12 +192,15 @@ public final class OnnxScan {
     }
 
     private void attribute(ByteBuffer in, int level) {
+        var once = new HashSet<Integer>();
         while (in.hasRemaining()) {
             int tag = tag(in);
             switch (tag >>> 3) {
-                case 5, 10 -> tensor(message(in, tag));                      // t, tensors
+                case 5 -> tensor(message(in, once(once, tag)));              // t
+                case 10 -> tensor(message(in, tag));                         // tensors
                 case 6, 11 -> graph(message(in, tag), level + 1);            // g, graphs
-                case 22, 23 -> sparse(message(in, tag));                     // sparse_tensor, sparse_tensors
+                case 22 -> sparse(message(in, once(once, tag)));             // sparse_tensor
+                case 23 -> sparse(message(in, tag));                         // sparse_tensors
                 default -> skip(in, tag);
             }
         }
@@ -216,13 +220,24 @@ public final class OnnxScan {
     }
 
     private void sparse(ByteBuffer in) {
+        var once = new HashSet<Integer>();
         while (in.hasRemaining()) {
             int tag = tag(in);
             switch (tag >>> 3) {
-                case 1, 2 -> tensor(message(in, tag));                       // values, indices
+                case 1, 2 -> tensor(message(in, once(once, tag)));           // values, indices
                 default -> skip(in, tag);
             }
         }
+    }
+
+    /**
+     * Refuses a second occurrence of a field onnx.proto declares as one tensor. A parser merges a repeated message
+     * field into one, its external data entries appended, so two tensors that each pass {@link #sibling} could become
+     * one whose offset is the second's and length the first's, past the end of its file.
+     */
+    private static int once(Set<Integer> seen, int tag) {
+        if (!seen.add(tag >>> 3)) throw new ModelRefused("the model repeats a tensor field that onnx.proto has once");
+        return tag;
     }
 
     private void tensor(ByteBuffer in) {

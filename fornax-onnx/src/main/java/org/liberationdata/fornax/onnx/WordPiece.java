@@ -7,14 +7,13 @@ import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import org.liberationdata.fornax.Json;
 
 /**
  * BERT's uncased WordPiece tokenizer, in plain Java: what Hugging Face's {@code tokenizers} does for a tokenizer.json
- * with a {@code BertNormalizer}, a {@code BertPreTokenizer} and a {@code WordPiece} model, as sentence-transformers'
- * MiniLM has. No native library, unlike DJL's, which loads Hugging Face's Rust code through JNI.
+ * with a {@code BertNormalizer}, a {@code BertPreTokenizer}, a {@code WordPiece} model and BERT's [CLS] … [SEP]
+ * post-processor, as sentence-transformers' MiniLM has. No native library, unlike DJL's, which loads Hugging Face's Rust code through JNI.
  *
  * <p>Only that configuration is read; any other tokenizer.json is refused rather than tokenized differently.
  */
@@ -63,6 +62,9 @@ public final class WordPiece {
         }
         var vocab = new HashMap<String, Integer>();
         ((Map<String, Object>) model.get("vocab")).forEach((k, v) -> vocab.put(k, ((Number) v).intValue()));
+        if (!bertPostProcessor(doc.get("post_processor"), vocab)) {
+            throw new IllegalArgumentException("not BERT's [CLS] ... [SEP] post-processor");
+        }
         int maxLength = Integer.MAX_VALUE;
         if (doc.get("truncation") instanceof Map<?, ?> t && t.get("max_length") instanceof Number n) {
             maxLength = n.intValue();
@@ -70,6 +72,28 @@ public final class WordPiece {
         return new WordPiece(vocab, (String) model.get("unk_token"), maxLength,
                 ((Number) model.get("max_input_chars_per_word")).intValue(),
                 (String) model.get("continuing_subword_prefix"));
+    }
+
+    private static final Object BERT_SINGLE = Json.parse("""
+            [{"SpecialToken": {"id": "[CLS]", "type_id": 0}}, {"Sequence": {"id": "A", "type_id": 0}},
+             {"SpecialToken": {"id": "[SEP]", "type_id": 0}}]""");
+
+    /** A {@code BertProcessing}, or a {@code TemplateProcessing} with BERT's single template, on the vocabulary's ids. */
+    private static boolean bertPostProcessor(Object post, Map<String, Integer> vocab) {
+        if (!(post instanceof Map<?, ?> p)) return false;
+        if ("BertProcessing".equals(p.get("type"))) {
+            return special(vocab, "[CLS]").equals(p.get("cls")) && special(vocab, "[SEP]").equals(p.get("sep"));
+        }
+        return "TemplateProcessing".equals(p.get("type")) && BERT_SINGLE.equals(p.get("single"))
+                && p.get("special_tokens") instanceof Map<?, ?> s
+                && s.get("[CLS]") instanceof Map<?, ?> c && special(vocab, "[CLS]").subList(1, 2).equals(c.get("ids"))
+                && s.get("[SEP]") instanceof Map<?, ?> e && special(vocab, "[SEP]").subList(1, 2).equals(e.get("ids"));
+    }
+
+    /** {@code [token, id]} as BertProcessing writes it, the id as {@link Json} reads one. */
+    private static List<Object> special(Map<String, Integer> vocab, String token) {
+        Integer id = vocab.get(token);
+        return java.util.Arrays.asList(token, id == null ? null : (Object) id.longValue());
     }
 
     /** Encodes one text, truncated to the tokenizer's maximum length with [CLS] and [SEP] included; no padding. */
@@ -101,9 +125,12 @@ public final class WordPiece {
             }
         });
         String nfd = Normalizer.normalize(sb, Normalizer.Form.NFD);
+        // Lower-cased one code point at a time, as Hugging Face's is: String.toLowerCase would make a word-final
+        // capital sigma a final sigma, which the vocabulary splits differently.
         var stripped = new StringBuilder(nfd.length());
-        nfd.codePoints().filter(c -> Character.getType(c) != Character.NON_SPACING_MARK).forEach(stripped::appendCodePoint);
-        return stripped.toString().toLowerCase(Locale.ROOT);
+        nfd.codePoints().filter(c -> Character.getType(c) != Character.NON_SPACING_MARK)
+                .forEach(c -> stripped.appendCodePoint(Character.toLowerCase(c)));
+        return stripped.toString();
     }
 
     private static boolean isWhitespace(int c) {

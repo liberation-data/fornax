@@ -6,7 +6,6 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
 import static org.liberationdata.fornax.onnx.Ort.SIZE_T;
 
 import java.lang.foreign.Arena;
-import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.MemorySegment;
 import java.lang.invoke.MethodHandle;
 import java.nio.ByteBuffer;
@@ -14,6 +13,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.liberationdata.fornax.NativeLibrary;
 
 /**
  * One ONNX model loaded in ONNX Runtime, on the CPU (the spike's first step).
@@ -26,7 +26,7 @@ import java.util.Map;
  *
  * <p><b>The breaker.</b> A run that fails with a code saying the runtime's state may be unknown (the engine's
  * or an execution provider's failure, a runtime exception, a device reset, or a failure ORT doesn't classify) breaks
- * the session: later runs throw {@link SessionBroken} until it is closed and the model opened again. A failure that
+ * the session: that run, and later ones, throw {@link SessionBroken} until it is closed and the model opened again. A failure that
  * says only that the call's own input was wrong ({@code ORT_INVALID_ARGUMENT}) or asks for something not built in
  * ({@code ORT_NOT_IMPLEMENTED}) doesn't. Closing a broken session releases it: ORT's own guidance for a device reset
  * is to release the session and create another.
@@ -219,7 +219,7 @@ public final class OrtSession implements AutoCloseable {
                 var p = arena.allocate(ADDRESS);
                 ort.check((MemorySegment) getName.invokeExact(session, i, allocator, p));
                 var namePtr = p.get(ADDRESS, 0);
-                String name = namePtr.reinterpret(4096).getString(0);
+                String name = NativeLibrary.string(namePtr);
                 ort.check((MemorySegment) free.invokeExact(allocator, namePtr));
                 ort.check((MemorySegment) getType.invokeExact(session, i, p));
                 var typeInfo = p.get(ADDRESS, 0);
@@ -238,7 +238,7 @@ public final class OrtSession implements AutoCloseable {
                     var shape = new ArrayList<TensorSpec.Dim>();
                     for (int d = 0; d < dims.length; d++) {
                         var sym = names.getAtIndex(ADDRESS, d);
-                        String symName = sym.equals(MemorySegment.NULL) ? "" : sym.reinterpret(4096).getString(0);
+                        String symName = sym.equals(MemorySegment.NULL) ? "" : NativeLibrary.string(sym);
                         shape.add(dims[d] >= 0 ? new TensorSpec.Dim.Fixed(dims[d])
                                 : new TensorSpec.Dim.Named(symName.isEmpty() ? "?" : symName));
                     }
@@ -259,7 +259,9 @@ public final class OrtSession implements AutoCloseable {
         var n = arena.allocate(JAVA_LONG);
         ort.check((MemorySegment) dimensionsCount.invokeExact(info, n));
         long count = n.get(JAVA_LONG, 0);
-        if (count > 64) throw new RuntimeFailure(-1, "a tensor with more than 64 dimensions");
+        if (count > Tensor.MAX_RANK) {
+            throw new RuntimeFailure(-1, "a tensor with more than " + Tensor.MAX_RANK + " dimensions");
+        }
         var dims = arena.allocate(JAVA_LONG, Math.max(1, count));
         ort.check((MemorySegment) dimensions.invokeExact(info, dims, count));
         long[] out = new long[(int) count];
@@ -270,7 +272,9 @@ public final class OrtSession implements AutoCloseable {
     /**
      * Runs the model on these inputs, by name, and returns every output, copied into {@code results}.
      *
-     * @throws RuntimeFailure if ORT reports an error (a missing input, a wrong shape)
+     * @throws RuntimeFailure if ORT reports an error that leaves the session usable (a missing input, a wrong type)
+     * @throws SessionBroken  if this run's failure broke the session, its cause the {@link RuntimeFailure}, or an
+     *                        earlier run's did (see the class's notes on the breaker)
      */
     public synchronized Map<String, Tensor> run(Map<String, Tensor> in, Arena results) {
         if (closed) throw new IllegalStateException("the session is closed");
@@ -278,8 +282,10 @@ public final class OrtSession implements AutoCloseable {
         try {
             return runOnce(in, results);
         } catch (RuntimeFailure e) {
-            if (breaks(e.code())) broken = "ONNX Runtime error code " + e.code();
-            throw e;
+            if (!breaks(e.code())) throw e;
+            broken = "ONNX Runtime error code " + e.code();
+            // As SessionBroken, not RuntimeFailure, so that it is recognised from a worker too, where the code is lost.
+            throw new SessionBroken("the run broke the session (" + broken + "); open the model again", e);
         }
     }
 
@@ -306,7 +312,7 @@ public final class OrtSession implements AutoCloseable {
                     var p = arena.allocate(ADDRESS);
                     ort.check((MemorySegment) createTensor.invokeExact(memoryInfo, data, data.byteSize(), shapeSeg,
                             (long) shape.length, t.type().onnx, p));
-                    inNames.setAtIndex(ADDRESS, made, arena.allocateFrom(e.getKey()));
+                    inNames.setAtIndex(ADDRESS, made, NativeLibrary.cString(arena, e.getKey()));
                     inValues.setAtIndex(ADDRESS, made, p.get(ADDRESS, 0));
                     made++;
                 }

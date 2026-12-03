@@ -26,13 +26,20 @@ import org.liberationdata.fornax.Worker;
  * catalogue belongs in a worker (#42).
  *
  * <p>Every file is checked against its pinned sha256 before anything reads it further; then {@link OnnxScan} reads
- * the model, then ONNX Runtime. ONNX Runtime's library is the one {@code -Dfornax.onnx.library} names (the natives
+ * the model, then ONNX Runtime. ONNX Runtime's library is the one {@code -Dfornax.onnxruntime.lib} names (the natives
  * jars come later).
  */
 public final class OnnxModel implements AutoCloseable {
 
-    /** One file, pinned by its sha256 (lower-case hex). */
-    public record Pinned(Path path, String sha256) {}
+    /**
+     * One file, pinned by its sha256 in lower-case hex. Any other spelling is refused here: it would never match, and
+     * the file would be refused as if it had changed.
+     */
+    public record Pinned(Path path, String sha256) {
+        public Pinned {
+            if (!sha256.matches("[0-9a-f]{64}")) throw new IllegalArgumentException("not a sha256 in lower-case hex");
+        }
+    }
 
     /** A model file, and the files it keeps tensor data in, each pinned. */
     public record Source(Pinned model, List<Pinned> siblings) {
@@ -88,7 +95,7 @@ public final class OnnxModel implements AutoCloseable {
      * @throws RuntimeFailure if ONNX Runtime can't load it
      */
     public static OnnxModel open(Source source, OrtSession.Options options, Isolation isolation, Consumer<String> notice) {
-        MemoryCheck.files("onnxruntime", source.model().path().getFileName().toString(), source.files(), notice);
+        MemoryCheck.files(Ort.LIBRARY, source.model().path().getFileName().toString(), source.files(), notice);
         if (isolation == Isolation.PROCESS) {
             var worker = new Worker("onnx", Worker.Options.DEFAULT);
             try {
@@ -152,6 +159,9 @@ public final class OnnxModel implements AutoCloseable {
     /**
      * Runs the model; its outputs are copied into {@code results}. In a worker, a broken session ({@link SessionBroken})
      * is replaced: the worker's instance is closed, and the next run opens the model again there.
+     *
+     * @throws RuntimeFailure if the runtime refuses this run but the session goes on; from a worker its code is -1
+     * @throws SessionBroken  if the run broke the session; in process, close the model and open it again
      */
     public synchronized Map<String, Tensor> run(Map<String, Tensor> in, Arena results) {
         if (session != null) return session.run(in, results);

@@ -17,7 +17,8 @@ import org.liberationdata.fornax.Json;
 /**
  * {@link WordPiece} against Hugging Face's tokenizers on MiniLM's tokenizer.json: the expected ids in
  * minilm-token-ids.json were made by {@code tokenizers} 0.22.2 (accents, CJK, emoji, odd whitespace and controls,
- * long words, over-length input). Needs MiniLM at its pinned commit in the Hugging Face cache.
+ * long words, over-length input, a word-final capital sigma). Needs MiniLM at its pinned commit in the Hugging Face
+ * cache.
  */
 class WordPieceIT {
 

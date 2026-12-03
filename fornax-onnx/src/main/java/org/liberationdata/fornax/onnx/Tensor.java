@@ -11,6 +11,9 @@ import java.util.Arrays;
  */
 public final class Tensor {
 
+    /** The most dimensions a tensor may have: what a runtime reports, and what crosses from a worker, is held to it. */
+    static final int MAX_RANK = 64;
+
     private final ElementType type;
     private final long[] shape;
     private final MemorySegment data;
