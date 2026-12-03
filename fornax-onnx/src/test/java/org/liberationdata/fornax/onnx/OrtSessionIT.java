@@ -37,7 +37,7 @@ class OrtSessionIT {
     static void load() {
         String lib = System.getProperty("fornax.onnx.library");
         assumeTrue(lib != null, "no -Pfornax.onnx.library");
-        ort = Ort.load(Path.of(lib));
+        ort = Ort.shared();
     }
 
     @Test

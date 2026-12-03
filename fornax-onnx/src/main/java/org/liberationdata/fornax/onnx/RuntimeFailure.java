@@ -12,7 +12,12 @@ public final class RuntimeFailure extends RuntimeException {
         this.code = code;
     }
 
-    /** The runtime's error code (for ONNX Runtime, its {@code OrtErrorCode}). */
+    /** As rebuilt in the caller's JVM from an isolation worker, which carries the message but not the code. */
+    public RuntimeFailure(String message) {
+        this(-1, message);
+    }
+
+    /** The runtime's error code (for ONNX Runtime, its {@code OrtErrorCode}); -1 when it crossed from a worker. */
     public int code() {
         return code;
     }

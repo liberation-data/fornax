@@ -23,6 +23,13 @@ import java.util.Map;
  * to open. Runs are serialised: ORT's header doesn't say a session may run from several threads at once, so until
  * that is measured this class doesn't assume it. Outputs are copied into the caller's arena, so nothing ORT allocated
  * outlives a run.
+ *
+ * <p><b>The breaker.</b> A run that fails with a code saying the runtime's state may be unknown (the engine's
+ * or an execution provider's failure, a runtime exception, a device reset, or a failure ORT doesn't classify) breaks
+ * the session: later runs throw {@link SessionBroken} until it is closed and the model opened again. A failure that
+ * says only that the call's own input was wrong ({@code ORT_INVALID_ARGUMENT}) or asks for something not built in
+ * ({@code ORT_NOT_IMPLEMENTED}) doesn't. Closing a broken session releases it: ORT's own guidance for a device reset
+ * is to release the session and create another.
  */
 public final class OrtSession implements AutoCloseable {
 
@@ -48,10 +55,24 @@ public final class OrtSession implements AutoCloseable {
     private final MethodHandle run, createTensor, releaseValue, typeAndShape, releaseShapeInfo, elementType,
             dimensionsCount, dimensions, elementCount, mutableData, createCpuMemoryInfo, releaseMemoryInfo;
     private boolean closed;
+    private String broken;
+    private final long expectedBytes;
 
-    private OrtSession(Ort ort, MemorySegment session) {
+    // OrtErrorCode, onnxruntime_error_code.h at 1.29.
+    static final int ORT_INVALID_ARGUMENT = 2, ORT_NOT_IMPLEMENTED = 9;
+
+    /**
+     * Whether a run's failure with this code leaves the session's state unknown. Fornax's own refusals (code -1: an
+     * output of a type it doesn't read) are about the model, not the runtime's state, and don't break it.
+     */
+    static boolean breaks(int code) {
+        return code > 0 && code != ORT_INVALID_ARGUMENT && code != ORT_NOT_IMPLEMENTED;
+    }
+
+    private OrtSession(Ort ort, MemorySegment session, long expectedBytes) {
         this.ort = ort;
         this.session = session;
+        this.expectedBytes = expectedBytes;
         run = ort.status(Ort.RUN, ADDRESS, ADDRESS, ADDRESS, ADDRESS, SIZE_T, ADDRESS, SIZE_T, ADDRESS);
         createTensor = ort.status(Ort.CREATE_TENSOR_WITH_DATA_AS_ORT_VALUE,
                 ADDRESS, ADDRESS, SIZE_T, ADDRESS, SIZE_T, JAVA_INT, ADDRESS);
@@ -125,7 +146,9 @@ public final class OrtSession implements AutoCloseable {
                 ort.check((MemorySegment) ort.status(Ort.CREATE_SESSION_FROM_ARRAY,
                         ADDRESS, ADDRESS, SIZE_T, ADDRESS, ADDRESS)
                         .invokeExact(env(ort), bytes, (long) model.length, opts, out));
-                return new OrtSession(ort, out.get(ADDRESS, 0));
+                long expected = model.length;
+                for (byte[] b : siblings.values()) expected += b.length;
+                return new OrtSession(ort, out.get(ADDRESS, 0), expected);
             } finally {
                 ort.release(Ort.RELEASE_SESSION_OPTIONS).invokeExact(opts);
             }
@@ -150,6 +173,20 @@ public final class OrtSession implements AutoCloseable {
             throw new IllegalStateException("one ONNX Runtime library per process");
         }
         return env;
+    }
+
+    /**
+     * The memory this session is expected to take: the model's file and its siblings' bytes, which ORT copies in. The
+     * runtime's working memory (its arena) isn't counted: ORT doesn't report it before a run. For the memory check
+     * (#248, #272); an estimate, never a reservation.
+     */
+    public long expectedBytes() {
+        return expectedBytes;
+    }
+
+    /** Why the session broke, or null if it hasn't. */
+    public synchronized String broken() {
+        return broken;
     }
 
     public List<TensorSpec> inputs() {
@@ -237,6 +274,16 @@ public final class OrtSession implements AutoCloseable {
      */
     public synchronized Map<String, Tensor> run(Map<String, Tensor> in, Arena results) {
         if (closed) throw new IllegalStateException("the session is closed");
+        if (broken != null) throw new SessionBroken("the session broke in an earlier run; open the model again");
+        try {
+            return runOnce(in, results);
+        } catch (RuntimeFailure e) {
+            if (breaks(e.code())) broken = "ONNX Runtime error code " + e.code();
+            throw e;
+        }
+    }
+
+    private Map<String, Tensor> runOnce(Map<String, Tensor> in, Arena results) {
         try (var arena = Arena.ofConfined()) {
             var mi = arena.allocate(ADDRESS);
             ort.check((MemorySegment) createCpuMemoryInfo.invokeExact(ORT_DEVICE_ALLOCATOR, ORT_MEM_TYPE_DEFAULT, mi));

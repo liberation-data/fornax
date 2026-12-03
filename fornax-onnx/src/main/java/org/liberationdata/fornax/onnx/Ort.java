@@ -59,6 +59,23 @@ final class Ort {
         this.api = api;
     }
 
+    private static Ort shared;
+
+    /**
+     * The library {@code -Dfornax.onnx.library} names, loaded once for the process. A worker JVM is given every
+     * {@code -Dfornax.*} property, so it loads the same one.
+     */
+    static synchronized Ort shared() {
+        if (shared == null) {
+            String path = System.getProperty("fornax.onnx.library");
+            if (path == null || path.isBlank()) {
+                throw new IllegalStateException("no ONNX Runtime library: set -Dfornax.onnx.library to a libonnxruntime");
+            }
+            shared = load(Path.of(path));
+        }
+        return shared;
+    }
+
     /** Loads the library at {@code library}, which stays loaded for the life of the process. */
     static Ort load(Path library) {
         var lookup = SymbolLookup.libraryLookup(library, Arena.global());
