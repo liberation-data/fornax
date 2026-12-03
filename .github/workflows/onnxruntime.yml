@@ -148,7 +148,7 @@ jobs:
           ls -lR build/onnxruntime
       - name: Build the jars, and test fornax-onnx with this machine's
         # the tests that need a model skip here: the binding, the scan, the breaker and isolation run
-        run: ./gradlew --no-daemon :fornax-onnxruntime-linux-x86_64:jar :fornax-onnxruntime-linux-aarch64:jar :fornax-onnxruntime-macos-aarch64:jar :fornax-onnx:test
+        run: ./gradlew --no-daemon :fornax-onnxruntime-linux-x86_64:jar :fornax-onnxruntime-linux-aarch64:jar :fornax-onnxruntime-macos-aarch64:jar :fornax-onnx:test -Pfornax.onnx.require=true
       - name: What the jars hold
         run: for j in build/fornax-onnxruntime/*/build/libs/*.jar; do echo "== $j ($(stat -c %s "$j") bytes)"; unzip -l "$j"; done
       - uses: actions/upload-artifact@v7

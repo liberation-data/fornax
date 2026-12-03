@@ -71,17 +71,13 @@ final class Ort {
     private static Ort shared;
 
     /**
-     * The library {@link NativeLibrary#locate} finds as {@value #LIBRARY} ({@code -Dfornax.onnxruntime.lib}, or in
-     * {@code fornax.library.path}), loaded once for the process. Found as other engines' libraries are, so that
-     * {@link org.liberationdata.fornax.MemoryCheck} finds it too. A worker JVM is given every {@code -Dfornax.*}
-     * property, so it loads the same one.
+     * The library {@link NativeLibrary#find} finds as {@value #LIBRARY} ({@code -Dfornax.onnxruntime.lib}, a directory
+     * in {@code fornax.library.path}, or a {@code fornax-onnxruntime-<os>-<arch>} natives jar), loaded once for the
+     * process. Found as other engines' libraries are, so that {@link org.liberationdata.fornax.MemoryCheck} finds it
+     * too. A worker JVM is given every {@code -Dfornax.*} property and the same class path, so it loads the same one.
      */
     static synchronized Ort shared() {
-        if (shared == null) {
-            Path path = NativeLibrary.locate(LIBRARY).orElseThrow(() -> new IllegalStateException(
-                    "no ONNX Runtime library: set -Dfornax.onnxruntime.lib to a libonnxruntime's full path"));
-            shared = load(path);
-        }
+        if (shared == null) shared = load(NativeLibrary.find(LIBRARY));
         return shared;
     }
 
