@@ -32,7 +32,8 @@ class OnnxModelIT {
 
     @BeforeAll
     static void library() {
-        assumeTrue(System.getProperty("fornax.onnxruntime.lib") != null, "no -Pfornax.onnx.library");
+        assumeTrue(org.liberationdata.fornax.NativeLibrary.locate("onnxruntime").isPresent(),
+                "no ONNX Runtime: -Pfornax.onnx.library, or a fornax-onnxruntime natives jar");
     }
 
     static String sha256(byte[] b) throws Exception {

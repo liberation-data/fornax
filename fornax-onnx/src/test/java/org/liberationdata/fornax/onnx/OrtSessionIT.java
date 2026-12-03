@@ -35,8 +35,8 @@ class OrtSessionIT {
 
     @BeforeAll
     static void load() {
-        String lib = System.getProperty("fornax.onnxruntime.lib");
-        assumeTrue(lib != null, "no -Pfornax.onnx.library");
+        assumeTrue(org.liberationdata.fornax.NativeLibrary.locate("onnxruntime").isPresent(),
+                "no ONNX Runtime: -Pfornax.onnx.library, or a fornax-onnxruntime natives jar");
         ort = Ort.shared();
     }
 

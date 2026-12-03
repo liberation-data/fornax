@@ -49,3 +49,23 @@ nativePlatforms.each { platform ->
     dir.mkdirs()
     project(":$name").projectDir = dir
 }
+
+// ONNX Runtime's natives jars, org.fornax4j:fornax-onnxruntime-<os>-<arch>: one build per platform, for every backend,
+// so under org/fornax4j/natives/<os>-<arch>/ with no backend. Where they come from: native/onnxruntime/onnxruntime.properties.
+def ort = new Properties()
+file('native/onnxruntime/onnxruntime.properties').withInputStream { ort.load(it) }
+def ortSource = providers.gradleProperty('fornax.onnxruntime.source').getOrElse('build')
+if (!(ortSource in ['build', 'microsoft'])) throw new GradleException("fornax.onnxruntime.source is 'build' or 'microsoft', not '$ortSource'")
+gradle.ext.onnxruntime = ort
+gradle.ext.onnxruntimeSource = ortSource
+gradle.ext.onnxruntimeDirs = [:]  // platform -> build/onnxruntime/<platform>, for source=build
+ort.getProperty('platforms').split(',')*.trim().each { platform ->
+    def built = file("build/onnxruntime/$platform")
+    if (ortSource == 'build' && !built.isDirectory()) return
+    if (ortSource == 'build') gradle.ext.onnxruntimeDirs[platform] = built
+    def name = "fornax-onnxruntime-$platform"
+    include name
+    def dir = file("build/fornax-onnxruntime/$platform")  // a project needs a directory; this one has nothing in it
+    dir.mkdirs()
+    project(":$name").projectDir = dir
+}
