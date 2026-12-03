@@ -289,6 +289,7 @@ project(':fornax-onnx') {
     tasks.withType(Test).configureEach {
         def cli = gradle.startParameter.projectProperties
         if (cli.containsKey('fornax.onnx.library')) systemProperty 'fornax.onnxruntime.lib', cli['fornax.onnx.library']
+        environment 'ORT_DISABLE_TELEMETRY', '1'   // for ORT's own Java API in the tests too, which Fornax doesn't load
     }
 }
 
