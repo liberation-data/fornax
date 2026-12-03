@@ -243,8 +243,9 @@ final class PooledEngines implements Engines {
 
     @Override public List<BufferedImage> images(String model, ImageJob job) {
         Found f = find(model, Use.IMAGE, true);
-        if (f.set().id().equals("qwen-image-edit"))
-            throw ApiError.badRequest("qwen-image-edit edits an image, which /v1/images/generations doesn't take; use qwen-image, flux2-klein, z-image-turbo or ernie-image-turbo", "model");
+        if (ModelCatalog.needsRefImage(f.set()))
+            throw ApiError.badRequest(f.set().id() + " edits an image, which /v1/images/generations doesn't take; use "
+                    + String.join(", ", ModelCatalog.of(Kind.IMAGE).stream().filter(m -> !ModelCatalog.needsRefImage(m)).map(ModelSet::id).toList()), "model");
         double cfg = job.cfg() != null ? job.cfg() : ModelCatalog.imageCfg(f.set());
         int steps = job.steps() != null ? job.steps() : ModelCatalog.imageSteps(f.set());
         List<DiffusionModel.Request> requests = new ArrayList<>();

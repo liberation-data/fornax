@@ -21,6 +21,15 @@
 
 ## 0.3.3 (2026-12-04)
 
+- Studio's backend: an image request takes reference images, as OpenAI's images-edit request does: `image`, one data: URL
+  or a list of up to four, beside the prompt. Qwen-Image-Edit 2511 is offered, and needs one; FLUX.2 [klein] may have
+  some; the other image models refuse them. `ModelCatalog.needsRefImage` and `takesRefImages` say which, for the CLI,
+  the OpenAI server and Studio alike; `fornax image` now refuses a `--ref` for a model that takes none, rather than
+  drop it. Without a width and height, an edit is the first reference's size (down to a multiple of 16, from 256 to
+  2048); an empty string, alone or in the list, is none.
+- Studio's backend: an image sent in a request (a reference, a first frame, or one to inspect) that is cut short or
+  damaged is a 400 in fixed words, not a 500; and only an 8-bit PNG or JPEG is taken, so a TIFF, GIF or 16-bit PNG
+  can't need a raster many times its pixels in the JVM that holds the models.
 - `fornax rm` no longer deletes, unasked, the files of another downloaded model that needs them: removing `ace-step`
   took all of `ace-step-turbo`'s, and `ace-step-xl` `ace-step-xl-turbo`'s, as a model is kept files only while it has
   some of its own. It now names such a model and asks; without a terminal it refuses, and `--yes` goes ahead.

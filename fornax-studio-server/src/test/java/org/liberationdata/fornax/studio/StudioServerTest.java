@@ -37,6 +37,11 @@ class StudioServerTest {
         put(cache, "black-forest-labs/FLUX.2-klein-base-4b-fp8", "flux-2-klein-base-4b-fp8.safetensors");
         put(cache, "Comfy-Org/flux2-dev", "split_files/vae/flux2-vae.safetensors");
         put(cache, "Comfy-Org/z_image_turbo", "split_files/text_encoders/qwen_3_4b.safetensors");
+        put(cache, "Comfy-Org/z_image_turbo", "split_files/diffusion_models/z_image_turbo_bf16.safetensors");
+        put(cache, "Comfy-Org/z_image_turbo", "split_files/vae/ae.safetensors");
+        put(cache, "Comfy-Org/Qwen-Image-Edit_ComfyUI", "split_files/diffusion_models/qwen_image_edit_2511_bf16.safetensors");
+        put(cache, "Comfy-Org/Qwen-Image_ComfyUI", "split_files/vae/qwen_image_vae.safetensors");
+        put(cache, "Comfy-Org/Qwen-Image_ComfyUI", "split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors");
         for (String f : List.of("Qwen3-Embedding-0.6B-Q8_0.gguf", "acestep-v15-turbo-Q8_0.gguf", "vae-BF16.gguf")) {
             put(cache, "Serveurperso/ACE-Step-1.5-GGUF", f);
         }
@@ -269,6 +274,150 @@ class StudioServerTest {
                 HttpResponse.BodyHandlers.ofByteArray());
         assertEquals("image/png", png.headers().firstValue("Content-Type").orElse(""));
         assertEquals((byte) 0x89, png.body()[0]);
+    }
+
+    /** Reference images go to the engine as OpenAI's images-edit request has them: one, or a list, beside the prompt. */
+    @Test void referenceImagesReachTheEngine() throws Exception {
+        String one = call("POST", "/api/image", "{\"model\": \"image:qwen-image-edit\", \"prompt\": \"make it night\", \"steps\": 1,"
+                + "\"width\": 256, \"height\": 256, \"image\": \"" + pngDataUrl(300, 200) + "\"}").body();
+        assertEquals(1L, event(one, "done").get("refImages"), one);
+        String two = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"both together\", \"steps\": 1,"
+                + "\"width\": 256, \"height\": 256, \"image\": [\"" + pngDataUrl(64, 64) + "\", \"" + pngDataUrl(80, 40) + "\"]}").body();
+        assertEquals(2L, event(two, "done").get("refImages"), two);
+        String none = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"alone\", \"steps\": 1,"
+                + "\"width\": 256, \"height\": 256}").body();
+        assertEquals(0L, event(none, "done").get("refImages"), "klein's are optional: " + none);
+    }
+
+    @Test void aModelThatEditsNeedsAReferenceAndOneThatDrawsTakesNone() throws Exception {
+        var missing = call("POST", "/api/image", "{\"model\": \"image:qwen-image-edit\", \"prompt\": \"make it night\"}");
+        assertEquals(400, missing.statusCode());
+        assertTrue(missing.body().contains("Qwen-Image-Edit 2511 edits an image: add a reference image"), missing.body());
+        var unwanted = call("POST", "/api/image", "{\"model\": \"image:z-image-turbo\", \"prompt\": \"a cat\", \"image\": \""
+                + pngDataUrl(64, 64) + "\"}");
+        assertEquals(400, unwanted.statusCode());
+        assertTrue(unwanted.body().contains("takes no reference image"), unwanted.body());
+        String five = String.join(",", java.util.Collections.nCopies(5, "\"" + pngDataUrl(32, 32) + "\""));
+        var many = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"image\": [" + five + "]}");
+        assertEquals(400, many.statusCode());
+        assertTrue(many.body().contains("at most 4 reference images"), many.body());
+        var emptyItem = call("POST", "/api/image", "{\"model\": \"image:qwen-image-edit\", \"prompt\": \"a cat\", \"image\": [\"\"]}");
+        assertEquals(400, emptyItem.statusCode());
+        assertTrue(emptyItem.body().contains("add a reference image"), "an empty item is none: " + emptyItem.body());
+    }
+
+    /** "" alone or in a list is no reference image, as a blank first frame is none. */
+    @Test void anEmptyReferenceInAListIsNone() throws Exception {
+        var done = event(call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"steps\": 1,"
+                + "\"width\": 256, \"height\": 256, \"image\": [\"\", \"" + pngDataUrl(32, 32) + "\"]}").body(), "done");
+        assertEquals(1L, done.get("refImages"));
+        var none = event(call("POST", "/api/image", "{\"model\": \"image:z-image-turbo\", \"prompt\": \"a cat\", \"steps\": 1,"
+                + "\"width\": 256, \"height\": 256, \"image\": [\"\"]}").body(), "done");
+        assertEquals(0L, none.get("refImages"));
+    }
+
+    /** Without a width and height, an edit is the first reference's size: down to a multiple of 16, from 256 to 2048. */
+    @Test void withoutASizeAnEditIsTheFirstReferencesSize() throws Exception {
+        var done = event(call("POST", "/api/image", "{\"model\": \"image:qwen-image-edit\", \"prompt\": \"night\", \"steps\": 1,"
+                + "\"image\": [\"" + pngDataUrl(1000, 600) + "\", \"" + pngDataUrl(64, 64) + "\"]}").body(), "done");
+        assertEquals(992L, done.get("width"));
+        assertEquals(592L, done.get("height"));
+        var small = event(call("POST", "/api/image", "{\"model\": \"image:qwen-image-edit\", \"prompt\": \"night\", \"steps\": 1,"
+                + "\"image\": \"" + pngDataUrl(300, 200) + "\"}").body(), "done");
+        assertEquals(288L, small.get("width"));
+        assertEquals(256L, small.get("height"), "at least 256");
+        var given = event(call("POST", "/api/image", "{\"model\": \"image:qwen-image-edit\", \"prompt\": \"night\", \"steps\": 1,"
+                + "\"width\": 512, \"height\": 256, \"image\": \"" + pngDataUrl(1000, 600) + "\"}").body(), "done");
+        assertEquals(512L, given.get("width"), "a size given is kept");
+        assertEquals(2048, StudioServer.refSide(5000));
+        assertEquals(256, StudioServer.refSide(17));
+        var drawn = event(call("POST", "/api/image", "{\"model\": \"image:z-image-turbo\", \"prompt\": \"a cat\", \"steps\": 1}").body(), "done");
+        assertEquals(1024L, drawn.get("width"), "without refs, the preset's");
+    }
+
+    /** One that can't be read is the request's fault: a 400 in fixed words, for a reference and for inspect alike. */
+    @Test void aCutShortOrDamagedImageIsA400() throws Exception {
+        var out = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(64, 64, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", out);
+        byte[] cut = java.util.Arrays.copyOf(out.toByteArray(), 8 + 25);   // the signature and IHDR, and nothing after
+        String url = "data:image/png;base64," + Base64.getEncoder().encodeToString(cut);
+        var ref = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"image\": \"" + url + "\"}");
+        assertEquals(400, ref.statusCode(), ref.body());
+        assertTrue(ref.body().contains("the image could not be read"), ref.body());
+        var inspect = call("POST", "/api/inspect", "{\"model\": \"vision:qwen3-vl-4b\", \"prompt\": \"x\", \"image\": \"" + url + "\"}");
+        assertEquals(400, inspect.statusCode(), inspect.body());
+        assertTrue(inspect.body().contains("the image could not be read"), inspect.body());
+        byte[] garbage = out.toByteArray().clone();
+        for (int i = 41; i < garbage.length; i++) garbage[i] = (byte) 0xA5;   // a valid signature and IHDR, then noise
+        var noise = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"image\": \"data:image/png;base64,"
+                + Base64.getEncoder().encodeToString(garbage) + "\"}");
+        assertEquals(400, noise.statusCode(), noise.body());
+    }
+
+    /** Only PNG and JPEG, of 8 bits a channel: a GIF or TIFF, or a 16-bit PNG, would be decoded to a larger raster. */
+    @Test void onlyAnEightBitPngOrJpegIsTaken() throws Exception {
+        for (String format : List.of("gif", "tiff", "bmp")) {
+            var out = new java.io.ByteArrayOutputStream();
+            assertTrue(javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(32, 32, java.awt.image.BufferedImage.TYPE_INT_RGB), format, out), format);
+            var r = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"image\": \"data:image/"
+                    + format + ";base64," + Base64.getEncoder().encodeToString(out.toByteArray()) + "\"}");
+            assertEquals(400, r.statusCode(), format);
+            assertTrue(r.body().contains("not a PNG or JPEG"), format + ": " + r.body());
+        }
+        var deep = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"image\": \""
+                + dataUrl(new java.awt.image.BufferedImage(32, 32, java.awt.image.BufferedImage.TYPE_USHORT_GRAY)) + "\"}");
+        assertEquals(400, deep.statusCode());
+        assertTrue(deep.body().contains("more than 8 bits a channel"), deep.body());
+        var jpeg = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(32, 32, java.awt.image.BufferedImage.TYPE_INT_RGB), "jpeg", jpeg);
+        var gray = new java.awt.image.BufferedImage(32, 32, java.awt.image.BufferedImage.TYPE_BYTE_GRAY);
+        var done = event(call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"steps\": 1,"
+                + "\"width\": 256, \"height\": 256, \"image\": [\"data:image/jpeg;base64," + Base64.getEncoder().encodeToString(jpeg.toByteArray())
+                + "\", \"" + dataUrl(gray) + "\"]}").body(), "done");
+        assertEquals(2L, done.get("refImages"), "a JPEG and an 8-bit grey PNG are taken");
+    }
+
+    /** The painter gets the pictures themselves: the stub draws them along the bottom, a transparent one laid on white. */
+    @Test void referenceImagesArePaintedFromAndTransparencyIsLaidOnWhite() throws Exception {
+        var red = new java.awt.image.BufferedImage(40, 40, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        for (int y = 0; y < 40; y++) for (int x = 0; x < 40; x++) red.setRGB(x, y, 0xff0000);
+        var clear = new java.awt.image.BufferedImage(40, 40, java.awt.image.BufferedImage.TYPE_INT_ARGB);   // all transparent
+        var done = event(call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"x\", \"steps\": 1,"
+                + "\"width\": 256, \"height\": 256, \"image\": [\"" + dataUrl(red) + "\", \"" + dataUrl(clear) + "\"]}").body(), "done");
+        var out = javax.imageio.ImageIO.read(Path.of(done.get("file").toString()).toFile());
+        // 256 / 5 = 51 a side, from x = 16 and y = 256 - 51 - 16; the second 8 px after the first
+        assertEquals(0xff0000, out.getRGB(16 + 25, 189 + 25) & 0xffffff);
+        assertEquals(0xffffff, out.getRGB(16 + 51 + 8 + 25, 189 + 25) & 0xffffff);
+    }
+
+    @Test void aReferenceThatIsNoImageOrTooLargeIsRefusedAndABlankOneIsNone() throws Exception {
+        var text = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"image\": \"data:text/plain;base64,"
+                + Base64.getEncoder().encodeToString("hello".getBytes()) + "\"}");
+        assertEquals(400, text.statusCode());
+        assertTrue(text.body().contains("not a PNG or JPEG"), text.body());
+        // a header that claims 100 megapixels: refused before it is decoded
+        var ihdr = java.nio.ByteBuffer.allocate(17).put("IHDR".getBytes()).putInt(10_000).putInt(10_000)
+                .put(new byte[] {8, 2, 0, 0, 0}).array();
+        var crc = new java.util.zip.CRC32();
+        crc.update(ihdr);
+        var png = java.nio.ByteBuffer.allocate(8 + 4 + 17 + 4).put(new byte[] {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10})
+                .putInt(13).put(ihdr).putInt((int) crc.getValue()).array();
+        var huge = call("POST", "/api/image", "{\"model\": \"image:qwen-image-edit\", \"prompt\": \"a cat\", \"image\": \"data:image/png;base64,"
+                + Base64.getEncoder().encodeToString(png) + "\"}");
+        assertEquals(400, huge.statusCode());
+        assertTrue(huge.body().contains("too large"), huge.body());
+        var object = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"image\": {\"url\": \"x\"}}");
+        assertEquals(400, object.statusCode());
+        assertTrue(object.body().contains("a data: URL or a list"), object.body());
+        var blank = event(call("POST", "/api/image", "{\"model\": \"image:z-image-turbo\", \"prompt\": \"a cat\", \"steps\": 1,"
+                + "\"width\": 256, \"height\": 256, \"image\": \"\"}").body(), "done");
+        assertEquals(0L, blank.get("refImages"));
+    }
+
+    private static String dataUrl(java.awt.image.BufferedImage img) throws Exception {
+        var out = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(img, "png", out);
+        return "data:image/png;base64," + Base64.getEncoder().encodeToString(out.toByteArray());
     }
 
     @Test void songServesTheWavWithRanges() throws Exception {
@@ -541,10 +690,7 @@ class StudioServerTest {
     }
 
     private static String pngDataUrl(int w, int h) throws Exception {
-        var img = new java.awt.image.BufferedImage(w, h, java.awt.image.BufferedImage.TYPE_INT_RGB);
-        var out = new java.io.ByteArrayOutputStream();
-        javax.imageio.ImageIO.write(img, "png", out);
-        return "data:image/png;base64," + java.util.Base64.getEncoder().encodeToString(out.toByteArray());
+        return dataUrl(new java.awt.image.BufferedImage(w, h, java.awt.image.BufferedImage.TYPE_INT_RGB));
     }
 
     /** seconds of silence at 16 kHz, mono, as a WAV data: URL. */

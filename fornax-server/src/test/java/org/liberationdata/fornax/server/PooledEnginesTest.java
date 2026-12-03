@@ -330,4 +330,23 @@ class PooledEnginesTest {
         assertEquals(2048, PooledEngines.jitllmEmbeddingContext(0));   // the model's own would reserve the most
         assertEquals(512, PooledEngines.jitllmEmbeddingContext(512));
     }
+
+    /** Qwen-Image-Edit needs a picture, which /v1/images/generations doesn't take: refused, naming the image models that don't. */
+    @Test void aModelThatNeedsAReferenceImageIsRefusedForGenerations() throws Exception {
+        var set = ModelCatalog.require("qwen-image-edit");
+        for (var p : set.parts()) {
+            Path f = dir.resolve("models").resolve(p.primary().file());
+            Files.createDirectories(f.getParent());
+            Files.write(f, new byte[]{0});
+        }
+        try (var e = engines(false)) {
+            ApiError x = assertThrows(ApiError.class, () -> e.images("qwen-image-edit", new Engines.ImageJob("p", 64, 64, 1, null, 0, 1)));
+            assertEquals(400, x.status);
+            String others = String.join(", ", ModelCatalog.of(org.liberationdata.fornax.hub.ModelSet.Kind.IMAGE).stream()
+                    .filter(m -> !ModelCatalog.needsRefImage(m)).map(org.liberationdata.fornax.hub.ModelSet::id).toList());
+            assertTrue(x.getMessage().startsWith("qwen-image-edit edits an image"), x.getMessage());
+            assertTrue(x.getMessage().endsWith("; use " + others), x.getMessage());
+            assertTrue(others.contains("flux2-klein") && !others.contains("qwen-image-edit"), others);
+        }
+    }
 }

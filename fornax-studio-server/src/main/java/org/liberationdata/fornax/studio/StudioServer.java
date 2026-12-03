@@ -45,7 +45,7 @@ import java.util.regex.Pattern;
  * POST /api/models/unload {id}     unloads it ({"id": "*"} unloads every model not in use)
  * POST /api/chat                   streams a reply (server-sent events: status, token, done | error)
  * POST /api/chat/tools             the tool-calling demo through chatJson (status, token, assistant, tool, done | error)
- * POST /api/image                  generates an image (status, progress, done | error)
+ * POST /api/image                  generates an image, from reference images too (status, progress, done | error)
  * POST /api/song                   generates a song, with ACE-Step or YuE2 (status, done | error)
  * POST /api/video                  generates a video clip with sound, with LTX-2.5 (status, progress, done | error)
  * POST /api/inspect                asks a vision model about an image, free text or to a JSON schema (status, token, done | error)
@@ -361,14 +361,24 @@ public final class StudioServer {
         }
     }
 
-    /** {"model", "prompt", "width", "height", "steps", "cfg", "seed"}: the preset's defaults for those left out. */
+    /**
+     * {"model", "prompt", "width", "height", "steps", "cfg", "seed", "image"}: the preset's defaults for those left out.
+     * {@code image} is the reference images, as OpenAI's images-edit request has them beside its prompt: one data: URL, or
+     * a list of up to {@link #MAX_REF_IMAGES}. A model that edits a picture needs one, and one that takes none refuses them
+     * (the preset's "refImages" default says which). An empty string, alone or in the list, is none. Without a width and
+     * height, an edit is the first reference's size ({@link #refSide}).
+     */
     private void image(HttpExchange ex) throws IOException {
         Map<String, Object> req = body(ex);
         var m = studio.model(Json.str(req, "model", ""), Catalog.Kind.image);
         var d = m.defaults();
         String prompt = Json.str(req, "prompt", "").trim();
         if (prompt.isEmpty()) throw new IllegalArgumentException("no prompt");
-        int width = (int) Json.num(req, "width", Json.num(d, "width", 768)), height = (int) Json.num(req, "height", Json.num(d, "height", 768));
+        List<BufferedImage> refs = refImages(req, m);
+        // without a size, an edit is the first reference's, as fornax image --ref has it
+        BufferedImage first = refs.isEmpty() || req.containsKey("width") || req.containsKey("height") ? null : refs.get(0);
+        int width = first != null ? refSide(first.getWidth()) : (int) Json.num(req, "width", Json.num(d, "width", 768));
+        int height = first != null ? refSide(first.getHeight()) : (int) Json.num(req, "height", Json.num(d, "height", 768));
         int steps = (int) Json.num(req, "steps", Json.num(d, "steps", 20));
         double cfg = Json.dbl(req, "cfg", Json.dbl(d, "cfg", 4.0));
         long seed = Json.num(req, "seed", -1);
@@ -376,7 +386,7 @@ public final class StudioServer {
         if (width % 16 != 0 || height % 16 != 0 || width < 256 || height < 256 || width > 2048 || height > 2048) {
             throw new IllegalArgumentException("width and height are multiples of 16, from 256 to 2048");
         }
-        var request = new DiffusionModel.Request(prompt, width, height, steps, cfg, seed);
+        var request = new DiffusionModel.Request(prompt, width, height, steps, cfg, seed).withRefImages(refs);
 
         try (var sse = new Sse(ex)) {
             try (var lease = leaseSaying(sse, m, Engines.Painter.class)) {
@@ -387,11 +397,43 @@ public final class StudioServer {
                 ImageIO.write(img, "png", studio.outputs().resolve(name).toFile());
                 sse.send("done", Json.obj("url", "/api/outputs/" + name, "file", studio.outputs().resolve(name).toString(),
                         "width", width, "height", height, "steps", steps, "cfg", cfg, "seed", seed, "seconds", seconds,
-                        "secondsPerStep", seconds / Math.max(1, steps), "stub", studio.stubbed(Catalog.Kind.image)));
+                        "secondsPerStep", seconds / Math.max(1, steps), "refImages", refs.size(), "stub", studio.stubbed(Catalog.Kind.image)));
             } catch (RuntimeException | LinkageError e) {
                 sse.send("error", Json.obj("message", message(e)));
             }
         }
+    }
+
+    /** The most reference images an image request may send. */
+    static final int MAX_REF_IMAGES = 4;
+    /** A reference image's longest side as the engine gets it: a larger one is scaled down, keeping its shape. */
+    static final int REF_IMAGE_MAX_SIDE = 2048;
+
+    /** A side of an image sized from a reference: rounded down to a multiple of 16, from 256 to 2048. */
+    static int refSide(int side) { return Math.clamp(side / 16 * 16, 256, 2048); }
+
+    /**
+     * An image request's reference images ({@code image}), checked against what the model takes, before any is decoded. An
+     * empty string is none, alone or in a list.
+     */
+    private static List<BufferedImage> refImages(Map<String, Object> req, Catalog.Model m) throws IOException {
+        Object sent = req.get("image");   // "" is none, as the video request's first frame
+        if (sent != null && !(sent instanceof String) && !(sent instanceof List))
+            throw new IllegalArgumentException("image is a data: URL or a list of them");
+        List<Object> given = (sent instanceof String one ? List.<Object>of(one) : Json.list(req, "image")).stream()
+                .filter(o -> !(o instanceof String s && s.isBlank())).toList();
+        String takes = Json.str(m.defaults(), "refImages", "");
+        if (given.isEmpty() && takes.equals("required"))
+            throw new IllegalArgumentException(m.name() + " edits an image: add a reference image");
+        if (!given.isEmpty() && takes.isEmpty()) throw new IllegalArgumentException(m.name() + " takes no reference image");
+        if (given.size() > MAX_REF_IMAGES) throw new IllegalArgumentException("at most " + MAX_REF_IMAGES + " reference images");
+        List<BufferedImage> refs = new ArrayList<>();
+        for (Object data : given) {
+            BufferedImage img = data instanceof String s ? image(s) : null;
+            if (img == null) throw new IllegalArgumentException("a reference image is empty or not a data: URL");
+            refs.add(fit(img, REF_IMAGE_MAX_SIDE));
+        }
+        return refs;
     }
 
     /**
@@ -800,26 +842,38 @@ public final class StudioServer {
         return Mp4.preprocess(Keyframe.cover(first, width * 2, height * 2), 18, ffmpeg);
     }
 
-    /** An image sent in a request, as a data: URL or bare base64 (null for none). */
+    /**
+     * An image sent in a request, as a data: URL or bare base64 (null for none): a PNG or JPEG of 8 bits a channel, at most
+     * {@link #MAX_IMAGE_PIXELS}. Its header is checked before it is decoded, so that a small file can't claim a raster large
+     * enough to exhaust the heap that holds the models; one that can't be read (cut short, damaged, or a kind of JPEG Java
+     * doesn't decode) is the request's fault, and refused in fixed words.
+     */
     private static BufferedImage image(String data) throws IOException {
         if (data.isBlank()) return null;
         String b64 = data.startsWith("data:") ? data.substring(data.indexOf(',') + 1) : data;
         byte[] bytes;
         try { bytes = java.util.Base64.getMimeDecoder().decode(b64); }
         catch (IllegalArgumentException e) { throw new IllegalArgumentException("the image is not base64"); }
-        // Its size from its header first: a small file can claim enough pixels to exhaust the heap when decoded.
+        BufferedImage img;
         try (var in = ImageIO.createImageInputStream(new java.io.ByteArrayInputStream(bytes))) {
             var readers = ImageIO.getImageReaders(in);
             if (!readers.hasNext()) throw new IllegalArgumentException("the image is not a PNG or JPEG");
             var reader = readers.next();
             try {
-                reader.setInput(in);
+                String format = reader.getFormatName().toLowerCase(java.util.Locale.ROOT);
+                if (!format.equals("png") && !format.equals("jpeg")) throw new IllegalArgumentException("the image is not a PNG or JPEG");
+                reader.setInput(in, true, true);
                 if ((long) reader.getWidth(0) * reader.getHeight(0) > MAX_IMAGE_PIXELS)
                     throw new IllegalArgumentException("the image is too large: at most " + MAX_IMAGE_PIXELS / 1_000_000 + " megapixels");
+                // a 16-bit PNG decodes to a raster twice the size, and the engines take 8 bits a channel anyway
+                var raw = reader.getRawImageType(0);
+                if (raw != null && raw.getSampleModel().getDataType() != java.awt.image.DataBuffer.TYPE_BYTE)
+                    throw new IllegalArgumentException("the image has more than 8 bits a channel: send an 8-bit PNG or a JPEG");
+                img = reader.read(0);
             } finally { reader.dispose(); }
+        } catch (IOException e) {   // in memory, so a decoder's: IIOException, or an EOFException from one
+            throw new IllegalArgumentException("the image could not be read: it is cut short or damaged, or a kind of PNG or JPEG not supported");
         }
-        BufferedImage img = ImageIO.read(new java.io.ByteArrayInputStream(bytes));
-        if (img == null) throw new IllegalArgumentException("the image is not a PNG or JPEG");
         return Keyframe.upright(img, Keyframe.orientation(bytes));
     }
 
