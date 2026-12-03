@@ -42,6 +42,9 @@ import java.util.Optional;
  *   Sets {@code GGML_CUDA_DISABLE_GRAPHS}.</li>
  *   <li>{@code fornax.vulkan.maxNodesPerSubmit} (no default): graph nodes per Vulkan submission. Lower it (8) when long
  *   submissions hit the GPU driver's timeout. Sets {@code GGML_VK_MAX_NODES_PER_SUBMIT}.</li>
+ *   <li>{@code fornax.onnxruntime.telemetry} (default {@code false}): ONNX Runtime's telemetry. Microsoft's own builds
+ *   (1.29 on) send trace events to Microsoft by default, Linux and macOS included, and only a variable read as the
+ *   library initialises stops all of them. Sets {@code ORT_DISABLE_TELEMETRY}.</li>
  * </ul>
  */
 public final class NativeLibrary {
@@ -53,6 +56,21 @@ public final class NativeLibrary {
     private NativeLibrary(String name, SymbolLookup lookup) {
         this.name = name;
         this.lookup = lookup;
+    }
+
+    /**
+     * Sets the engines' tunables (above) now, as {@link #load} does before the first library loads. For a library
+     * loaded some other way than {@link #load} (ONNX Runtime's): call it before the library is opened ({@code dlopen}),
+     * since a library may read its variables as it initialises.
+     *
+     * <p>It runs once per process, under a lock. {@code setenv} (glibc's and macOS's alike) isn't guaranteed safe
+     * against a {@code getenv} running at the same moment in another thread; the JVM reads its environment once, at
+     * start-up, so what could race is native code already loaded in another thread reading a variable in that
+     * instant. That is the same exposure the engines' tunables have always had, and why they are set once, early,
+     * and never changed after.
+     */
+    public static void applyTunables() {
+        Tunables.apply();
     }
 
     public static NativeLibrary load(String name) {
@@ -116,6 +134,7 @@ public final class NativeLibrary {
             if (!Boolean.parseBoolean(properties.getProperty("fornax.gpu.graphs", "false"))) set.accept("GGML_CUDA_DISABLE_GRAPHS", "1");
             String nodes = properties.getProperty("fornax.vulkan.maxNodesPerSubmit");
             if (nodes != null) set.accept("GGML_VK_MAX_NODES_PER_SUBMIT", nodes);
+            if (!Boolean.parseBoolean(properties.getProperty("fornax.onnxruntime.telemetry", "false"))) set.accept("ORT_DISABLE_TELEMETRY", "1");
         }
 
         /**

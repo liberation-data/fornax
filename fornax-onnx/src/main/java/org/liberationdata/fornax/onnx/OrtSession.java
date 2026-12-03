@@ -168,6 +168,11 @@ public final class OrtSession implements AutoCloseable {
                         .invokeExact(LOGGING_WARNING, arena.allocateFrom("fornax"), out));
                 env = out.get(ADDRESS, 0);
                 envOwner = ort;
+                // The rest of ORT's telemetry, after ORT_DISABLE_TELEMETRY (NativeLibrary's tunables) stopped its
+                // uploader: Windows' trace events. Unless asked for, as the variable is.
+                if (!Boolean.getBoolean("fornax.onnxruntime.telemetry")) {
+                    ort.check((MemorySegment) ort.status(Ort.DISABLE_TELEMETRY_EVENTS, ADDRESS).invokeExact(env));
+                }
             }
         } else if (envOwner != ort) {
             throw new IllegalStateException("one ONNX Runtime library per process");

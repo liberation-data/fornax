@@ -37,13 +37,22 @@ class NativeLibraryTunablesTest {
         p.setProperty("fornax.gpu.graphs", "true");
         Map<String, String> set = new HashMap<>();
         NativeLibrary.Tunables.apply(p, set::put);
-        assertEquals(Map.of(), set);
+        assertEquals(Map.of("ORT_DISABLE_TELEMETRY", "1"), set);
     }
 
     @Test
-    void turnsGpuGraphsOffByDefault() {
+    void turnsGpuGraphsAndOnnxRuntimeTelemetryOffByDefault() {
         Map<String, String> set = new HashMap<>();
         NativeLibrary.Tunables.apply(new Properties(), set::put);
+        assertEquals(Map.of("GGML_CUDA_DISABLE_GRAPHS", "1", "ORT_DISABLE_TELEMETRY", "1"), set);
+    }
+
+    @Test
+    void leavesOnnxRuntimeTelemetryOnWhenAsked() {
+        Properties p = new Properties();
+        p.setProperty("fornax.onnxruntime.telemetry", "true");
+        Map<String, String> set = new HashMap<>();
+        NativeLibrary.Tunables.apply(p, set::put);
         assertEquals(Map.of("GGML_CUDA_DISABLE_GRAPHS", "1"), set);
     }
 

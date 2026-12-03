@@ -18,7 +18,7 @@ import org.liberationdata.fornax.NativeLibrary;
  * public face is {@link OrtSession}.
  *
  * <p>The C API is one table of function pointers ({@code OrtApi}), reached through {@code OrtGetApiBase()->GetApi}.
- * The slots below were checked, all 41, against {@code include/onnxruntime/core/session/onnxruntime_c_api.h} at two
+ * The slots below were checked, all 42, against {@code include/onnxruntime/core/session/onnxruntime_c_api.h} at two
  * commits of intel/onnxruntime (Microsoft's repository has been unavailable on GitHub since November 2026; Intel's
  * fork keeps its history):
  * <ul>
@@ -37,7 +37,7 @@ final class Ort {
     static final String LIBRARY = "onnxruntime";
 
     // Slots in OrtApi, from onnxruntime_c_api.h.
-    static final int CREATE_STATUS = 0, GET_ERROR_CODE = 1, GET_ERROR_MESSAGE = 2, CREATE_ENV = 3,
+    static final int CREATE_STATUS = 0, GET_ERROR_CODE = 1, GET_ERROR_MESSAGE = 2, CREATE_ENV = 3, DISABLE_TELEMETRY_EVENTS = 6,
             CREATE_SESSION_FROM_ARRAY = 8, RUN = 9, CREATE_SESSION_OPTIONS = 10,
             SET_SESSION_GRAPH_OPTIMIZATION_LEVEL = 23, SET_INTRA_OP_NUM_THREADS = 24,
             SESSION_GET_INPUT_COUNT = 30, SESSION_GET_OUTPUT_COUNT = 31,
@@ -87,6 +87,7 @@ final class Ort {
 
     /** Loads the library at {@code library}, which stays loaded for the life of the process. */
     static Ort load(Path library) {
+        NativeLibrary.applyTunables();   // ORT_DISABLE_TELEMETRY must be set before the library initialises
         var lookup = SymbolLookup.libraryLookup(library, Arena.global());
         var getApiBase = LINKER.downcallHandle(lookup.find("OrtGetApiBase").orElseThrow(), FunctionDescriptor.of(ADDRESS));
         try {
