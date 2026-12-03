@@ -349,6 +349,8 @@ project(':fornax-onnx') {
         def cli = gradle.startParameter.projectProperties
         if (cli.containsKey('fornax.onnx.library')) systemProperty 'fornax.onnxruntime.lib', cli['fornax.onnx.library']
         if (cli.containsKey('fornax.onnx.require')) systemProperty 'fornax.onnx.require', cli['fornax.onnx.require']
+        // a local directory of aerial crops and Hugging Face's reference tensors for them (not in the repository)
+        if (cli.containsKey('fornax.vision.ref')) systemProperty 'fornax.vision.ref', cli['fornax.vision.ref']
         environment 'ORT_DISABLE_TELEMETRY', '1'   // for ORT's own Java API in the tests too, which Fornax doesn't load
     }
     // With an ONNX Runtime natives jar for this machine in the build, the tests find the library there, as users will.

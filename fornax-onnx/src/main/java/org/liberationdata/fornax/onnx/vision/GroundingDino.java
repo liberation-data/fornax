@@ -1,0 +1,150 @@
+package org.liberationdata.fornax.onnx.vision;
+
+import java.lang.foreign.Arena;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import org.liberationdata.fornax.onnx.OnnxModel;
+import org.liberationdata.fornax.onnx.Tensor;
+import org.liberationdata.fornax.onnx.WordPiece;
+
+/**
+ * Open-vocabulary detection with Grounding DINO (tiny, as onnx-community exports it): an image and the names of what to
+ * look for in, a box for each thing found out, with its label and score.
+ *
+ * <p>Preprocessing is Hugging Face's GroundingDinoImageProcessor's, matched exactly: resized to 800 by 800 (Pillow's
+ * bilinear), scaled to 0..1, normalised with ImageNet's mean and standard deviation. The labels are joined as
+ * {@code "solar panel. swimming pool. tree."} and tokenized with BERT's uncased WordPiece, which is the model's text
+ * encoder's. Each of the 900 queries' boxes is scored per label as the highest sigmoid over that label's tokens; the best
+ * label above the threshold names it, and overlapping boxes of a label are reduced to the best (non-maximum
+ * suppression).
+ */
+public final class GroundingDino implements AutoCloseable {
+
+    /** How a detection is chosen. */
+    public record Options(float threshold, float nmsIou, int maxDetections) {
+        /** A score of 0.3, boxes of a label merged above 0.5 overlap, at most 100. */
+        public static Options defaults() {
+            return new Options(0.3f, 0.5f, 100);
+        }
+    }
+
+    static final int SIDE = 800, MAX_TEXT = 256;
+    static final float[] MEAN = {0.485f, 0.456f, 0.406f}, STD = {0.229f, 0.224f, 0.225f};
+
+    private final OnnxModel model;
+    private final WordPiece tokenizer;
+    private final long dot;
+
+    public GroundingDino(OnnxModel model, WordPiece tokenizer) {
+        this.model = model;
+        this.tokenizer = tokenizer;
+        long[] ids = tokenizer.encode(".").ids();
+        if (ids.length != 3) throw new IllegalArgumentException("the tokenizer doesn't make '.' one token");
+        this.dot = ids[1];
+    }
+
+    /** The prompt's token ids, and for each label the token positions that are its words. */
+    record Prompt(WordPiece.Encoding encoding, int[][] spans) {}
+
+    Prompt prompt(List<String> labels) {
+        if (labels.isEmpty()) throw new IllegalArgumentException("no labels to look for");
+        var text = new StringBuilder();
+        for (String l : labels) {
+            String clean = l.strip().toLowerCase(Locale.ROOT);
+            if (clean.isEmpty() || clean.contains(".")) throw new IllegalArgumentException("a label is empty or has a '.'");
+            text.append(clean).append(". ");
+        }
+        var enc = tokenizer.encode(text.toString().strip());
+        long[] ids = enc.ids();
+        if (ids.length > MAX_TEXT) throw new IllegalArgumentException("the labels are longer than the model reads");
+        int[][] spans = new int[labels.size()][];
+        int label = 0, start = 1;
+        for (int i = 1; i < ids.length - 1 && label < spans.length; i++) {
+            if (ids[i] == dot) {
+                spans[label++] = range(start, i);
+                start = i + 1;
+            }
+        }
+        if (label != spans.length) throw new IllegalArgumentException("the labels didn't tokenize as one span each");
+        return new Prompt(enc, spans);
+    }
+
+    private static int[] range(int from, int to) {
+        int[] r = new int[to - from];
+        for (int i = 0; i < r.length; i++) r[i] = from + i;
+        return r;
+    }
+
+    /** Finds {@code labels} in {@code image}. Boxes are in the image's own pixels. */
+    public List<Detection> detect(Rgb image, List<String> labels, Options options) {
+        var prompt = prompt(labels);
+        long[] ids = prompt.encoding().ids();
+        int n = ids.length;
+        float[] pixels = image.resize(SIDE, SIDE).normalised(MEAN, STD);
+        long[] mask = new long[SIDE * SIDE];
+        Arrays.fill(mask, 1);
+        float[] logits, boxes;
+        try (var arena = Arena.ofConfined()) {
+            var out = model.run(Map.of(
+                    "pixel_values", Tensor.ofFloats(arena, pixels, 1, 3, SIDE, SIDE),
+                    "pixel_mask", Tensor.ofLongs(arena, mask, 1, SIDE, SIDE),
+                    "input_ids", Tensor.ofLongs(arena, ids, 1, n),
+                    "attention_mask", Tensor.ofLongs(arena, prompt.encoding().attentionMask(), 1, n),
+                    "token_type_ids", Tensor.ofLongs(arena, prompt.encoding().typeIds(), 1, n)), arena);
+            logits = out.get("logits").floats();
+            boxes = out.get("pred_boxes").floats();
+        }
+        int queries = boxes.length / 4, width = logits.length / queries;
+        var found = new ArrayList<Detection>();
+        for (int q = 0; q < queries; q++) {
+            int best = -1;
+            float bestScore = 0;
+            for (int l = 0; l < labels.size(); l++) {
+                float s = 0;
+                for (int t : prompt.spans()[l]) s = Math.max(s, sigmoid(logits[q * width + t]));
+                if (s > bestScore) {
+                    bestScore = s;
+                    best = l;
+                }
+            }
+            if (best < 0 || bestScore < options.threshold()) continue;
+            float cx = boxes[q * 4], cy = boxes[q * 4 + 1], w = boxes[q * 4 + 2], h = boxes[q * 4 + 3];
+            var box = new Box((cx - w / 2) * image.width(), (cy - h / 2) * image.height(),
+                    (cx + w / 2) * image.width(), (cy + h / 2) * image.height()).clip(image.width(), image.height());
+            found.add(new Detection(labels.get(best), bestScore, box));
+        }
+        return nms(found, options);
+    }
+
+    /** Per label, the best of each group of boxes that overlap more than {@code nmsIou}; best first, capped. */
+    static List<Detection> nms(List<Detection> found, Options options) {
+        var sorted = new ArrayList<>(found);
+        sorted.sort(Comparator.comparingDouble(Detection::score).reversed());
+        var kept = new ArrayList<Detection>();
+        for (var d : sorted) {
+            boolean overlaps = false;
+            for (var k : kept) {
+                if (k.label().equals(d.label()) && k.box().iou(d.box()) > options.nmsIou()) {
+                    overlaps = true;
+                    break;
+                }
+            }
+            if (!overlaps) kept.add(d);
+            if (kept.size() == options.maxDetections()) break;
+        }
+        return List.copyOf(kept);
+    }
+
+    static float sigmoid(float x) {
+        return (float) (1 / (1 + Math.exp(-x)));
+    }
+
+    @Override
+    public void close() {
+        model.close();
+    }
+}
