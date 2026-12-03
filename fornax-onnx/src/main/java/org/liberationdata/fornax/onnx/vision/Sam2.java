@@ -4,7 +4,9 @@ import java.lang.foreign.Arena;
 import java.util.BitSet;
 import java.util.HashMap;
 import java.util.Map;
+import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.onnx.OnnxModel;
+import org.liberationdata.fornax.onnx.OrtSession;
 import org.liberationdata.fornax.onnx.Tensor;
 
 /**
@@ -23,10 +25,30 @@ public final class Sam2 implements AutoCloseable {
     static final float[] MEAN = {0.485f, 0.456f, 0.406f}, STD = {0.229f, 0.224f, 0.225f};
 
     private final OnnxModel encoder, decoder;
+    private final String title;
 
-    public Sam2(OnnxModel encoder, OnnxModel decoder) {
+    /** SAM 2.1 from the catalogue, its files checked against their pins: {@link VisionWeights#SAM2_1_TINY} or small. */
+    public static Sam2 open(VisionWeights weights, OrtSession.Options options) {
+        if (weights.set().kind() != ModelSet.Kind.SEGMENTATION) throw new IllegalArgumentException(weights.title() + " isn't a segmenter");
+        var encoder = OnnxModel.open(weights.source("encoder"), options);
+        try {
+            return new Sam2(encoder, OnnxModel.open(weights.source("decoder"), options), weights.title());
+        } catch (RuntimeException | Error e) {
+            encoder.close();
+            throw e;
+        }
+    }
+
+    /** An encoder and decoder opened by the caller; {@code title} names the model to people. */
+    public Sam2(OnnxModel encoder, OnnxModel decoder, String title) {
         this.encoder = encoder;
         this.decoder = decoder;
+        this.title = title;
+    }
+
+    /** The model's name, from what was loaded: {@code "SAM 2.1 tiny"}. */
+    public String title() {
+        return title;
     }
 
     /** Runs the encoder on {@code image}. Close what it returns to free its features. */

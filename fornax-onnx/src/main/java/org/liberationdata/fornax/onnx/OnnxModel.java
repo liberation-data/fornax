@@ -171,6 +171,25 @@ public final class OnnxModel implements AutoCloseable {
         }
     }
 
+    /** The most {@link #read} reads onto the heap: a tokenizer or a config, not a model. */
+    static final long MAX_READ = 64L << 20;
+
+    /**
+     * Reads a small pinned file whole (a model's tokenizer), checked against its sha256 as {@link #pinnedNative} reads it,
+     * so what was checked is what is used. A model's own files are read off the heap, by {@link #open}.
+     *
+     * @throws ModelRefused if it doesn't match its pin, or is over 64 MB
+     */
+    public static byte[] read(Pinned p) {
+        try {
+            if (Files.size(p.path()) > MAX_READ) throw new ModelRefused("a file read whole is over 64 MB");
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        try (var arena = Arena.ofConfined()) {
+            return pinnedNative(p, arena).toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+        }
+    }
 
     public List<TensorSpec> inputs() {
         return inputs;

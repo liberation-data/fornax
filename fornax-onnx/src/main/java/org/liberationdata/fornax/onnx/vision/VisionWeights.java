@@ -1,0 +1,74 @@
+package org.liberationdata.fornax.onnx.vision;
+
+import java.util.List;
+import org.liberationdata.fornax.HfCache;
+import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelSet;
+import org.liberationdata.fornax.onnx.OnnxModel;
+import org.liberationdata.fornax.onnx.WordPiece;
+
+/**
+ * The vision models Fornax knows by name, as {@code LlamaModel.Weights} are for llama.cpp's: each is a
+ * {@link ModelCatalog} set, whose files are pinned there by commit and sha256, so what {@code fornax pull} fetches is what
+ * these open. A file missing from the Hugging Face cache fails with the {@code hf download} command that fetches it.
+ *
+ * <p>An app names the model by {@link #title()}, from what it loaded, not a name of its own.
+ */
+public enum VisionWeights {
+    /** Grounding DINO tiny (IDEA-Research), as onnx-community converted it: detection of what a text names. Apache-2.0. */
+    GROUNDING_DINO_TINY("grounding-dino-tiny"),
+    /** SAM 2.1 tiny (Meta), as onnx-community converted it: segmentation from a box or points. Apache-2.0. */
+    SAM2_1_TINY("sam2.1-tiny"),
+    /** SAM 2.1 small: {@link #SAM2_1_TINY}'s larger sibling. Apache-2.0. */
+    SAM2_1_SMALL("sam2.1-small");
+
+    private final String id;
+
+    VisionWeights(String id) {
+        this.id = id;
+    }
+
+    /** Its catalogue entry. */
+    public ModelSet set() {
+        return ModelCatalog.require(id);
+    }
+
+    /** The catalogue's id: {@code "grounding-dino-tiny"}. */
+    public String id() {
+        return id;
+    }
+
+    /** Its name for people: {@code "Grounding DINO tiny"}. */
+    public String title() {
+        return set().title();
+    }
+
+    /** Its license, as the catalogue gives it. */
+    public String license() {
+        return set().license();
+    }
+
+    /** The file of part {@code role}, pinned. */
+    OnnxModel.Pinned pinned(String role) {
+        var src = set().parts().stream().filter(p -> p.role().equals(role)).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException(id + " has no " + role)).primary();
+        return new OnnxModel.Pinned(HfCache.require(src.repo(), src.file()), src.sha256());
+    }
+
+    /** The model file of part {@code role} and its data file, if the set has one ({@code "<role> data"}). */
+    OnnxModel.Source source(String role) {
+        boolean data = set().parts().stream().anyMatch(p -> p.role().equals(role + " data"));
+        return new OnnxModel.Source(pinned(role), data ? List.of(pinned(role + " data")) : List.of());
+    }
+
+    /** The tokenizer of a detection model, checked against its pin first. */
+    WordPiece tokenizer() {
+        return WordPiece.fromTokenizerJson(new String(OnnxModel.read(pinned("tokenizer")), java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    /** By id or name, ignoring case and '-' or '.' vs '_': "grounding-dino-tiny", "sam2.1-small". */
+    public static VisionWeights named(String name) {
+        for (var w : values()) if (w.id.equalsIgnoreCase(name) || w.name().equalsIgnoreCase(name.replace('-', '_').replace('.', '_'))) return w;
+        throw new IllegalArgumentException("No vision model named " + name);
+    }
+}

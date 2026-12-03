@@ -25,7 +25,7 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
                        boolean gated, List<String> aliases) {
 
     /** What a model makes. */
-    public enum Kind { CHAT, VISION, SPEECH, TRANSCRIPTION, IMAGE, SONG, VIDEO }
+    public enum Kind { CHAT, VISION, SPEECH, TRANSCRIPTION, IMAGE, SONG, VIDEO, DETECTION, SEGMENTATION }
 
     /**
      * Where a file comes from: a path in a Hugging Face repo at a revision (a branch, tag or commit; usually

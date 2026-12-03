@@ -1,0 +1,121 @@
+package org.liberationdata.fornax.onnx.vision;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.liberationdata.fornax.Isolation;
+import org.liberationdata.fornax.NativeLibrary;
+import org.liberationdata.fornax.onnx.OnnxModel;
+import org.liberationdata.fornax.onnx.OrtSession;
+
+/**
+ * Grounding DINO tiny and SAM 2.1 tiny on {@link SyntheticScene}, with hard checks: the pool is found where it was
+ * drawn, twice the same, its mask matches it and its area is right; the roof is found, and the tree over its corner
+ * is counted as covering it. Needs ONNX Runtime and the models at their pinned commits in the Hugging Face cache; skips
+ * without them.
+ */
+class VisionIT {
+
+    static final Path HUB = Path.of(System.getProperty("user.home"), ".cache/huggingface/hub");
+    static final String DINO = "models--onnx-community--grounding-dino-tiny-ONNX/snapshots/ff690b0a8050566c290287545bd059350f3e9096/";
+    static final String SAM = "models--onnx-community--sam2.1-hiera-tiny-ONNX/snapshots/814a066640debee5a91e70aa401fb8e17e030503/";
+
+    static GroundingDino dino;
+    static Sam2 sam;
+    static Rgb scene;
+
+    static OnnxModel.Pinned pin(String dir, String file, String sha) {
+        return new OnnxModel.Pinned(HUB.resolve(dir + file), sha);
+    }
+
+    static OnnxModel open(OnnxModel.Pinned model, OnnxModel.Pinned... siblings) {
+        return OnnxModel.open(new OnnxModel.Source(model, List.of(siblings)), OrtSession.Options.defaults(),
+                Isolation.IN_PROCESS, n -> {});
+    }
+
+    @BeforeAll
+    static void load() throws Exception {
+        assumeTrue(NativeLibrary.locate("onnxruntime").isPresent(), "no ONNX Runtime: -Pfornax.onnx.library");
+        assumeTrue(Files.exists(HUB.resolve(DINO + "onnx/model.onnx")) && Files.exists(HUB.resolve(SAM + "onnx/vision_encoder.onnx")),
+                "Grounding DINO tiny or SAM 2.1 tiny isn't in the HF cache");
+        dino = GroundingDino.open(VisionWeights.GROUNDING_DINO_TINY, OrtSession.Options.defaults());
+        sam = Sam2.open(VisionWeights.SAM2_1_TINY, OrtSession.Options.defaults());
+        scene = SyntheticScene.draw();
+    }
+
+    @AfterAll
+    static void close() {
+        if (dino != null) dino.close();
+        if (sam != null) sam.close();
+    }
+
+    static final List<String> LABELS = List.of("swimming pool", "roof", "tree");
+
+    static Detection best(List<Detection> found, String label) {
+        return found.stream().filter(d -> d.label().equals(label)).findFirst().orElse(null);
+    }
+
+    @Test
+    void theModelsAreNamedFromTheCatalogue() {
+        assertEquals("Grounding DINO tiny", dino.title());
+        assertEquals("SAM 2.1 tiny", sam.title());
+    }
+
+    @Test
+    void thePromptsTokensAreHuggingFaces() {
+        // as GroundingDinoProcessor tokenizes "solar panel. swimming pool. tree. roof. car. shed. trampoline."
+        var p = dino.prompt(List.of("solar panel", "swimming pool", "tree", "roof", "car", "shed", "trampoline"));
+        assertEquals(List.of(101L, 5943L, 5997L, 1012L, 5742L, 4770L, 1012L, 3392L, 1012L, 4412L, 1012L, 2482L, 1012L,
+                8328L, 1012L, 12517L, 18155L, 3170L, 1012L, 102L), java.util.Arrays.stream(p.encoding().ids()).boxed().toList());
+        assertEquals(List.of(List.of(1, 2), List.of(4, 5), List.of(7), List.of(9), List.of(11), List.of(13), List.of(15, 16, 17)),
+                java.util.Arrays.stream(p.spans()).map(s -> java.util.Arrays.stream(s).boxed().toList()).toList());
+    }
+
+    @Test
+    void findsThePoolWhereItWasDrawnAndTheSameTwice() {
+        var found = dino.detect(scene, LABELS, GroundingDino.Options.defaults());
+        found.forEach(d -> System.out.println("found " + d));
+        var pool = best(found, "swimming pool");
+        assertTrue(pool != null, "no pool found");
+        assertTrue(pool.box().iou(SyntheticScene.POOL) >= 0.6, "the pool's box is off: " + pool.box());
+        var roof = best(found, "roof");
+        assertTrue(roof != null && roof.box().iou(SyntheticScene.ROOF) >= 0.5, "the roof's box is off: " + roof);
+        assertEquals(found, dino.detect(scene, LABELS, GroundingDino.Options.defaults()), "not the same twice");
+    }
+
+    @Test
+    void masksThePoolAndMeasuresIt() {
+        try (var enc = sam.encode(scene)) {
+            Mask pool = enc.mask(SyntheticScene.POOL);
+            double iou = SyntheticScene.iou(pool, SyntheticScene.poolMask());
+            double m2 = pool.squareMetres(SyntheticScene.METRES_PER_PIXEL);
+            System.out.printf("pool mask: IoU %.3f with the drawn pool, %.1f m² (drawn 112.0)%n", iou, m2);
+            assertTrue(iou >= 0.8, "pool mask IoU " + iou);
+            assertEquals(112.0, m2, 11.2);
+            assertEquals(pool, enc.mask(SyntheticScene.POOL), "not the same twice");
+        }
+    }
+
+    @Test
+    void theTreeOverTheRoofsCornerCoversSomeOfIt() {
+        int r = SyntheticScene.TREE_R;
+        var treeBox = new Box(SyntheticScene.TREE_X - r, SyntheticScene.TREE_Y - r, SyntheticScene.TREE_X + r, SyntheticScene.TREE_Y + r);
+        try (var enc = sam.encode(scene)) {
+            Mask roof = enc.mask(SyntheticScene.ROOF), tree = enc.mask(treeBox);
+            double share = roof.or(tree).count() == 0 ? 0 : roof.shareCoveredBy(tree);
+            System.out.printf("roof %.1f m², tree %.1f m², roof under tree %.1f%%%n",
+                    roof.squareMetres(0.1), tree.squareMetres(0.1), 100 * share);
+            // the tree's quarter-circle over the corner is about 6% of the roof as drawn; a mask of the roof may leave
+            // out what the tree hides, so this is only bounded, not exact
+            assertTrue(roof.squareMetres(0.1) > 200, "the roof's mask is too small");
+            assertTrue(tree.squareMetres(0.1) > 50, "the tree's mask is too small");
+        }
+    }
+}

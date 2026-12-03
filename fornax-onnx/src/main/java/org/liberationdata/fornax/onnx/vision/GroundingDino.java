@@ -7,7 +7,9 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.onnx.OnnxModel;
+import org.liberationdata.fornax.onnx.OrtSession;
 import org.liberationdata.fornax.onnx.Tensor;
 import org.liberationdata.fornax.onnx.WordPiece;
 
@@ -37,14 +39,29 @@ public final class GroundingDino implements AutoCloseable {
 
     private final OnnxModel model;
     private final WordPiece tokenizer;
+    private final String title;
     private final long dot;
 
-    public GroundingDino(OnnxModel model, WordPiece tokenizer) {
+    /** Grounding DINO from the catalogue, its files checked against their pins: {@link VisionWeights#GROUNDING_DINO_TINY}. */
+    public static GroundingDino open(VisionWeights weights, OrtSession.Options options) {
+        if (weights.set().kind() != ModelSet.Kind.DETECTION) throw new IllegalArgumentException(weights.title() + " isn't a detector");
+        var tokenizer = weights.tokenizer();
+        return new GroundingDino(OnnxModel.open(weights.source("model"), options), tokenizer, weights.title());
+    }
+
+    /** A model and its tokenizer opened by the caller; {@code title} names it to people. */
+    public GroundingDino(OnnxModel model, WordPiece tokenizer, String title) {
         this.model = model;
         this.tokenizer = tokenizer;
+        this.title = title;
         long[] ids = tokenizer.encode(".").ids();
         if (ids.length != 3) throw new IllegalArgumentException("the tokenizer doesn't make '.' one token");
         this.dot = ids[1];
+    }
+
+    /** The model's name, from what was loaded: {@code "Grounding DINO tiny"}. */
+    public String title() {
+        return title;
     }
 
     /** The prompt's token ids, and for each label the token positions that are its words. */

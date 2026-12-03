@@ -123,6 +123,7 @@ final class Pull {
             case IMAGE -> "Try it: fornax image " + m.id() + (Image.needsRef(m) ? " --ref picture.png \"make it night\"" : " \"a brick kiln at dusk\"");
             case SONG -> "Try it: fornax song " + m.id() + " \"acoustic folk, warm male vocal\"";
             case VIDEO -> "Load it from Java with fornax-sd (" + m.engine() + "); the fornax command doesn't make video yet.";
+            case DETECTION, SEGMENTATION -> "Load it from Java with fornax-onnx (VisionWeights); the fornax command doesn't run it yet.";
         };
     }
 
