@@ -239,15 +239,14 @@ class GgufWeightsTest {
         assertEquals(0, GgufWeights.onGpu(file("m.gguf", 32, 64, new T("blk.0.a", 0))));
     }
 
-    /** A language model with a KV cache estimated at far more than there is, on a GPU whose memory can be read. */
+    /** A language model with a KV cache estimated at far more than there is, on a made-up GPU whose memory is read. */
     private boolean saidToBeProbable(Path gguf) throws IOException {
-        var gpuMemory = Memory.room(true);
-        org.junit.jupiter.api.Assumptions.assumeTrue(gpuMemory.isPresent() && gpuMemory.get().free() > 64
-                && !GpuCheck.allowCpu() && !MemoryCheck.mayHideGpu(System.getenv()) && !MemoryCheck.off());
+        org.junit.jupiter.api.Assumptions.assumeTrue(!GpuCheck.allowCpu() && !MemoryCheck.mayHideGpu(System.getenv()) && !MemoryCheck.off());
+        var machine = MadeUp.unified(new Memory.Room(60L << 30, 64L << 30));
         System.setProperty("fornax.fornax_fake.lib", Files.writeString(dir.resolve("fake.so"), "libvulkan.so.1").toString());
         try {
             var said = new java.util.ArrayList<String>();
-            MemoryCheck.languageModel("fornax_fake", gguf, List.of(), -1, () -> 1L << 60, said::add);
+            MemoryCheck.languageModel("fornax_fake", gguf, List.of(), -1, () -> 1L << 60, said::add, machine);
             assertEquals(1, said.size());
             assertEquals(true, said.get(0).contains("KV cache 1152921504.6 GB, estimated"), said.get(0));   // counted all the same
             return said.get(0).startsWith("m.gguf probably won't fit");

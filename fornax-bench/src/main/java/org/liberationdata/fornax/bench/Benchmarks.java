@@ -3,6 +3,7 @@ package org.liberationdata.fornax.bench;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import org.liberationdata.fornax.MemoryReader;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.PullListener;
 import org.liberationdata.fornax.llama.LlamaModel;
@@ -412,20 +413,23 @@ public class Benchmarks {
     /** What a run returned, and the most GPU memory in use above where it started (null where it can't be read). */
     record Measured<T>(T value, Long peakBytes) {}
 
-    /** Peak GPU memory from amdgpu's sysfs counters (VRAM and GTT), sampled every 50 ms. */
+    /**
+     * Peak GPU memory from amdgpu's counters (VRAM and GTT in use, over every GPU), as {@link MemoryReader} reads them,
+     * sampled every 50 ms.
+     */
     static final class GpuMemory {
         static <T> Measured<T> peakDuring(Callable<T> work) throws Exception {
-            return peakDuring(counters(Path.of("/sys/class/drm")), work);
+            return peakDuring(MemoryReader.thisMachine(), work);
         }
 
-        static <T> Measured<T> peakDuring(List<Path> counters, Callable<T> work) throws Exception {
-            if (counters.isEmpty()) return new Measured<>(work.call(), null);
-            long base = used(counters);
+        static <T> Measured<T> peakDuring(MemoryReader reader, Callable<T> work) throws Exception {
+            Long base = used(reader);
+            if (base == null) return new Measured<>(work.call(), null);
             long[] peak = {base};
             var running = new java.util.concurrent.atomic.AtomicBoolean(true);
             Thread sampler = Thread.ofPlatform().daemon().start(() -> {
                 while (running.get()) {
-                    peak[0] = Math.max(peak[0], used(counters));
+                    peak[0] = Math.max(peak[0], usedNow(reader));
                     try { Thread.sleep(50); } catch (InterruptedException e) { return; }
                 }
             });
@@ -437,26 +441,27 @@ public class Benchmarks {
                 sampler.join();
             }
             // Read after the join, so the sampler's last write is seen, and sample once more for work shorter than 50 ms.
-            return new Measured<>(value, Math.max(0, Math.max(peak[0], used(counters)) - base));
+            return new Measured<>(value, Math.max(0, Math.max(peak[0], usedNow(reader)) - base));
         }
 
-        static List<Path> counters(Path drm) {
-            List<Path> out = new ArrayList<>();
-            try (var cards = Files.newDirectoryStream(drm, "card[0-9]*")) {
-                for (Path c : cards) for (String f : List.of("mem_info_vram_used", "mem_info_gtt_used")) {
-                    Path p = c.resolve("device").resolve(f);
-                    if (Files.isReadable(p)) out.add(p);
-                }
-            } catch (IOException | RuntimeException e) { return List.of(); }
-            return out;
-        }
-
-        static long used(List<Path> counters) {
+        /** VRAM and GTT in use, over every GPU; null where no GPU has either counter, so there is nothing to measure. */
+        static Long used(MemoryReader reader) {
             long n = 0;
-            for (Path p : counters) {
-                try { n += Long.parseLong(Files.readString(p).strip()); } catch (IOException | NumberFormatException e) { /* gone */ }
+            boolean any = false;
+            for (var g : reader.gpus()) {
+                for (Long used : new Long[] {g.vramUsed(), g.gttUsed()}) {
+                    if (used == null) continue;
+                    n += used;
+                    any = true;
+                }
             }
-            return n;
+            return any ? n : null;
+        }
+
+        /** A counter that is gone, or can't be read, counts as nothing. */
+        private static long usedNow(MemoryReader reader) {
+            Long n = used(reader);
+            return n == null ? 0 : n;
         }
     }
 
@@ -468,7 +473,8 @@ public class Benchmarks {
             m.put("arch", System.getProperty("os.arch"));
             m.put("java", Runtime.version().toString());
             m.put("cpu", firstMatch(Path.of("/proc/cpuinfo"), "model name\\s*:\\s*(.*)"));
-            m.put("memoryBytes", firstNumber(Path.of("/proc/meminfo"), "MemTotal:\\s*(\\d+) kB", 1024));
+            var memory = MemoryReader.thisMachine().installed();
+            m.put("memoryBytes", memory.isPresent() ? memory.getAsLong() : null);
             m.put("gpu", command(List.of("sh", "-c", "lspci | grep -iE 'vga|display|3d' | head -1 | cut -d: -f3-")));
             m.put("vulkanDriver", command(List.of("sh", "-c", "(rpm -q --qf '%{NAME} %{VERSION}\\n' mesa-vulkan-drivers 2>/dev/null "
                     + "|| dpkg-query -W -f '${Package} ${Version}\\n' mesa-vulkan-drivers 2>/dev/null) | head -1")));
@@ -492,11 +498,6 @@ public class Benchmarks {
                 var m = java.util.regex.Pattern.compile(regex, java.util.regex.Pattern.MULTILINE).matcher(Files.readString(file));
                 return m.find() ? m.group(1).strip() : null;
             } catch (IOException e) { return null; }
-        }
-
-        static Long firstNumber(Path file, String regex, long scale) {
-            String v = firstMatch(file, regex);
-            return v == null ? null : Long.parseLong(v) * scale;
         }
 
         static String command(List<String> cmd) {

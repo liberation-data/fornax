@@ -23,7 +23,7 @@ fornax image flux2-klein "a brick kiln at dusk"      # like chat, downloads the 
 
   `jbang app install fornax@fornax4j` puts it on your `PATH` as `fornax`. The aliases are in
   [jbang-catalog.json](https://github.com/liberation-data/fornax4j/blob/main/jbang-catalog.json), and run
-  `org.fornax4j:fornax-cli`, which JBang can also run by those coordinates: `jbang org.fornax4j:fornax-cli:0.3.3 chat qwen3-4b`
+  `org.fornax4j:fornax-cli`, which JBang can also run by those coordinates: `jbang org.fornax4j:fornax-cli:0.3.4 chat qwen3-4b`
   (add `--java 22+ -R--enable-native-access=ALL-UNNAMED`, as the aliases do).
 - **With install.sh**, on Linux x86_64 or an Apple-silicon Mac, for a machine with no JBang, such
   as a server. It downloads the `fornax-cli` zip for your platform from the
@@ -48,7 +48,7 @@ fornax image flux2-klein "a brick kiln at dusk"      # like chat, downloads the 
   [SDKMAN](https://sdkman.io), `jbang jdk install 25`, or your package manager). On Linux the engines need the Vulkan
   loader and your GPU's Vulkan driver ([Installing GPU drivers](/docs/gpu-drivers/)): the script says which GPU it sees and whether either
   looks to be missing, and installs neither. Run it again to update;
-  `FORNAX_VERSION=0.3.3` installs that release, and `FORNAX_HOME` and `FORNAX_BIN_DIR` move the two folders
+  `FORNAX_VERSION=0.3.4` installs that release, and `FORNAX_HOME` and `FORNAX_BIN_DIR` move the two folders
   (`XDG_DATA_HOME`, if set, moves the first to `$XDG_DATA_HOME/fornax`). To uninstall, delete those two:
   `~/.local/share/fornax` and `~/.local/bin/fornax`.
 - **With Fornax Studio** (coming in the next Fornax Studio release): choose **Install fornax command** from Studio's menu.
@@ -59,13 +59,13 @@ fornax image flux2-klein "a brick kiln at dusk"      # like chat, downloads the 
 
   ```sh
   git clone https://github.com/liberation-data/fornax4j.git && cd fornax4j
-  native/build.sh vulkan               # the engines, or skip this and add -Pfornax.cli.nativesVersion=0.3.3 below
+  native/build.sh vulkan               # the engines, or skip this and add -Pfornax.cli.nativesVersion=0.3.4 below
   ./gradlew :fornax-cli:installDist      # -> fornax-cli/build/install/fornax-cli/bin/fornax and lib/
   export PATH="$PWD/fornax-cli/build/install/fornax-cli/bin:$PATH"
   ```
 
   The distribution's `lib/` holds the Fornax4j jars and the natives jar for each platform built in `build/native/`.
-  `-Pfornax.cli.nativesVersion=0.3.3` takes this platform's natives jar from Maven Central instead. Copy the
+  `-Pfornax.cli.nativesVersion=0.3.4` takes this platform's natives jar from Maven Central instead. Copy the
   `fornax-cli` folder anywhere; `bin/fornax` can also be reached through a symlink.
 
 `fornax info` shows which Java, engines and cache it uses.
@@ -77,6 +77,9 @@ Before a command loads a model, it compares the model's size with the memory tha
 - **It can't fit:** a language model is refused when the layers it must put on the GPU are more than the machine has, or
   more than is free now. `--force` loads it anyway, and `FORNAX_MEMORY_CHECK=off` turns the check off. With `--gpu-layers`
   it isn't refused: layers on the CPU are read from the file as they're needed.
+- **On a Mac, more than is free now is a notice:** macOS counts the pages of a model file Metal has mapped as in use,
+  though it gives them up when they're wanted, so what reads as free may be less than a model can have. A model over
+  it is loaded, with a notice that says so; only one over all the Mac's memory is refused.
 - **It probably won't fit, or may not:** the command says so, with what its figure is made of, and goes on. "Probably won't"
   is for a language model whose GPU layers would fit, but are well over what is free once its estimated KV cache is added,
   and only for common architectures, where the estimate should be about what is allocated. "May not" is for anything closer or

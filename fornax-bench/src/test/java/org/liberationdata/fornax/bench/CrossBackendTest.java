@@ -127,9 +127,9 @@ class CrossBackendTest {
 
     @Test
     void theMemoryMethodSaysWhatWasMeasuredOrThatNothingWas() {
-        assertTrue(CrossBackend.memoryMethod(true, List.of()).contains("the whole process"));
-        assertTrue(CrossBackend.memoryMethod(false, List.of(dir)).contains("GPU memory only"));
-        assertTrue(CrossBackend.memoryMethod(false, List.of()).startsWith("not measured"));
+        assertTrue(CrossBackend.memoryMethod(true, false).contains("the whole process"));
+        assertTrue(CrossBackend.memoryMethod(false, true).contains("GPU memory only"));
+        assertTrue(CrossBackend.memoryMethod(false, false).startsWith("not measured"));
     }
 
     @Test

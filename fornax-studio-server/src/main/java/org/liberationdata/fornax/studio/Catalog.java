@@ -101,8 +101,8 @@ final class Catalog {
     Catalog(Path root) { this(root, List.of()); }
 
     /**
-     * Model folders are searched after the Hugging Face cache, each for a part's file at its path in the repo (as
-     * ComfyUI's models folder keeps them: diffusion_models/…, text_encoders/…, vae/…).
+     * Model folders are searched after the Hugging Face cache, each for a part's file in a folder named for its repo, then
+     * at its path in the repo (as ComfyUI's models folder keeps them: diffusion_models/…, text_encoders/…, vae/…).
      */
     Catalog(Path root, List<Path> folders) { this.root = root; this.folders = List.copyOf(folders); }
 
@@ -320,14 +320,26 @@ final class Catalog {
 
     private Part part(String role, String repo, String file) {
         Path p = find(repo, file);
-        if (p == null) p = inFolders(file);
+        if (p == null) p = inFolders(repo, file);
         return new Part(role, repo, file, p);
     }
 
-    private Path inFolders(String file) {
+    /** In a folder named for its repo, or at its path in the repo unless its name could be another model's. */
+    private Path inFolders(String repo, String file) {
+        String name = repo.substring(repo.lastIndexOf('/') + 1);
+        List<String> places = new ArrayList<>();
+        for (String base : List.of("", "models/")) {   // ComfyUI's own root keeps its files in models/
+            places.add(base + repo + "/" + file);
+            places.add(base + name + "/" + file);
+        }
+        if (!ModelFolders.nameless(file)) places.add(file);
         for (Path d : folders) {
-            Path p = d.resolve(file);
-            if (Files.isRegularFile(p)) return p;
+            boolean itself = d.toAbsolutePath().normalize().endsWith(name);   // the repo's folder; d may be "."
+            if (itself && Files.isRegularFile(d.resolve(file))) return d.resolve(file);
+            for (String place : places) {
+                Path p = d.resolve(place);
+                if (Files.isRegularFile(p)) return p;
+            }
         }
         return null;
     }

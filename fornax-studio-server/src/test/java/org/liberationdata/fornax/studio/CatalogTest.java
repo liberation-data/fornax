@@ -181,6 +181,63 @@ class CatalogTest {
         }
     }
 
+    @Test void aModelFoldersProjectorIsAModelsOnlyUnderItsRepo() throws Exception {
+        var w = LlamaModel.Weights.MEDGEMMA_4B;   // mmproj-F16.gguf, as other repos' projectors are named
+        file(w.repo, "a", w.modelFile, 4);
+        Path folder = Files.createDirectories(root.resolve("folder"));
+        Files.write(folder.resolve(w.mmprojFile), new byte[1]);
+        var catalog = new Catalog(root, List.of(folder));
+        assertFalse(catalog.find("vision:medgemma-4b").orElseThrow().available());
+        Path its = Files.createDirectories(folder.resolve(w.repo)).resolve(w.mmprojFile);
+        Files.write(its, new byte[1]);
+        assertEquals(its, catalog.find("vision:medgemma-4b").orElseThrow().path("mmproj"));
+    }
+
+    @Test void aModelFolderWhoseNameOnlyEndsInTheReposIsntIt() throws Exception {
+        var w = LlamaModel.Weights.MEDGEMMA_4B;
+        file(w.repo, "a", w.modelFile, 4);
+        Path folder = Files.createDirectories(root.resolve("my-" + w.repo.substring(w.repo.indexOf('/') + 1)));
+        Files.write(folder.resolve(w.mmprojFile), new byte[1]);
+        assertNull(new Catalog(root, List.of(folder)).find("vision:medgemma-4b").orElseThrow().path("mmproj"));
+    }
+
+    @Test void aModelFolderMayItselfBeTheRepos() throws Exception {
+        var w = LlamaModel.Weights.MEDGEMMA_4B;
+        Path folder = Files.createDirectories(root.resolve(w.repo));
+        Path its = Files.write(folder.resolve(w.mmprojFile), new byte[1]);
+        Files.write(Files.createDirectories(folder.resolve(w.repo)).resolve(w.mmprojFile), new byte[1]);   // after its own
+        for (Path d : List.of(folder, folder.resolve("."))) {
+            Path found = new Catalog(root, List.of(d)).find("vision:medgemma-4b").orElseThrow().path("mmproj");
+            assertNotNull(found, d.toString());
+            assertEquals(its.toRealPath(), found.toRealPath());
+        }
+    }
+
+    /** The Models window (Pulls) and the Inspect window (Catalog) agree on a repo's folder: a ComfyUI root's models/ has it too. */
+    @Test void aProjectorTheHubFindsInAModelFolderIsTheCatalogs() throws Exception {
+        var w = LlamaModel.Weights.MEDGEMMA_4B;
+        Path folder = root.resolve("ComfyUI");
+        Path its = Files.createDirectories(folder.resolve("models").resolve(w.repo)).resolve(w.mmprojFile);
+        Files.write(its, new byte[1]);
+        var catalog = new Catalog(root, List.of(folder));
+        var hub = org.liberationdata.fornax.hub.FornaxHub.builder().cacheRoot(root)
+                .modelFolders(new org.liberationdata.fornax.hub.ModelFolders(List.of(folder))).build();
+        assertEquals(its, hub.find(w.repo, w.mmprojFile).orElseThrow());
+        assertEquals(its, catalog.find("vision:medgemma-4b").orElseThrow().path("mmproj"));
+    }
+
+    /** Each place a folder is searched, from the last to the first, so that each is found before those after it. */
+    @Test void aRepoFolderIsSearchedBeforeAFilesPathInTheRepo() throws Exception {
+        var w = LlamaModel.Weights.QWEN3_VL_4B;   // its projector's name says whose it is, so its path alone finds it
+        Path folder = root.resolve("folder");
+        String name = w.repo.substring(w.repo.lastIndexOf('/') + 1);
+        for (String place : List.of("", "models/" + name, "models/" + w.repo, name, w.repo)) {
+            Path p = Files.createDirectories(folder.resolve(place)).resolve(w.mmprojFile);
+            Files.write(p, new byte[1]);
+            assertEquals(p, new Catalog(root, List.of(folder)).find("vision:qwen3-vl-4b").orElseThrow().path("mmproj"));
+        }
+    }
+
     @Test void ltxWithoutItsAudioVaeIsAnotherModel() throws Exception {
         var ltx = new Catalog(root).find("video:ltx-2.5-distilled").orElseThrow();
         assertEquals(Catalog.Kind.video, ltx.kind());

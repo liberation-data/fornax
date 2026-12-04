@@ -146,7 +146,7 @@ that builds (Maven activates its profiles by OS and arch):
         <dependency>
             <groupId>org.fornax4j</groupId>
             <artifactId>fornax-bom</artifactId>
-            <version>0.3.3</version>
+            <version>0.3.4</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -174,7 +174,7 @@ val fornaxNatives =
     if (System.getProperty("os.name").startsWith("Mac")) "macos-aarch64-metal" else "linux-x86_64-vulkan"
 
 dependencies {
-    implementation(platform("org.fornax4j:fornax-bom:0.3.3"))
+    implementation(platform("org.fornax4j:fornax-bom:0.3.4"))
     implementation("org.fornax4j:fornax-llama")
     runtimeOnly("org.fornax4j:fornax-natives-$fornaxNatives")
 }
@@ -191,6 +191,15 @@ classpath, `-Dfornax.backend=vulkan` (or `FORNAX_BACKEND`) picks one; otherwise 
 Vulkan. For ROCm (HIP), CUDA or anything else, build the libraries yourself (see [Building](#building)) and point
 `-Dfornax.library.path` at them, which always wins over a natives jar
 ([Set up on your platform](https://fornax4j.org/docs/platforms/) has the steps).
+
+**ONNX models (`fornax-onnx`).** ONNX Runtime comes in natives jars of its own, `fornax-onnxruntime-<os>-<arch>`, for
+`linux-x86_64`, `linux-aarch64` and `macos-aarch64`: ONNX Runtime 1.29.0 built from its release commit without
+telemetry. With Maven, add `org.fornax4j:fornax-onnxruntime` (type `pom`, scope `runtime`) beside `fornax-onnx`, and its
+profiles pick the jar for the machine, as `fornax-natives` does; with Gradle, add the jar for your platform. On Windows
+there's no such jar yet: point `-Dfornax.onnxruntime.lib` at Microsoft's `onnxruntime.dll` (in its Maven Central jar,
+`com.microsoft.onnxruntime:onnxruntime:1.29.0`, under `ai/onnxruntime/native/win-x64/`). Microsoft's builds send
+telemetry by default; Fornax turns it off before loading the library (`ORT_DISABLE_TELEMETRY`, and
+`DisableTelemetryEvents` for Windows' trace events). Windows isn't tested yet ([#291](https://github.com/liberation-data/fornax4j/issues/291)).
 
 ## Quick start (from source)
 
@@ -437,13 +446,13 @@ Or build it from source: it needs JDK 25 to build and Java 22 or newer to run (`
 `PATH`).
 
 ```sh
-native/build.sh vulkan                          # the engines (or -Pfornax.cli.nativesVersion=0.3.3, below)
+native/build.sh vulkan                          # the engines (or -Pfornax.cli.nativesVersion=0.3.4, below)
 ./gradlew :fornax-cli:installDist                 # -> fornax-cli/build/install/fornax-cli/{bin,lib}
 export PATH="$PWD/fornax-cli/build/install/fornax-cli/bin:$PATH"
 ```
 
 The distribution's `lib/` holds the natives jar of each platform built in `build/native/`; with
-`-Pfornax.cli.nativesVersion=0.3.3` it takes this platform's from Maven Central instead. `FORNAX_LIBRARY_PATH` points it
+`-Pfornax.cli.nativesVersion=0.3.4` it takes this platform's from Maven Central instead. `FORNAX_LIBRARY_PATH` points it
 at other native libraries. The launcher, `bin/fornax`, takes its Java, its jars and its natives from `FORNAX_JAVA`,
 `FORNAX_CLI_LIB` and `FORNAX_LIBRARY_PATH`, or from placeholders an installer fills in; see
 [The fornax command](https://fornax4j.org/docs/guides/cli/).
