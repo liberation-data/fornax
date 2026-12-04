@@ -184,6 +184,9 @@ class CommandsTest {
         assertTrue(Pull.tryIt(ModelCatalog.require("qwen-image-edit")).contains("--ref"));   // it refuses to run without one
         assertEquals("Try it: fornax song yue2 \"acoustic folk, warm male vocal\"", Pull.tryIt(ModelCatalog.require("yue2")));
         assertTrue(Pull.tryIt(ModelCatalog.require("ltx-2.5-distilled")).contains("doesn't make video yet"));
+        assertEquals("Load it from Java with fornax-onnx (VisionWeights); the fornax command doesn't run it yet.",
+                Pull.tryIt(ModelCatalog.require("grounding-dino-tiny")));
+        assertTrue(Pull.tryIt(ModelCatalog.require("sam2.1-tiny")).contains("fornax-onnx"));
     }
 
     @Test
@@ -304,6 +307,10 @@ class CommandsTest {
         assertTrue(err.toString().contains("--model needs a value"), err.toString());
         assertEquals(1, run("server", "-m", "ace-step-turbo", "--port", "0"));   // refused before anything is downloaded
         assertTrue(err.toString().contains("ace-step-turbo is a song model; fornax server serves"), err.toString());
+        assertEquals(1, run("server", "-m", "sam2.1-tiny", "--port", "0"));
+        assertTrue(err.toString().contains("sam2.1-tiny is a segmentation model; fornax server serves"), err.toString());
+        assertEquals(1, run("server", "-m", "grounding-dino-tiny", "--port", "0"));
+        assertTrue(err.toString().contains("grounding-dino-tiny is a detection model; fornax server serves"), err.toString());
         assertEquals(1, run("server", "--host", "no-such-host.invalid", "--port", "0"));
         assertTrue(err.toString().contains("no such address"), err.toString());
     }

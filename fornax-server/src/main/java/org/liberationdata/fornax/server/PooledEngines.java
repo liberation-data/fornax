@@ -322,7 +322,7 @@ final class PooledEngines implements Engines {
             out.putIfAbsent(id, new Listed(id, kind(id, Use.valueOf(key.substring(0, colon))), true));
         }
         for (ModelSet m : ModelCatalog.all()) {
-            if (m.kind() == Kind.SONG || m.kind() == Kind.VIDEO || !served(m) || out.containsKey(m.id())) continue;
+            if (java.util.EnumSet.of(Kind.SONG, Kind.VIDEO, Kind.DETECTION, Kind.SEGMENTATION).contains(m.kind()) || !served(m) || out.containsKey(m.id())) continue;
             if (hub.status(m).available()) out.put(m.id(), new Listed(m.id(), kind(m.id(), use(m.id())), false));
         }
         if (!out.containsKey(EMBEDDING) && hub.find(EMBEDDING_WEIGHTS.repo, EMBEDDING_WEIGHTS.modelFile).isPresent())

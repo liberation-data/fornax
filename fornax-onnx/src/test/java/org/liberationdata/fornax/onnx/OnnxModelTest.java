@@ -42,4 +42,25 @@ class OnnxModelTest {
             Files.deleteIfExists(f);
         }
     }
+
+    /** A tokenizer is read whole only as the bytes its pin names, and only when small. */
+    @Test
+    void aSmallPinnedFileIsReadWholeOnlyIfItMatches() throws Exception {
+        Path dir = Files.createDirectories(Path.of("build", "tmp", "pinned-read"));
+        Path f = Files.writeString(dir.resolve("tokenizer.json"), "{}");
+        Path huge = dir.resolve("huge.json");
+        try {
+            String sha = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(f)));
+            org.junit.jupiter.api.Assertions.assertArrayEquals("{}".getBytes(), OnnxModel.read(new OnnxModel.Pinned(f, sha)));
+            assertThrows(ModelRefused.class, () -> OnnxModel.read(new OnnxModel.Pinned(f, "0".repeat(64))));
+            try (var raf = new RandomAccessFile(huge.toFile(), "rw")) {
+                raf.setLength(OnnxModel.MAX_READ + 1);   // sparse: no disk taken
+            }
+            var e = assertThrows(ModelRefused.class, () -> OnnxModel.read(new OnnxModel.Pinned(huge, "0".repeat(64))));
+            assertTrue(e.getMessage().contains("over 64 MB"), e.getMessage());
+        } finally {
+            Files.deleteIfExists(f);
+            Files.deleteIfExists(huge);
+        }
+    }
 }

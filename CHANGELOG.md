@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The catalogue has detection and segmentation models, for ONNX Runtime: `grounding-dino-tiny` (`Kind.DETECTION`), and
+  `sam2.1-tiny` and `sam2.1-small` (`Kind.SEGMENTATION`). `fornax pull` fetches them; `fornax server` neither serves
+  nor lists them.
 - The model an engine loads is the pinned file: `HfCache.find`, which `LlamaModel`, `TtsModel`, `WhisperModel`,
   `DemucsModel` and Fornax Studio load through, finds a file as `FornaxHub`'s status does. Another version at the same
   path, in another snapshot, is no longer taken for a catalogue file, and `downloaded()` agrees with `status`.

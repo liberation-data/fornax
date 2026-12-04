@@ -61,6 +61,74 @@ class VisionTest {
         assertThrows(IllegalArgumentException.class, () -> d.withMaxBoxShare(1.5f));
     }
 
+    /** A threshold given to the constructor is found as one from {@link GroundingDino.Options#withLabelThreshold} is. */
+    @Test
+    void optionsLabelThresholdsAreMatchedHoweverTheyAreSpelt() {
+        var o = new GroundingDino.Options(0.3f, 0.5f, 100, java.util.Map.of(" Trampoline ", 0.45f), 1f, 2f);
+        assertEquals(0.45f, o.threshold("trampoline"));
+        assertEquals(0.45f, o.threshold("Trampoline"));
+    }
+
+    /** 0 would otherwise keep every box, as no cap at all. */
+    @Test
+    void optionsKeepAtLeastOneDetection() {
+        assertThrows(IllegalArgumentException.class, () -> new GroundingDino.Options(0.3f, 0.5f, 0));
+        assertThrows(IllegalArgumentException.class, () -> new GroundingDino.Options(0.3f, 0.5f, -1));
+    }
+
+    /** A BERT uncased tokenizer.json with a few words and the '.' that ends each label; no truncation. */
+    static final String TOKENIZER = """
+            {"normalizer": {"type": "BertNormalizer", "clean_text": true, "handle_chinese_chars": true,
+                            "strip_accents": null, "lowercase": true},
+             "pre_tokenizer": {"type": "BertPreTokenizer"},
+             "post_processor": {"type": "BertProcessing", "cls": ["[CLS]", 2], "sep": ["[SEP]", 3]},
+             "model": {"type": "WordPiece", "unk_token": "[UNK]", "continuing_subword_prefix": "##",
+                       "max_input_chars_per_word": 100,
+                       "vocab": {"[PAD]": 0, "[UNK]": 1, "[CLS]": 2, "[SEP]": 3, ".": 4, "swimming": 5, "pool": 6,
+                                 "roof": 7}}}""";
+
+    /** No model: what is checked before one would run. */
+    static GroundingDino dinoWithoutAModel(String tokenizerJson) {
+        return new GroundingDino(null, org.liberationdata.fornax.onnx.WordPiece.fromTokenizerJson(tokenizerJson), "test");
+    }
+
+    @Test
+    void aPromptHasOneSpanPerLabelAndRefusesWhatItCantSplit() {
+        var dino = dinoWithoutAModel(TOKENIZER);
+        var p = dino.prompt(List.of("Swimming Pool", " roof "));
+        assertArrayEquals(new long[] {2, 5, 6, 4, 7, 4, 3}, p.encoding().ids());
+        assertArrayEquals(new int[] {1, 2}, p.spans()[0]);
+        assertArrayEquals(new int[] {4}, p.spans()[1]);
+        assertThrows(IllegalArgumentException.class, () -> dino.prompt(List.of()));
+        assertThrows(IllegalArgumentException.class, () -> dino.prompt(List.of("  ")));
+        assertThrows(IllegalArgumentException.class, () -> dino.prompt(List.of("pool. roof")));
+        assertThrows(IllegalArgumentException.class, () -> dino.prompt(List.of("pool ".repeat(GroundingDino.MAX_TEXT))));
+        // a tokenizer that truncates cuts the second label's '.' off
+        var truncating = dinoWithoutAModel(TOKENIZER.replaceFirst("\\{", "{\"truncation\": {\"max_length\": 5}, "));
+        var e = assertThrows(IllegalArgumentException.class, () -> truncating.prompt(List.of("pool", "roof")));
+        assertEquals("the labels didn't tokenize as one span each", e.getMessage());
+        // one that keeps no room for the '.' between [CLS] and [SEP]
+        assertThrows(IllegalArgumentException.class,
+                () -> dinoWithoutAModel(TOKENIZER.replaceFirst("\\{", "{\"truncation\": {\"max_length\": 2}, ")));
+    }
+
+    /** Every label is checked before the model runs once: there is no model here to run. */
+    @Test
+    void detectChecksEveryLabelFirst() {
+        var dino = dinoWithoutAModel(TOKENIZER);
+        var image = new Rgb(2, 2, new byte[12]);
+        assertThrows(IllegalArgumentException.class, () -> dino.detect(image, List.of(), GroundingDino.Options.defaults()));
+        assertThrows(IllegalArgumentException.class,
+                () -> dino.detect(image, List.of("pool", "roof."), GroundingDino.Options.defaults()));
+    }
+
+    @Test
+    void eachAdapterOpensOnlyItsKindOfModel() {
+        var o = org.liberationdata.fornax.onnx.OrtSession.Options.defaults();
+        assertThrows(IllegalArgumentException.class, () -> GroundingDino.open(VisionWeights.SAM2_1_TINY, o));
+        assertThrows(IllegalArgumentException.class, () -> Sam2.open(VisionWeights.GROUNDING_DINO_TINY, o));
+    }
+
     static Mask rect(int w, int h, int x0, int y0, int x1, int y1) {
         var b = new BitSet(w * h);
         for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) b.set(y * w + x);
@@ -79,6 +147,13 @@ class VisionTest {
         assertNull(new Mask(4, 4, new BitSet()).bounds());
         assertEquals(0.0, new Mask(4, 4, new BitSet()).shareCoveredBy(roof.and(roof)), 0);
         assertThrows(IllegalArgumentException.class, () -> roof.and(rect(10, 10, 0, 0, 1, 1)));
+    }
+
+    @Test
+    void aMaskHasNoPixelOutsideIt() {
+        var bits = new BitSet();
+        bits.set(4);   // the fifth pixel of a 2 by 2 mask
+        assertThrows(IllegalArgumentException.class, () -> new Mask(2, 2, bits));
     }
 
     @Test
@@ -106,6 +181,19 @@ class VisionTest {
         assertThrows(Rgb.Refused.class, () -> Rgb.decode(small, new Rgb.Limits(1 << 20, 39, 1_000_000)));
         assertThrows(Rgb.Refused.class, () -> Rgb.decode(small, new Rgb.Limits(1 << 20, 8192, 1199)));
         assertThrows(Rgb.Refused.class, () -> Rgb.decode(new byte[] {1, 2, 3}, Rgb.Limits.standard()));
+    }
+
+    @Test
+    void aFileOverTheByteLimitIsRefusedBeforeItIsRead() throws Exception {
+        java.nio.file.Path dir = java.nio.file.Files.createDirectories(java.nio.file.Path.of("build", "tmp", "vision-test"));
+        java.nio.file.Path f = java.nio.file.Files.write(dir.resolve("small.png"), png(40, 30));
+        try {
+            assertEquals(40, Rgb.read(f, Rgb.Limits.standard()).width());
+            assertThrows(Rgb.Refused.class, () -> Rgb.read(f, new Rgb.Limits(10, 8192, 1_000_000)));
+            assertThrows(java.io.UncheckedIOException.class, () -> Rgb.read(dir.resolve("missing.png"), Rgb.Limits.standard()));
+        } finally {
+            java.nio.file.Files.deleteIfExists(f);
+        }
     }
 
     /** A PNG whose header claims 100000 x 100000 pixels is refused from its header, before memory is taken for it. */

@@ -253,6 +253,8 @@ models with the same files:
 | `IMAGE` | `flux2-klein`, `qwen-image`, `qwen-image-edit`, `z-image-turbo`, `ernie-image-turbo` |
 | `SONG` | `ace-step-turbo`, `ace-step` (turbo with the 4B lyric LM), `ace-step-xl-turbo`, `ace-step-xl`, `yue2` |
 | `VIDEO` | `ltx-2.5-distilled`, `ltx-2.5-dev` (gated) |
+| `DETECTION` | `grounding-dino-tiny` (ONNX Runtime) |
+| `SEGMENTATION` | `sam2.1-tiny`, `sam2.1-small` (ONNX Runtime) |
 
 `ModelCatalog.byName` also accepts Fornax Studio's ids, such as `image:flux2-klein`. A set's `license()` is filled in
 where the weights' license limits what you may do with them or with what they make: YuE2 is CC BY-NC 4.0, MedGemma

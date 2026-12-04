@@ -40,4 +40,10 @@ class VisionWeightsTest {
         assertEquals("Grounding DINO tiny", VisionWeights.GROUNDING_DINO_TINY.title());
         assertThrows(IllegalArgumentException.class, () -> VisionWeights.named("owlv2"));
     }
+
+    @Test
+    void aPartTheSetDoesntHaveIsRefused() {
+        var e = assertThrows(IllegalArgumentException.class, () -> VisionWeights.SAM2_1_TINY.pinned("tokenizer"));
+        assertEquals("sam2.1-tiny has no tokenizer", e.getMessage());
+    }
 }

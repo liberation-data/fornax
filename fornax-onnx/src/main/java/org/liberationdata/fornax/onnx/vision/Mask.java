@@ -11,6 +11,7 @@ public record Mask(int width, int height, BitSet pixels) {
     public Mask {
         if (width <= 0 || height <= 0) throw new IllegalArgumentException("a mask needs a width and a height");
         pixels = (BitSet) pixels.clone();
+        if (pixels.length() > (long) width * height) throw new IllegalArgumentException("a pixel lies outside the mask");
     }
 
     public boolean get(int x, int y) {

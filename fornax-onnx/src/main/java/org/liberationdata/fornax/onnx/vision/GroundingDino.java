@@ -45,7 +45,10 @@ public final class GroundingDino implements AutoCloseable {
     public record Options(float threshold, float nmsIou, int maxDetections, Map<String, Float> labelThresholds,
                           float maxBoxShare, float crossLabelIou) {
         public Options {
-            labelThresholds = Map.copyOf(labelThresholds);
+            var keys = new java.util.HashMap<String, Float>();   // as threshold(label) looks them up
+            labelThresholds.forEach((k, v) -> keys.put(k.strip().toLowerCase(Locale.ROOT), v));
+            labelThresholds = Map.copyOf(keys);
+            if (maxDetections < 1) throw new IllegalArgumentException("maxDetections is at least 1");
             if (!(maxBoxShare > 0 && maxBoxShare <= 1)) throw new IllegalArgumentException("maxBoxShare is a share: 0 < it <= 1");
         }
 
