@@ -21,6 +21,7 @@ include 'fornax-demucs'   // stems.cpp: HTDemucs stem separation (vocals and bac
 include 'fornax-onnx'     // ONNX models through ONNX Runtime: embeddings, detection, segmentation (spike, not published)
 include 'fornax-bom'      // the BOM: every published module's version, imported once
 include 'fornax-natives'  // the natives jar for the host: Maven picks it by OS profile
+include 'fornax-onnxruntime' // ONNX Runtime's natives jar for the host, for fornax-onnx: Maven picks it by OS profile
 include 'fornax-server'   // an OpenAI-compatible HTTP server for the engines, JDK only
 include 'fornax-cli'      // the fornax command: pull, list, chat, test, info, server
 include 'fornax-examples' // runnable demos (not published)
@@ -61,7 +62,11 @@ gradle.ext.onnxruntimeSource = ortSource
 gradle.ext.onnxruntimeDirs = [:]  // platform -> build/onnxruntime/<platform>, for source=build
 ort.getProperty('platforms').split(',')*.trim().each { platform ->
     def built = file("build/onnxruntime/$platform")
-    if (ortSource == 'build' && !built.isDirectory()) return
+    if (ortSource == 'build' && !built.isDirectory()) {
+        // a release ships every platform's: one missing is a failed build, not a missing jar
+        if (requireNatives) throw new GradleException("No ONNX Runtime library for $platform in $built (the onnxruntime workflow builds it)")
+        return
+    }
     if (ortSource == 'build') gradle.ext.onnxruntimeDirs[platform] = built
     def name = "fornax-onnxruntime-$platform"
     include name
