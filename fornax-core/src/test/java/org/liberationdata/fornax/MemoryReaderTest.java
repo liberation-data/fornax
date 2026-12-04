@@ -89,7 +89,7 @@ class MemoryReaderTest {
         assertEquals(free, room.free());
         load(reader, free / GB + 1, free / GB + 1);   // more than is free now: a notice, and it loads
         assertEquals(1, said.size());
-        assertTrue(said.get(0).contains("is free now, going by a figure that may read low here"), said.get(0));
+        assertTrue(said.get(0).contains("reads as free now, but that may read low while"), said.get(0));
         assertThrows(ModelTooLargeException.class, () -> load(reader, 17, 17));   // more than the Mac has
     }
 

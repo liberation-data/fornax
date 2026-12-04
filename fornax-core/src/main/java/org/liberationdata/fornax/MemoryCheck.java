@@ -135,9 +135,10 @@ public final class MemoryCheck {
                     + gb(room.orElseThrow().total()) + " for it. Try a smaller model or quant");
             case NOT_NOW -> {
                 var r = room.orElseThrow();
-                String it = name + " needs at least " + gb(need.atLeast()) + " of memory, and " + gb(r.free()) + " is free now";
-                if (r.trust() == Memory.Trust.FIRM) throw new NotEnoughMemoryException(it + ". Close something that uses a lot, or try a smaller model or quant");
-                notice.accept(it + ", going by a figure that may read low here while a model's file is mapped, so it is loaded."
+                String it = name + " needs at least " + gb(need.atLeast()) + " of memory, and " + gb(r.free());
+                if (r.trust() == Memory.Trust.FIRM)
+                    throw new NotEnoughMemoryException(it + " is free now. Close something that uses a lot, or try a smaller model or quant");
+                notice.accept(it + " reads as free now, but that may read low while a model's file is mapped, so it is loaded anyway."
                         + " If it fails, close something that uses a lot, or try a smaller model or quant");
             }
             case JUST -> notice.accept(notice(name, need, parts, room.orElseThrow()));

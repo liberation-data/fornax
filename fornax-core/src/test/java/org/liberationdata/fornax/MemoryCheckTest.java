@@ -35,8 +35,8 @@ class MemoryCheckTest {
     /** A Mac's free memory reads low while a model's file is mapped: what isn't free now goes on, with a notice. */
     @Test void whereFreeMayReadLowWhatIsNotFreeNowIsANotice() {
         check(21, 25, new Memory.Room(20 * GB, 32 * GB).trusted(Memory.Trust.MAY_READ_LOW));
-        assertEquals(List.of("m.gguf needs at least 21.0 GB of memory, and 20.0 GB is free now, going by a figure that may read low here while"
-                + " a model's file is mapped, so it is loaded. If it fails, close something that uses a lot, or try a smaller model or quant"), said);
+        assertEquals(List.of("m.gguf needs at least 21.0 GB of memory, and 20.0 GB reads as free now, but that may read low while"
+                + " a model's file is mapped, so it is loaded anyway. If it fails, close something that uses a lot, or try a smaller model or quant"), said);
     }
 
     @Test void whereFreeMayReadLowWhatTheMachineCantHoldIsStillRefused() {
