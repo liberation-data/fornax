@@ -77,6 +77,9 @@ Before a command loads a model, it compares the model's size with the memory tha
 - **It can't fit:** a language model is refused when the layers it must put on the GPU are more than the machine has, or
   more than is free now. `--force` loads it anyway, and `FORNAX_MEMORY_CHECK=off` turns the check off. With `--gpu-layers`
   it isn't refused: layers on the CPU are read from the file as they're needed.
+- **On a Mac, more than is free now is a notice:** macOS counts the pages of a model file Metal has mapped as in use,
+  though it gives them up when they're wanted, so what reads as free may be less than a model can have. A model over
+  it is loaded, with a notice that says so; only one over all the Mac's memory is refused.
 - **It probably won't fit, or may not:** the command says so, with what its figure is made of, and goes on. "Probably won't"
   is for a language model whose GPU layers would fit, but are well over what is free once its estimated KV cache is added,
   and only for common architectures, where the estimate should be about what is allocated. "May not" is for anything closer or

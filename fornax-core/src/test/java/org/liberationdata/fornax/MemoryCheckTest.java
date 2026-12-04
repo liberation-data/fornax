@@ -32,6 +32,30 @@ class MemoryCheckTest {
         assertTrue(e.getMessage().startsWith("m.gguf needs at least 21.0 GB of memory, and 20.0 GB is free now"), e.getMessage());
     }
 
+    /** A Mac's free memory reads low while a model's file is mapped: what isn't free now goes on, with a notice. */
+    @Test void whereFreeMayReadLowWhatIsNotFreeNowIsANotice() {
+        check(21, 25, new Memory.Room(20 * GB, 32 * GB).trusted(Memory.Trust.MAY_READ_LOW));
+        assertEquals(List.of("m.gguf needs at least 21.0 GB of memory, and 20.0 GB is free now, going by a figure that may read low here while"
+                + " a model's file is mapped, so it is loaded. If it fails, close something that uses a lot, or try a smaller model or quant"), said);
+    }
+
+    @Test void whereFreeMayReadLowWhatTheMachineCantHoldIsStillRefused() {
+        assertThrows(ModelTooLargeException.class, () -> check(33, 40, new Memory.Room(20 * GB, 32 * GB).trusted(Memory.Trust.MAY_READ_LOW)));
+        assertEquals(List.of(), said);
+    }
+
+    /** It is the reader's word that decides, not the OS: a Mac's reader through the whole check, then the same room read as firm. */
+    @Test void theReadersTrustDecidesAndNotTheMachine() {
+        var mac = new MemoryReader(new MacMemory(java.util.Map.of("hw.memsize", 32 * GB, "kern.memorystatus_level", 50L)::get), GpuReader.UNIFIED);
+        var room = mac.room(true);
+        assertEquals(Memory.Trust.MAY_READ_LOW, room.orElseThrow().trust());
+        MemoryCheck.check("m.gguf", new Memory.Need(20 * GB, 20 * GB), new MemoryCheck.Parts("the parts", 0), room, said::add);
+        assertEquals(1, said.size());
+        var firm = MadeUp.unified(room.orElseThrow().trusted(Memory.Trust.FIRM)).room(true);
+        assertThrows(NotEnoughMemoryException.class,
+                () -> MemoryCheck.check("m.gguf", new Memory.Need(20 * GB, 20 * GB), new MemoryCheck.Parts("the parts", 0), firm, said::add));
+    }
+
     @Test void aGuessOnlySaysSo() {
         check(0, 100, new Memory.Room(20 * GB, 32 * GB, 10 * GB));
         assertEquals(List.of("m.gguf may not fit: it needs about 100.0 GB of memory (the parts), and 10.0 GB is free"), said);
@@ -194,27 +218,27 @@ class MemoryCheckTest {
 
     /** With a library that is a CPU build's, and then one that names a GPU runtime but may run on the CPU. */
     @Test void whatTheLibraryRunsOnDecides(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
-        org.junit.jupiter.api.Assumptions.assumeFalse(System.getProperty("os.name").startsWith("Windows"));   // no memory to read
+        var machine = MadeUp.unified(new Memory.Room(60 * GB, 64 * GB));
         var lib = dir.resolve("fake.so");
         var gguf = java.nio.file.Files.writeString(dir.resolve("m.gguf"), "not one");
         String setting = "fornax.fornax_fake.lib", allow = System.getProperty(GpuCheck.ALLOW_CPU);
         System.setProperty(setting, lib.toString());
         try {
             java.nio.file.Files.writeString(lib, "no runtime");
-            MemoryCheck.languageModel("fornax_fake", gguf, List.of(), -1, () -> 1L << 60, said::add);
+            MemoryCheck.languageModel("fornax_fake", gguf, List.of(), -1, () -> 1L << 60, said::add, machine);
             assertEquals(1, said.size());
             assertTrue(said.get(0).startsWith("m.gguf may not fit: it needs about 1152921504.6 GB"), said.get(0));
-            MemoryCheck.files("fornax_fake", "x", List.of(gguf), said::add);
+            MemoryCheck.files("fornax_fake", "x", List.of(gguf), said::add, machine);
             assertTrue(said.stream().noneMatch(s -> s.startsWith("couldn't")), said.toString());
             said.clear();
             var large = dir.resolve("large.gguf");
             try (var f = new java.io.RandomAccessFile(large.toFile(), "rw")) { f.setLength(1L << 43); }   // sparse: more than a machine has
-            MemoryCheck.files("fornax_fake", "x", List.of(large), said::add);
+            MemoryCheck.files("fornax_fake", "x", List.of(large), said::add, machine);
             assertTrue(said.get(0).startsWith("x may not fit: it needs about 8796.1 GB of memory (its files: some may be freed"), said.toString());
             java.nio.file.Files.writeString(lib, "libvulkan.so.1");
             System.setProperty(GpuCheck.ALLOW_CPU, "true");
             said.clear();
-            MemoryCheck.languageModel("fornax_fake", gguf, List.of(), -1, () -> 1L << 60, said::add);
+            MemoryCheck.languageModel("fornax_fake", gguf, List.of(), -1, () -> 1L << 60, said::add, machine);
             assertEquals(1, said.size());
             assertTrue(said.get(0).startsWith("couldn't check whether m.gguf fits"), said.get(0));
         } finally {
@@ -224,13 +248,13 @@ class MemoryCheckTest {
     }
 
     @Test void whatIsLoadedWithItCounts(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
-        org.junit.jupiter.api.Assumptions.assumeFalse(System.getProperty("os.name").startsWith("Windows"));
         var lib = java.nio.file.Files.writeString(dir.resolve("fake.so"), "no runtime");
         var gguf = java.nio.file.Files.write(dir.resolve("m.gguf"), new byte[100_000_000]);
         var mmproj = java.nio.file.Files.write(dir.resolve("mmproj.gguf"), new byte[200_000_000]);
         System.setProperty("fornax.fornax_fake.lib", lib.toString());
         try {
-            MemoryCheck.languageModel("fornax_fake", gguf, List.of(mmproj), -1, () -> 1_000_000 * GB, said::add);
+            var machine = MadeUp.unified(new Memory.Room(60 * GB, 64 * GB));
+            MemoryCheck.languageModel("fornax_fake", gguf, List.of(mmproj), -1, () -> 1_000_000 * GB, said::add, machine);
             assertTrue(said.get(0).startsWith("m.gguf may not fit: it needs about 1000000.3 GB of memory (weights 0.1 GB, with it 0.2 GB,"
                     + " KV cache 1000000.0 GB, estimated;"), said.get(0));
         } finally {
