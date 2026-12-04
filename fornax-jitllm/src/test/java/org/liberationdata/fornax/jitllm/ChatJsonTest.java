@@ -61,6 +61,26 @@ class ChatJsonTest {
         assertNull(ChatJson.parse(hi + "\"chat_template_kwargs\": {\"other\": 1}, \"reasoning_effort\": \"low\"}").thinking());
     }
 
+    /**
+     * reasoning_effort "none" or "minimal" turns thinking off, for an OpenAI client that can't send enable_thinking; an
+     * enable_thinking of the request's own, or in chat_template_kwargs, still wins, and other efforts leave it alone.
+     */
+    @Test void anEffortOfNoneOrMinimalTurnsThinkingOff() {
+        String hi = "{\"messages\": [{\"role\": \"user\", \"content\": \"hi\"}], ";
+        assertEquals(false, ChatJson.parse(hi + "\"reasoning_effort\": \"none\"}").thinking());
+        assertEquals(false, ChatJson.parse(hi + "\"reasoning_effort\": \"minimal\"}").thinking());
+        assertEquals(true, ChatJson.parse(hi + "\"reasoning_effort\": \"none\", \"enable_thinking\": true}").thinking());
+        assertEquals(true, ChatJson.parse(hi + "\"reasoning_effort\": \"minimal\", \"chat_template_kwargs\": {\"enable_thinking\": true}}").thinking());
+        for (String effort : List.of("low", "medium", "high"))
+            assertNull(ChatJson.parse(hi + "\"reasoning_effort\": \"" + effort + "\"}").thinking(), effort);
+        assertNull(ChatJson.parse(hi + "\"reasoning_effort\": 0}").thinking(), "not an effort");
+        // an enable_thinking that isn't a boolean says nothing: chat_template_kwargs', then the effort, decide
+        assertEquals(true, ChatJson.parse(hi + "\"enable_thinking\": \"yes\", \"chat_template_kwargs\": {\"enable_thinking\": true}, "
+                + "\"reasoning_effort\": \"none\"}").thinking());
+        assertEquals(false, ChatJson.parse(hi + "\"enable_thinking\": \"yes\", \"reasoning_effort\": \"none\"}").thinking());
+        assertEquals(false, ChatJson.parse(hi + "\"chat_template_kwargs\": \"off\", \"reasoning_effort\": \"none\"}").thinking());
+    }
+
     @Test void toolsThatMayNotBeCalledAreIgnored() {
         ChatJson.Request r = ChatJson.parse("{\"messages\": [{\"role\": \"user\", \"content\": \"hi\"}], "
                 + "\"tools\": [{\"type\": \"function\"}], \"tool_choice\": \"none\"}");

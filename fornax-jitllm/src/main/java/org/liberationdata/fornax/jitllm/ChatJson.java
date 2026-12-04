@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.jitllm;
 
 import org.liberationdata.fornax.Json;
+import org.liberationdata.fornax.llama.ChatThinking;
 import org.liberationdata.fornax.llama.LlamaModel.Message;
 import org.liberationdata.fornax.llama.LlamaModel.Options;
 import org.liberationdata.fornax.llama.LlamaModel.Result;
@@ -58,7 +59,8 @@ final class ChatJson {
      * An OpenAI chat completions request's messages and sampling, as fornax-server passes it on; what jitllm can't do
      * is refused. {@code min_p} and {@code top_k} are ignored: jitllm samples with temperature and top-p only. Of
      * {@code chat_template_kwargs} only {@code enable_thinking} is read (the request's own {@code enable_thinking}
-     * wins); its other variables and {@code reasoning_effort} are ignored. Without
+     * wins); its other variables are ignored. {@code reasoning_effort} "none" or "minimal" turns thinking off when
+     * neither gives {@code enable_thinking}, for an OpenAI client that can't send it; its other values are ignored. Without
      * {@code max_tokens} (or with 0 or less) a reply runs to the end of its turn or a full context, as with llama.cpp.
      */
     static Request parse(String json) {
@@ -85,15 +87,13 @@ final class ChatJson {
             messages.add(new Message(role, content(m.get("content"))));
         }
         Object max = req.get("max_completion_tokens") != null ? req.get("max_completion_tokens") : req.get("max_tokens");
-        Object thinking = req.get("enable_thinking");   // the request's own wins, as LlamaModel.chatJson has it
-        if (thinking == null) thinking = Json.get(req.get("chat_template_kwargs"), "enable_thinking");
         return new Request(messages,
                 max == null ? Integer.MAX_VALUE : clamp(number(max, "max_tokens")),   // 0 or less: none, as llama.cpp
                 req.get("temperature") == null ? Options.DEFAULT.temperature() : number(req.get("temperature"), "temperature").floatValue(),
                 req.get("top_p") == null ? 0f : number(req.get("top_p"), "top_p").floatValue(),
                 req.get("seed") == null ? -1 : number(req.get("seed"), "seed").longValue(),
                 stops(req.get("stop")),
-                thinking instanceof Boolean b ? b : null);
+                ChatThinking.of(req));
     }
 
     /**

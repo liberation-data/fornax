@@ -62,7 +62,8 @@ fornax server -m qwen3-4b -m qwen3-embedding-0.6b --engine jitllm
 does the same from Java. Every other kind of model the server runs (speech, images and so on) stays on its own engine.
 
 A reasoning model's thinking comes back as `reasoning_content`, as from llama.cpp, and `enable_thinking: false` (or
-`chat_template_kwargs: {"enable_thinking": false}`) turns it off for a model whose template allows that (Qwen3).
+`chat_template_kwargs: {"enable_thinking": false}`) turns it off for a model whose template allows that (Qwen3), as
+does `reasoning_effort` `none` or `minimal` when neither is given.
 
 ## What it doesn't cover
 
@@ -77,7 +78,7 @@ jitllm runs text in and text out. These stay with llama.cpp, and the server answ
 - `--gpu-layers`: jitllm runs every layer on the GPU
 - `--effort` in `fornax chat`: jitllm doesn't pass a reasoning effort on
 
-It samples with temperature and top-p: `min_p` and `top_k` are ignored, as are `reasoning_effort` (`Options.reasoningEffort` from Java) and
+It samples with temperature and top-p: `min_p` and `top_k` are ignored, as are `Options.reasoningEffort` from Java, `reasoning_effort` other than `none` and `minimal`, and
 any `chat_template_kwargs` but `enable_thinking`. From Java, a `Message` with images or audio is refused.
 
 An embedding model's context is at most 2048 tokens (less if `--ctx` is smaller). jitllm reserves its memory for the
