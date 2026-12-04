@@ -58,8 +58,8 @@ class DetectionGuide {
     void options() {
         // --8<-- [start:options]
         var options = GroundingDino.Options.defaults()      // keep 0.3 and up; one box of a label where boxes overlap by over 0.5
-                .withLabelThreshold("solar panel", 0.4f)    // a word the model is less sure of needs a higher score
-                .withMaxBoxShare(0.6f)                      // drop a box over 60% of the image: a guess, not a thing
+                .withLabelThreshold("shed", 0.45f)          // a word the model is less sure of needs a higher score
+                .withMaxBoxShare(0.5f)                      // drop a box over half the image: a guess, not a thing
                 .withCrossLabelIou(0.8f);                   // one thing found under two labels: keep the better
         // --8<-- [end:options]
     }

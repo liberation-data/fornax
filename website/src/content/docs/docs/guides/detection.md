@@ -97,8 +97,8 @@ off unless you turn them on:
 <!-- snippet: DetectionGuide#options -->
 ```java
 var options = GroundingDino.Options.defaults()      // keep 0.3 and up; one box of a label where boxes overlap by over 0.5
-        .withLabelThreshold("solar panel", 0.4f)    // a word the model is less sure of needs a higher score
-        .withMaxBoxShare(0.6f)                      // drop a box over 60% of the image: a guess, not a thing
+        .withLabelThreshold("shed", 0.45f)          // a word the model is less sure of needs a higher score
+        .withMaxBoxShare(0.5f)                      // drop a box over half the image: a guess, not a thing
         .withCrossLabelIou(0.8f);                   // one thing found under two labels: keep the better
 ```
 
@@ -186,7 +186,7 @@ visit or a phone call. Three local models read the photo, each named in the repo
    that follows a schema: the material, the condition, visible damage, and whether there are overhanging trees, a pool
    or solar panels.
 2. **Grounding DINO tiny, an object detector**, looks for `"roof"`, `"tree"`, `"swimming pool"` and `"solar panel"`,
-   with a higher threshold for solar panels, which it is less sure of, and no box over 60% of the photo.
+   with a higher threshold for solar panels, which it is less sure of, and no box that covers most of the photo.
 3. **SAM 2.1 tiny, a segmentation model**, outlines each box the demo keeps: one encoder run for the photo, one decoder
    run per box.
 
@@ -202,7 +202,7 @@ Some rules from building it that carry over to other uses:
   and the vision-language model said it is there. Where only one did, the box is drawn as possible, with no area.
 - **A miss is not absence.** When the detector finds no pool, the report says none was seen in the photo, not that
   there is none: a pool can be under shade, cover or cloud.
-- **Check where a thing is, not just that it's there.** Solar panels count only where at least 80% of their outline lies
+- **Check where a thing is, not just that it's there.** Solar panels count only where their outline lies mostly
   on the property's roof (`panels.shareCoveredBy(roof)`), so a neighbour's panels, or a white car, aren't counted.
 - **Round to what the photo can tell.** Areas are given as "about" so much, to 1 m² under 20 m², to 5 m² under
   100 m², and to 10 m² above that.
