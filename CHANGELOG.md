@@ -18,6 +18,8 @@
 - Catalogue models are pinned to a commit, so a download is the same file every time: each file is checked against the
   sha256 it has at that commit. The file already in the cache from an earlier commit of the repo, with that hash, isn't
   downloaded again. `ModelSet.Source` takes the hash as a fourth argument (`pinned()` says whether it has both).
+- On Windows, natives built on a machine with AMX: freeing a model no longer corrupts the heap (#202). Seen in llama.cpp;
+  the other engines have the same code and the same fix.
 
 ## 0.3.3 (2026-12-04)
 
