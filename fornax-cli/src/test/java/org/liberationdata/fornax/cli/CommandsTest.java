@@ -100,7 +100,7 @@ class CommandsTest {
         Path png = tmp.resolve("a.png");
         ImageIO.write(new BufferedImage(16, 16, BufferedImage.TYPE_INT_RGB), "png", png.toFile());
         assertEquals(1, run("see", "qwen3-4b", png.toString()));
-        assertTrue(err.toString().contains("qwen3-4b is a chat model; see takes a vision model: qwen3-vl-4b"), err.toString());
+        assertTrue(err.toString().contains("qwen3-4b is a chat model; see takes a vision-language model: qwen3-vl-4b"), err.toString());
         assertEquals(1, run("chat", "flux2-klein", "hello"));
         assertTrue(err.toString().contains("flux2-klein is an image model; chat takes a chat model"), err.toString());
         assertEquals(1, run("test", "kokoro"));
@@ -310,7 +310,7 @@ class CommandsTest {
         assertEquals(1, run("server", "-m", "sam2.1-tiny", "--port", "0"));
         assertTrue(err.toString().contains("sam2.1-tiny is a segmentation model; fornax server serves"), err.toString());
         assertEquals(1, run("server", "-m", "grounding-dino-tiny", "--port", "0"));
-        assertTrue(err.toString().contains("grounding-dino-tiny is a detection model; fornax server serves"), err.toString());
+        assertTrue(err.toString().contains("grounding-dino-tiny is an object detector; fornax server serves"), err.toString());
         assertEquals(1, run("server", "--host", "no-such-host.invalid", "--port", "0"));
         assertTrue(err.toString().contains("no such address"), err.toString());
     }
@@ -338,7 +338,7 @@ class CommandsTest {
         try {
             e = assertThrows(Main.Failure.class, () -> Server.run(args(Set.of("model", "port", "engine"), "--model",
                     "qwen3-vl-4b", "--engine", "jitllm", "--port", "0"), hub, System.out, System.err));
-            assertTrue(e.getMessage().contains("qwen3-vl-4b is a vision model"), e.getMessage());
+            assertTrue(e.getMessage().contains("qwen3-vl-4b is a vision-language model"), e.getMessage());
         } finally {
             if (before == null) System.clearProperty("fornax.tornadovm.home"); else System.setProperty("fornax.tornadovm.home", before);
         }
@@ -351,15 +351,15 @@ class CommandsTest {
         assertEquals(2, run("chat", "qwen3-4b", "hi", "--engine", "vllm"));
         assertTrue(err.toString().contains("--engine must be llama.cpp or jitllm, not vllm"), err.toString());
         assertEquals(1, run("chat", "qwen3-vl-4b", "hi", "--engine", "jitllm"));
-        assertTrue(err.toString().contains("qwen3-vl-4b is a vision model"), err.toString());
+        assertTrue(err.toString().contains("qwen3-vl-4b is a vision-language model"), err.toString());
         assertEquals(2, run("server", "--engine", "jitllm", "--parallel", "2", "--ctx", "2048"));
         assertTrue(err.toString().contains("--parallel is for llama.cpp"), err.toString());
         String before = System.getProperty("fornax.tornadovm.home");
         System.setProperty("fornax.tornadovm.home", tmp.resolve("no-sdk").toString());
         try {
-            // a vision model is refused for what it is, not for the SDK, which it wouldn't need on llama.cpp either
+            // a vision-language model is refused for what it is, not for the SDK, which it wouldn't need on llama.cpp either
             assertEquals(1, run("chat", "qwen3-vl-4b", "hi", "--engine", "jitllm"));
-            assertTrue(err.toString().contains("qwen3-vl-4b is a vision model"), err.toString());
+            assertTrue(err.toString().contains("qwen3-vl-4b is a vision-language model"), err.toString());
             // a model by reference would be downloaded first: the missing SDK is said before that
             assertEquals(1, run("chat", "someone/model-GGUF:Q4_K_M", "hi", "--engine", "jitllm"));
             assertTrue(err.toString().contains("has no tornado-argfile"), err.toString());

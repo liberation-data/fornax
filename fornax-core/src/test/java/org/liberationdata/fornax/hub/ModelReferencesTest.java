@@ -138,7 +138,7 @@ class ModelReferencesTest {
         var e = assertThrows(IllegalArgumentException.class, () -> ModelReferences.set("yue", SONGS, "acestep.cpp", hub(songs())));
         assertEquals("yue is a song model (yue2.cpp); AceStepModel loads ACE-Step song models", e.getMessage());
         e = assertThrows(IllegalArgumentException.class, () -> ModelReferences.set("tiny", SONGS, null, hub(songs())));
-        assertEquals("tiny is a transcription model (whisper.cpp); AceStepModel loads ACE-Step song models", e.getMessage());
+        assertEquals("tiny is a speech-to-text model (whisper.cpp); AceStepModel loads ACE-Step song models", e.getMessage());
         assertEquals(0, fake.heads.get());
         assertTrue(fake.gets.isEmpty());
     }
