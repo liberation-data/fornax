@@ -1,4 +1,4 @@
-package org.liberationdata.fornax.studio;
+package org.liberationdata.fornax.hub;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -11,14 +11,15 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-class GgufHeaderTest {
+public class GgufHeaderTest {
     @TempDir Path dir;
 
     /** A GGUF header (no tensors) with the given metadata, as llama.cpp's gguf writer lays it out. */
-    static byte[] gguf(Object... keysAndValues) {
+    public static byte[] gguf(Object... keysAndValues) {
         var out = new ByteArrayOutputStream();
         out.writeBytes("GGUF".getBytes(StandardCharsets.US_ASCII));
         out.writeBytes(le(4).putInt(3).array());
@@ -30,6 +31,7 @@ class GgufHeaderTest {
                 case Boolean b -> { out.writeBytes(le(4).putInt(7).array()); out.write(b ? 1 : 0); }
                 case String s -> { out.writeBytes(le(4).putInt(8).array()); string(out, s); }
                 case Integer n -> { out.writeBytes(le(4).putInt(5).array()); out.writeBytes(le(4).putInt(n).array()); }
+                case Long n -> { out.writeBytes(le(4).putInt(4).array()); out.writeBytes(le(4).putInt(n.intValue()).array()); }   // a uint32
                 case String[] a -> {   // an array of strings, as a tokenizer's vocabulary is
                     out.writeBytes(le(4).putInt(9).array());
                     out.writeBytes(le(4).putInt(8).array());
@@ -60,6 +62,29 @@ class GgufHeaderTest {
         Path p = dir.resolve(name);
         Files.write(p, bytes);
         return p;
+    }
+
+    /**
+     * Pooling types as llama.cpp's converter writes them (a uint32), from the headers of Qwen3-Embedding 0.6B (last
+     * token), embeddinggemma-2 (mean), Qwen3-Reranker (rank), Kokoro (none) and Qwen3 0.6B (none written).
+     */
+    @Test void anEmbeddingModelIsToldByItsPoolingType() throws Exception {
+        assertEquals(Optional.of(true), GgufHeader.embedding(write("qwen3-embedding.gguf",
+                gguf("general.architecture", "qwen3", "qwen3.pooling_type", 3L))));
+        assertEquals(Optional.of(true), GgufHeader.embedding(write("embeddinggemma.gguf",
+                gguf("general.architecture", "gemma-embedding2", "gemma-embedding2.pooling_type", 1L))));
+        assertEquals(Optional.of(true), GgufHeader.embedding(write("bge.gguf",   // CLS, written as an int32 by some tools
+                gguf("general.architecture", "bert", "bert.pooling_type", 2))));
+        assertEquals(Optional.of(false), GgufHeader.embedding(write("reranker.gguf",
+                gguf("general.architecture", "qwen3", "qwen3.pooling_type", 4L, "qwen3.classifier.output_labels", new String[] {"yes", "no"}))));
+        assertEquals(Optional.of(false), GgufHeader.embedding(write("kokoro.gguf",
+                gguf("general.architecture", "kokoro", "kokoro.pooling_type", 0L))));
+        assertEquals(Optional.empty(), GgufHeader.embedding(write("qwen3.gguf", gguf("general.architecture", "qwen3", "general.type", "model"))));
+        // another architecture's key isn't this model's
+        assertEquals(Optional.empty(), GgufHeader.embedding(write("odd.gguf", gguf("general.architecture", "qwen3", "bert.pooling_type", 1L))));
+        assertEquals(Optional.empty(), GgufHeader.embedding(write("none.gguf", gguf("qwen3.pooling_type", 3L))));   // no architecture
+        assertEquals(Optional.empty(), GgufHeader.embedding(write("text.gguf", "not a gguf".getBytes(StandardCharsets.US_ASCII))));
+        assertEquals(Optional.empty(), GgufHeader.embedding(dir.resolve("missing.gguf")));
     }
 
     @Test void readsScalarsAndStringsPastArrays() throws Exception {

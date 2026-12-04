@@ -1,4 +1,4 @@
-package org.liberationdata.fornax.studio;
+package org.liberationdata.fornax.hub;
 
 import java.io.BufferedInputStream;
 import java.io.DataInputStream;
@@ -10,13 +10,15 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
  * A GGUF file's metadata, read from its header without loading the model: the scalar and string values by key
- * (arrays, such as a tokenizer's vocabulary, are skipped). Enough to tell what a file is, as {@link #onlySpeech} does.
+ * (arrays, such as a tokenizer's vocabulary, are skipped). Enough to tell what a file is, as {@link #onlySpeech} and
+ * {@link #embedding} do.
  */
-final class GgufHeader {
+public final class GgufHeader {
     private GgufHeader() {}
 
     // GGUF value types (gguf.h): their sizes in bytes, or 0 for a string (8) or an array (9).
@@ -26,7 +28,7 @@ final class GgufHeader {
     private static final long MAX_STRING = 1 << 20;
 
     /** The file's scalar and string metadata by key: none if it isn't a GGUF, what comes before any damage if it is. */
-    static Map<String, Object> read(Path file) {
+    public static Map<String, Object> read(Path file) {
         Map<String, Object> out = new LinkedHashMap<>();
         try (var in = new DataInputStream(new BufferedInputStream(Files.newInputStream(file), 1 << 16))) {
             byte[] magic = in.readNBytes(4);
@@ -64,13 +66,30 @@ final class GgufHeader {
      * chats. A projector with audio alone names its type {@code clip.projector_type}; one with several modalities names
      * each, as {@code clip.audio.projector_type}.
      */
-    static boolean onlySpeech(Path mmproj) {
+    public static boolean onlySpeech(Path mmproj) {
         Map<String, Object> h = read(mmproj);
         if (Boolean.TRUE.equals(h.get("clip.has_gen_audio_encoder")))
             return !CHATTY_VOICES.contains(String.valueOf(h.get("clip.gen.audio.projector_type")));
         Object hears = h.getOrDefault("clip.audio.projector_type", h.get("clip.projector_type"));
         return Boolean.TRUE.equals(h.get("clip.has_audio_encoder")) && !Boolean.TRUE.equals(h.get("clip.has_vision_encoder"))
                 && TRANSCRIBERS.contains(String.valueOf(hears));
+    }
+
+    // llama.h's pooling types that make one vector of a text: mean, CLS and last token. Not none (0, a model that pools
+    // nothing, as Kokoro's header says) or rank (4, a reranker's score).
+    private static final Set<Long> EMBEDDING_POOLING = Set.of(1L, 2L, 3L);
+
+    /**
+     * Whether a GGUF is an embedding model, by its header rather than its name: the pooling type its architecture
+     * gives ({@code qwen3.pooling_type}). llama.cpp's converter writes one for embedding models (mean, CLS or last
+     * token), for rerankers (rank) and for some speech models (none); a chat model has none. So a header with an
+     * embedding pooling type says yes, one with another says no, and one without (or a file that can't be read as a
+     * GGUF) says nothing, for the caller to decide some other way.
+     */
+    public static Optional<Boolean> embedding(Path gguf) {
+        Map<String, Object> h = read(gguf);
+        Object pooling = h.get(h.get("general.architecture") + ".pooling_type");
+        return pooling instanceof Number n ? Optional.of(EMBEDDING_POOLING.contains(n.longValue())) : Optional.empty();
     }
 
     private static Object readValue(DataInputStream in, int type) throws IOException {

@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -162,6 +163,21 @@ class FetchTest {
         var hub = builder().endpoint(java.net.URI.create("http://hub.invalid")).httpClient(viaProxy).build();
         assertEquals("m-Q8_0.gguf", hub.resolve(ModelRef.parse(REPO + ":Q8_0")).parts().get(0).primary().file());
         assertEquals(List.of(REPO + "@main"), fake.listings);
+    }
+
+    /** A reference's file from the cache, for a header to be read without downloading: none until it's there. */
+    @Test void cachedFindsADownloadedReferenceWithoutTheHub() throws Exception {
+        var offline = builder().offline(true).build();
+        assertEquals(Optional.empty(), offline.cached(ModelRef.parse(REPO + ":Q8_0")));
+        Path got = hub().fetch(REPO + ":Q8_0", PullListener.NONE).get("gguf");
+        int listings = fake.listings.size();
+        assertEquals(Optional.of(got), offline.cached(ModelRef.parse(REPO + ":Q8_0")));
+        assertEquals(Optional.of(got), offline.cached(ModelRef.parse(REPO + "@" + FakeHub.commit(REPO) + ":Q8_0")));
+        assertEquals(Optional.empty(), offline.cached(ModelRef.parse(REPO + ":Q4_K_M")), "another quant isn't here");
+        assertEquals(Optional.empty(), offline.cached(ModelRef.parse(REPO + "@main:Q8_0")), "a branch needs the Hub to name its commit");
+        hub().fetch(REPO + ":Q4_K_M", PullListener.NONE);
+        assertEquals(Optional.empty(), offline.cached(ModelRef.parse(REPO)), "a tag that picks several files names none");
+        assertEquals(listings + 1, fake.listings.size(), "only the second fetch listed");
     }
 
     @Test void offlineWithNothingCachedSaysSo() {

@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.studio;
 
+import org.liberationdata.fornax.hub.GgufHeaderTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;

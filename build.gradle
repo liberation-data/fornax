@@ -404,6 +404,7 @@ project(':fornax-demucs') {
 
 project(':fornax-server') {
     dependencies {
+        testImplementation project(':fornax-core').sourceSets.test.output   // GgufHeaderTest.gguf, to write test headers
         api project(':fornax-llama')
         implementation project(':fornax-jitllm')
         implementation project(':fornax-sd')
@@ -558,6 +559,7 @@ tasks.register('testOnMac', Exec) {
 project(':fornax-studio-server') {
     apply plugin: 'application'
     dependencies {
+        testImplementation project(':fornax-core').sourceSets.test.output   // GgufHeaderTest.gguf, to write test headers
         implementation project(':fornax-llama')
         implementation project(':fornax-sd')
         implementation project(':fornax-acestep')

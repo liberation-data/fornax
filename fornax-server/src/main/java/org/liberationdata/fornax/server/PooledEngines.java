@@ -3,6 +3,7 @@ package org.liberationdata.fornax.server;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.ModelPool;
 import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.GgufHeader;
 import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelRef;
@@ -26,6 +27,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -68,6 +70,8 @@ final class PooledEngines implements Engines {
     private final Consumer<String> log;
     private final boolean allowDownloads;
     private final Map<String, Found> found = new java.util.concurrent.ConcurrentHashMap<>();
+    /** The use a model's own file gave, by name, once the file is here: it doesn't change after. */
+    private final Map<String, Use> read = new java.util.concurrent.ConcurrentHashMap<>();
     private final boolean jitllm;   // language and embedding models run on jitllm, not llama.cpp
 
     /** A model name, found: its key in the pool, its files by role, and its catalogue set (null for a file or reference). */
@@ -102,21 +106,42 @@ final class PooledEngines implements Engines {
         this.log = log;
     }
 
-    /** Loads (downloading first if need be) each model the server was started with, for what its name says it is. */
+    /** Loads (downloading first if need be) each model the server was started with, for what {@link #use} says it is. */
     void warm() {
         for (String name : configured) {
             Use use = use(name);
             // a model this server's engine can't run fails now, before it is downloaded, not on every request
             if (use == Use.CHAT) check(find(name, use, false), false);
             Found f = find(name, use, true);
+            Use now = use(name);   // a reference downloaded just now has a header to read, which may say otherwise
+            if (now != use) f = find(name, use = now, true);
             long t0 = System.nanoTime();
             lease(f).close();   // loaded, and left in the pool
             log.accept(String.format(Locale.ROOT, "loaded %s in %.1fs", f.id(), (System.nanoTime() - t0) / 1e9));
         }
     }
 
-    /** What a model the server is started with is for: its catalogue kind, else embeddings for a name that says so, else chat. */
-    static Use use(String name) {
+    /**
+     * What a model the server is started with is for, as {@link #use(String, Optional)} says with the GGUF it names
+     * when that is here to read: a path, or a reference already in the cache.
+     */
+    Use use(String name) {
+        Use known = read.get(name);
+        if (known != null) return known;
+        Optional<Path> gguf = ModelCatalog.byName(name).isPresent() ? Optional.empty()
+                : ModelReferences.isPath(name) ? Optional.of(Path.of(name))
+                : ModelRef.tryParse(name).flatMap(hub::cached);
+        Use use = use(name, gguf);
+        if (gguf.isPresent()) read.put(name, use);   // until it is downloaded, the name decides, and may be wrong
+        return use;
+    }
+
+    /**
+     * What a model is for: its catalogue kind; else, for a GGUF, embeddings or chat as its header's pooling type says
+     * ({@link GgufHeader#embedding}); else, when there's no header to read or it doesn't say, embeddings for a name
+     * that says so, else chat.
+     */
+    static Use use(String name, Optional<Path> gguf) {
         var set = ModelCatalog.byName(name);
         if (set.isPresent()) return switch (set.get().kind()) {
             case IMAGE -> Use.IMAGE;
@@ -124,6 +149,8 @@ final class PooledEngines implements Engines {
             case TRANSCRIPTION -> Use.TRANSCRIPTION;
             default -> Use.CHAT;
         };
+        var embedding = gguf.flatMap(GgufHeader::embedding);
+        if (embedding.isPresent()) return embedding.get() ? Use.EMBED : Use.CHAT;
         String lower = name.toLowerCase(Locale.ROOT);
         if (lower.contains("embed")) return Use.EMBED;
         if (lower.contains("whisper") && !lower.endsWith(".gguf")) return Use.TRANSCRIPTION;
