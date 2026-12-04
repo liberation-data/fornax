@@ -47,7 +47,13 @@ public final class WordPiece {
     /** Reads a tokenizer.json; it must be the uncased BERT configuration this class implements. */
     @SuppressWarnings("unchecked")
     public static WordPiece fromTokenizerJson(Path file) throws IOException {
-        var doc = (Map<String, Object>) Json.parse(Files.readString(file));
+        return fromTokenizerJson(Files.readString(file));
+    }
+
+    /** As {@link #fromTokenizerJson(Path)}, from the file's text. */
+    @SuppressWarnings("unchecked")
+    public static WordPiece fromTokenizerJson(String json) {
+        var doc = (Map<String, Object>) Json.parse(json);
         var normalizer = (Map<String, Object>) doc.get("normalizer");
         var pre = (Map<String, Object>) doc.get("pre_tokenizer");
         var model = (Map<String, Object>) doc.get("model");

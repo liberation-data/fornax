@@ -3,6 +3,7 @@ package org.liberationdata.fornax.sd;
 import org.liberationdata.fornax.NativeLibrary;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.Call;
+import org.liberationdata.fornax.GreyLevels;
 import org.liberationdata.fornax.ModelThread;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelReferences;
@@ -587,7 +588,7 @@ public final class DiffusionModel implements AutoCloseable {
     }
 
     static MemorySegment toTensor(BufferedImage img, Arena a) throws Throwable {
-        return u8Tensor(rgb(img), 3, img.getWidth(), img.getHeight(), a);
+        return u8Tensor(GreyLevels.rgb(img), 3, img.getWidth(), img.getHeight(), a);
     }
 
     /** A mask as one grey channel, the way sd-cli loads one (stb_image's luma, (77 R + 150 G + 29 B) / 256). */
@@ -595,23 +596,8 @@ public final class DiffusionModel implements AutoCloseable {
         return u8Tensor(grey(img), 1, img.getWidth(), img.getHeight(), a);
     }
 
-    /** Interleaved RGB rows; a grey image's level goes to all three channels. */
-    static byte[] rgb(BufferedImage img) {
-        int w = img.getWidth(), h = img.getHeight();
-        byte[] px = new byte[w * h * 3];
-        byte[] levels = greyLevels(img);
-        for (int y = 0; y < h; y++)
-            for (int x = 0; x < w; x++) {
-                int i = (y * w + x) * 3;
-                if (levels != null) { px[i] = px[i + 1] = px[i + 2] = levels[y * w + x]; continue; }
-                int rgb = img.getRGB(x, y);
-                px[i] = (byte) (rgb >> 16); px[i + 1] = (byte) (rgb >> 8); px[i + 2] = (byte) rgb;
-            }
-        return px;
-    }
-
     static byte[] grey(BufferedImage img) {
-        byte[] levels = greyLevels(img);
+        byte[] levels = GreyLevels.of(img);
         if (levels != null) return levels;
         int w = img.getWidth(), h = img.getHeight();
         byte[] px = new byte[w * h];
@@ -619,24 +605,6 @@ public final class DiffusionModel implements AutoCloseable {
             for (int x = 0; x < w; x++) {
                 int rgb = img.getRGB(x, y);
                 px[y * w + x] = (byte) ((((rgb >> 16) & 0xff) * 77 + ((rgb >> 8) & 0xff) * 150 + (rgb & 0xff) * 29) >> 8);
-            }
-        return px;
-    }
-
-    /**
-     * A grey image's stored levels as 8 bits (16-bit ones keep the high byte, as stb_image does), or null for any
-     * other image. Not getRGB: ImageIO reads a greyscale PNG as linear grey, and getRGB converts that to sRGB (100
-     * becomes 168), which would move a mask's 0.5 threshold and brighten a depth hint compared with sd-cli.
-     */
-    static byte[] greyLevels(BufferedImage img) {
-        if (img.getColorModel().getColorSpace().getType() != java.awt.color.ColorSpace.TYPE_GRAY) return null;
-        int bits = img.getColorModel().getComponentSize(0), w = img.getWidth(), h = img.getHeight();
-        var raster = img.getRaster();
-        byte[] px = new byte[w * h];
-        for (int y = 0; y < h; y++)
-            for (int x = 0; x < w; x++) {
-                int s = raster.getSample(x, y, 0);
-                px[y * w + x] = (byte) (bits >= 8 ? s >> (bits - 8) : s * 255 / ((1 << bits) - 1));
             }
         return px;
     }

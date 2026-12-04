@@ -17,7 +17,8 @@ import java.util.Optional;
  * @param title   a name for people, such as {@code "FLUX.2 [klein] base 4B"}
  * @param engine  the native engine that runs it, such as {@code "stable-diffusion.cpp"}
  * @param parts   its files, in the order the engine is given them
- * @param license the weights' license, where it limits what may be done with them or what they make; null otherwise
+ * @param license the weights' license, where it limits what may be done with them or what they make, or where the repo
+ *                they come from states none of its own (a conversion); null otherwise
  * @param gated   whether a repo it comes from asks you to accept its terms first, so pulling it needs a token
  * @param aliases other names it is known by (Fornax Studio's ids, such as {@code "image:flux2-klein"})
  */
@@ -25,7 +26,7 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
                        boolean gated, List<String> aliases) {
 
     /** What a model makes. */
-    public enum Kind { CHAT, VISION, SPEECH, TRANSCRIPTION, IMAGE, SONG, VIDEO }
+    public enum Kind { CHAT, VISION, SPEECH, TRANSCRIPTION, IMAGE, SONG, VIDEO, DETECTION, SEGMENTATION }
 
     /**
      * Where a file comes from: a path in a Hugging Face repo at a revision (a branch, tag or commit; usually

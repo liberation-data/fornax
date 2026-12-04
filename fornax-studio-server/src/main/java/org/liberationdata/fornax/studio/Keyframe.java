@@ -66,7 +66,7 @@ final class Keyframe {
     }
 
     /**
-     * A row as ARGB. A grey one's levels as they are stored, as the engine takes them (DiffusionModel.greyLevels):
+     * A row as ARGB. A grey one's levels as they are stored, as the engine takes them (GreyLevels):
      * getRGB takes them for linear light, and would make the picture lighter.
      */
     private static int[] pixels(BufferedImage img, int y) {

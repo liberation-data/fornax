@@ -55,6 +55,15 @@ public final class ModelCatalog {
     private static final At WHISPER = new At("ggerganov/whisper.cpp", "5359861c739e955e79d9a303bcbc70fb988958b1");
     private static final At QWEN3_ASR_0_6B = new At("ggml-org/Qwen3-ASR-0.6B-GGUF", "b98bf4381df3b400b929dcaff0dc83b6dafe221b");
     private static final At QWEN3_ASR_1_7B = new At("ggml-org/Qwen3-ASR-1.7B-GGUF", "3b2c29585c2180452ccb14d3b6b58127f352400d");
+    private static final At GROUNDING_DINO_TINY = new At("onnx-community/grounding-dino-tiny-ONNX", "ff690b0a8050566c290287545bd059350f3e9096");
+    private static final At SAM2_1_TINY = new At("onnx-community/sam2.1-hiera-tiny-ONNX", "814a066640debee5a91e70aa401fb8e17e030503");
+    private static final At SAM2_1_SMALL = new At("onnx-community/sam2.1-hiera-small-ONNX", "a7df49d8de14b9d2e4504d1687b0d568f905fd8d");
+
+    /**
+     * The ONNX vision models' license: onnx-community's conversions state none of their own, so it is the original
+     * models' (IDEA-Research's Grounding DINO, Meta's SAM 2.1), and the conversion's repo and commit are the source.
+     */
+    public static final String ONNX_COMMUNITY_LICENSE = "Apache-2.0, the original model's (this is onnx-community's ONNX conversion)";
     private static final At FLUX2_KLEIN = new At("black-forest-labs/FLUX.2-klein-base-4b-fp8", "103db268c10d4d3921101b46057671f9ac460da6");
     private static final At FLUX2_DEV = new At("Comfy-Org/flux2-dev", "9630c1b4b6e690497ae0c19bb6b1b35d4ebedcb7");
     private static final At Z_IMAGE = new At("Comfy-Org/z_image_turbo", "6fc90a3b1b653e935a0d175e260736de25b84df5");
@@ -121,6 +130,18 @@ public final class ModelCatalog {
      * from. Qwen-Image-Edit needs one ({@link #needsRefImage}); FLUX.2 [klein] may have them. Others draw from the prompt alone.
      */
     public static boolean takesRefImages(ModelSet m) { return needsRefImage(m) || m.id().equals("flux2-klein"); }
+
+    /**
+     * Whether fornax server's OpenAI-compatible API has an endpoint for this kind (chat, embeddings, images, speech,
+     * transcriptions). Songs, video, detection and segmentation have none, so the server neither lists nor loads them,
+     * and {@code fornax server} refuses one before downloading it; they run from Java.
+     */
+    public static boolean hasServerEndpoint(Kind kind) {
+        return switch (kind) {
+            case CHAT, VISION, SPEECH, TRANSCRIPTION, IMAGE -> true;
+            case SONG, VIDEO, DETECTION, SEGMENTATION -> false;
+        };
+    }
 
     private static boolean distilled(ModelSet m) { return m.id().equals("z-image-turbo") || m.id().equals("ernie-image-turbo"); }
 
@@ -242,6 +263,23 @@ public final class ModelCatalog {
                             "eb5a71fe4068ee87ccdb1c3aa635e547ca76bd2d30ae20ae889f2c325c0677e8"))
                     .withGated(true).withAliases("video:ltx-2.5-" + variant));
         }
+        // detection and segmentation (ONNX Runtime): fornax-onnx's VisionWeights. Full precision: what the eval checked
+        l.add(ModelSet.of("grounding-dino-tiny", Kind.DETECTION, "Grounding DINO tiny", "onnxruntime",
+                GROUNDING_DINO_TINY.part("model", "onnx/model.onnx", "267c8b00d269dc2dda0d8592812d3027abd5fb59f1cabf8e3d56f8fdf07f68ec"),
+                GROUNDING_DINO_TINY.part("tokenizer", "tokenizer.json", "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"))
+                .withLicense(ONNX_COMMUNITY_LICENSE));
+        l.add(ModelSet.of("sam2.1-tiny", Kind.SEGMENTATION, "SAM 2.1 tiny", "onnxruntime",
+                SAM2_1_TINY.part("encoder", "onnx/vision_encoder.onnx", "4f30aacd3aaefbca81a0b7fe4c1fc96345570ea0a6f80ced599493d1b3be2e8c"),
+                SAM2_1_TINY.part("encoder data", "onnx/vision_encoder.onnx_data", "e83df9866a5afe68ea7f0f721f18f65137fc3acbf0da1c74e946d363e09c69cc"),
+                SAM2_1_TINY.part("decoder", "onnx/prompt_encoder_mask_decoder.onnx", "874414704c5d686db7d206a35f6e15d26563d50c8c4468fccc6739bd7e491dcf"),
+                SAM2_1_TINY.part("decoder data", "onnx/prompt_encoder_mask_decoder.onnx_data", "e9874d900dd4134ed60eab1e97910327c2419e0b2954485d8fd6e7f1a1470f47"))
+                .withLicense(ONNX_COMMUNITY_LICENSE));
+        l.add(ModelSet.of("sam2.1-small", Kind.SEGMENTATION, "SAM 2.1 small", "onnxruntime",
+                SAM2_1_SMALL.part("encoder", "onnx/vision_encoder.onnx", "aacf1f7137bb6fffcf6bf166abcfabe28f57a76059254f3fb611c4a64a208119"),
+                SAM2_1_SMALL.part("encoder data", "onnx/vision_encoder.onnx_data", "260fd1f0a34e72a3dc79a739e563b4facc0ba75504818b433a1f808e66637456"),
+                SAM2_1_SMALL.part("decoder", "onnx/prompt_encoder_mask_decoder.onnx", "079c59b261f723ff5c6a125e69b0170a957b21c58738c28d2b0394ecd0587d7f"),
+                SAM2_1_SMALL.part("decoder data", "onnx/prompt_encoder_mask_decoder.onnx_data", "f9e59a584ab8ced21fa812c211bc01084204db1c9e92a5ef4fb3a49972b4e864"))
+                .withLicense(ONNX_COMMUNITY_LICENSE));
         return List.copyOf(l);
     }
 }

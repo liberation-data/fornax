@@ -247,6 +247,24 @@ class PooledEnginesTest {
         }
     }
 
+    /** Detection and segmentation models run from Java (fornax-onnx); downloaded, the server doesn't list them. */
+    @Test void aDownloadedDetectionOrSegmentationModelIsNotListed() throws Exception {
+        for (String id : List.of("grounding-dino-tiny", "sam2.1-tiny")) {
+            var set = ModelCatalog.require(id);
+            for (var part : set.parts()) {
+                var src = part.primary();
+                Path file = dir.resolve("hf/models--" + src.repo().replace("/", "--") + "/snapshots/" + src.revision()).resolve(src.file());
+                Files.createDirectories(file.getParent());
+                Files.writeString(file, "x");
+            }
+            assertTrue(hub().status(set).available(), id);
+        }
+        try (var e = engines(false)) {
+            assertTrue(e.models().stream().noneMatch(m -> m.id().equals("grounding-dino-tiny") || m.id().startsWith("sam2")),
+                    e.models().toString());
+        }
+    }
+
     /** A catalogue alias or the embedding model's name in another case is the same model, not a second one loaded. */
     @Test void aNameInAnotherCaseIsTheSameModel() {
         try (var e = engines(true, "QWEN3-EMBEDDING-0.6B", "Qwen3-4B")) {

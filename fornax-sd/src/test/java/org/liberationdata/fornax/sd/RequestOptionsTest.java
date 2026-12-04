@@ -166,7 +166,7 @@ class RequestOptionsTest {
         javax.imageio.ImageIO.write(g, "png", png);
         var read = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(png.toByteArray()));
         for (BufferedImage img : List.of(g, read)) {
-            byte[] grey = DiffusionModel.grey(img), rgb = DiffusionModel.rgb(img);
+            byte[] grey = DiffusionModel.grey(img), rgb = org.liberationdata.fornax.GreyLevels.rgb(img);
             assertEquals(100, grey[0] & 0xff);
             assertEquals(200, grey[1] & 0xff);
             for (int c = 0; c < 3; c++) {

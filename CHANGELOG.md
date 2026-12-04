@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- The catalogue has detection and segmentation models, for ONNX Runtime: `grounding-dino-tiny` (`Kind.DETECTION`), and
+  `sam2.1-tiny` and `sam2.1-small` (`Kind.SEGMENTATION`). `fornax pull` fetches them; `fornax server` neither serves
+  nor lists them (`ModelCatalog.hasServerEndpoint(kind)` says which kinds it does). A `switch` over `ModelSet.Kind`
+  with no `default` needs cases for the two new kinds.
+- `fornax-onnx` detects and segments: `GroundingDino` finds what a list of labels names in an image (a `Detection`: label,
+  score and `Box` each), and `Sam2` masks what a box holds (a `Mask`, which gives areas in square metres and how much of
+  one mask another covers). Both open from `VisionWeights`, their files checked against the catalogue's pins
+  (`downloaded()` and `downloadCommand()` as other engines' weights have them); `Rgb` decodes an image within `Limits`
+  and prepares it as Hugging Face's processors do. `OnnxModel.read` reads a small pinned file, and
+  `WordPiece.fromTokenizerJson` takes a tokenizer's text. fornax-core's `GreyLevels` reads a grey image's stored levels
+  (16-bit ones by their high byte), and an image's RGB bytes with them, for `Rgb` and fornax-sd alike.
 - On a Mac, a language model that needs more than reads as free now is loaded with a notice instead of being refused:
   macOS counts the pages of a model file Metal has mapped as in use, so its free figure may read low. Only a model over
   all the Mac's memory is refused there; Linux refuses both as before. Memory is now read by one `MemoryReader` in
