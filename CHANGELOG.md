@@ -20,7 +20,10 @@
   on), and the libraries it ships are built from source without telemetry.
 - ONNX Runtime's natives jars, `org.fornax4j:fornax-onnxruntime-<os>-<arch>` for `linux-x86_64`, `linux-aarch64` and
   `macos-aarch64`. With Maven, add `org.fornax4j:fornax-onnxruntime` (type pom) beside `fornax-onnx`, and its profiles
-  pick the jar for the machine, as `fornax-natives` does; with Gradle, add the jar for your platform. Each is ONNX Runtime 1.29.0 built from its
+  pick the jar for the machine, as `fornax-natives` does; with Gradle, add the jar for your platform. Windows has no
+  such jar yet: point `-Dfornax.onnxruntime.lib` at Microsoft's `onnxruntime.dll` (from its Maven Central jar), and
+  Fornax turns that build's telemetry off before loading it (`ORT_DISABLE_TELEMETRY`, and `DisableTelemetryEvents` for
+  Windows' trace events). Not tested on Windows yet (#291). Each is ONNX Runtime 1.29.0 built from its
   release commit with `--no_telemetry`, with its MIT license, third-party notices and where it was built in
   `META-INF/onnxruntime/`. One build serves every backend, so it is found whatever `fornax.backend` says;
   `NativeLibrary.find` gives the file `load` would use, natives jars included.
