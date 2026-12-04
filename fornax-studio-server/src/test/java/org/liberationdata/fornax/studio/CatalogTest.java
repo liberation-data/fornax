@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.studio;
 
+import org.liberationdata.fornax.hub.GgufHeaderTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -81,6 +82,38 @@ class CatalogTest {
         assertEquals(List.of("chat:LiquidAI/LFM3-Audio-2B-GGUF/LFM3-Audio-2B-Q8_0.gguf", "chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf",
                         "chat:some/Vision-GGUF/Vision-Q4_K_M.gguf"),
                 new Catalog(root).chatModels().stream().map(Catalog.Model::id).sorted().toList());
+    }
+
+    /** An embedding model or reranker whose file name doesn't say so is told by its header's pooling type. */
+    @Test void embeddersAndRerankersAreNotChatModelsWhateverTheirNames() throws Exception {
+        bytes("Qwen/Qwen3-0.6B-GGUF", "a", "Qwen3-0.6B-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3"));
+        bytes("some/bge-m3-GGUF", "a", "bge-m3-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L));
+        bytes("some/Scorer-GGUF", "a", "Scorer-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 4L));
+        // a split GGUF: only its first part has the metadata, the rest their split keys
+        bytes("some/Big-Embedder-GGUF", "a", "Big-Q8_0-00001-of-00002.gguf",
+                GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 3L, "split.count", 2));
+        bytes("some/Big-Embedder-GGUF", "a", "Big-Q8_0-00002-of-00002.gguf", GgufHeaderTest.gguf("split.count", 2));
+        assertEquals(List.of("chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf"),
+                new Catalog(root).chatModels().stream().map(Catalog.Model::id).toList());
+    }
+
+    /** A listing reads a file's header once, and again only when its size or modified time says it changed. */
+    @Test void aHeaderIsReadAgainOnlyWhenItsFileChanges() throws Exception {
+        bytes("some/Neutral-GGUF", "a", "Neutral-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 3L));
+        Path file = root.resolve("models--some--Neutral-GGUF/snapshots").resolve(pinned("some/Neutral-GGUF", "Neutral-Q8_0.gguf", "a"))
+                .resolve("Neutral-Q8_0.gguf");
+        var catalog = new Catalog(root);
+        assertEquals(List.of(), catalog.chatModels(), "an embedder isn't a chat model");
+        var then = Files.getLastModifiedTime(file);
+        // the same size and time, but not a pooling type any more: the header kept from the first listing still says embedder
+        byte[] chat = GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.notpool_type", 3L);
+        assertEquals(Files.size(file), chat.length);
+        Files.write(file, chat);
+        Files.setLastModifiedTime(file, then);
+        assertEquals(List.of(), catalog.chatModels(), "not read again");
+        Files.setLastModifiedTime(file, java.nio.file.attribute.FileTime.fromMillis(then.toMillis() + 60_000));
+        assertEquals(List.of("chat:some/Neutral-GGUF/Neutral-Q8_0.gguf"), catalog.chatModels().stream().map(Catalog.Model::id).toList(),
+                "read again once it changed");
     }
 
     private void bytes(String repo, String snapshot, String path, byte[] content) throws Exception {

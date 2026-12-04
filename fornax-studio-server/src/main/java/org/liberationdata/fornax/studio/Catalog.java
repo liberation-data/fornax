@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.studio;
 
 import org.liberationdata.fornax.HfCache;
+import org.liberationdata.fornax.hub.GgufHeader;
 import org.liberationdata.fornax.hub.GgufFiles;
 import org.liberationdata.fornax.hub.ModelFolders;
 import org.liberationdata.fornax.hub.ModelCatalog;
@@ -100,6 +101,10 @@ final class Catalog {
 
     private final Path root;
     private final List<Path> folders;
+    /** The headers read, by file, with the size and time it had: a listing reopens only a file that has changed since. */
+    private final Map<Path, Header> headers = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private record Header(long size, java.nio.file.attribute.FileTime modified, Map<String, Object> metadata) {}
 
     Catalog(Path root) { this(root, List.of()); }
 
@@ -131,6 +136,18 @@ final class Catalog {
 
     // ---- chat: scanned ----
 
+    /** A file's metadata, as {@link GgufHeader#read} gives it, from {@link #headers} while the file is unchanged. */
+    Map<String, Object> header(Path file) {
+        java.nio.file.attribute.BasicFileAttributes now;
+        try { now = Files.readAttributes(file, java.nio.file.attribute.BasicFileAttributes.class); }   // through the cache's link
+        catch (IOException gone) { headers.remove(file); return Map.of(); }
+        Header h = headers.get(file);
+        if (h != null && h.size() == now.size() && h.modified().equals(now.lastModifiedTime())) return h.metadata();
+        Map<String, Object> read = GgufHeader.read(file);
+        headers.put(file, new Header(now.size(), now.lastModifiedTime(), read));
+        return read;
+    }
+
     List<Model> chatModels() {
         List<Model> out = new ArrayList<>();
         if (!Files.isDirectory(root)) return out;
@@ -144,11 +161,12 @@ final class Catalog {
                 // A speech model (text to speech, speech recognition, voice cloning) is a GGUF beside a projector that
                 // makes or transcribes audio; Chat can't talk to it, though its architecture may be a chat model's.
                 // An audio chat model, which hears or speaks and also chats, stays.
-                if (files.entrySet().stream().anyMatch(e -> GgufFiles.isAuxiliary(e.getKey()) && GgufHeader.onlySpeech(e.getValue()))) continue;
+                if (files.entrySet().stream().anyMatch(e -> GgufFiles.isAuxiliary(e.getKey()) && GgufHeader.onlySpeech(header(e.getValue())))) continue;
                 for (var e : files.entrySet()) {
                     String file = e.getKey();
                     String base = Path.of(file).getFileName().toString();
-                    if (NOT_CHAT_FILE.matcher(base).matches()) continue;
+                    // an embedder or reranker by its name, or by its header's pooling type, which no chat model has
+                    if (NOT_CHAT_FILE.matcher(base).matches() || GgufHeader.embedding(header(e.getValue())).isPresent()) continue;
                     var shard = SHARD.matcher(base);
                     List<Part> parts = new ArrayList<>();
                     if (shard.matches()) {

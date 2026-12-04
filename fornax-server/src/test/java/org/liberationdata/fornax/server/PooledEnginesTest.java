@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.liberationdata.fornax.ModelPool;
 import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.GgufHeaderTest;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelFolders;
 import org.liberationdata.fornax.hub.PullListener;
@@ -30,6 +31,92 @@ class PooledEnginesTest {
 
     PooledEngines engines(boolean allowDownloads, String... models) {
         return new PooledEngines(hub(), new ModelPool(1L << 30, null), List.of(models), 0, 1, PullListener.NONE, s -> {}, allowDownloads);
+    }
+
+    private Path gguf(String name, Object... header) throws Exception {
+        return Files.write(dir.resolve(name), GgufHeaderTest.gguf(header));
+    }
+
+    private static String listedKind(PooledEngines e, String id) {
+        return e.models().stream().filter(m -> m.id().equals(id)).findFirst().orElseThrow(() -> new AssertionError(id)).kind();
+    }
+
+    /** An embedding GGUF by its header's pooling type, whatever its name; the name decides only when the header doesn't. */
+    @Test void aModelsHeaderSaysWhetherItIsForEmbeddings() throws Exception {
+        String bge = gguf("bge-m3-Q8_0.gguf", "general.architecture", "bert", "bert.pooling_type", 2L).toString();
+        String reranker = gguf("embed-reranker.gguf", "general.architecture", "qwen3", "qwen3.pooling_type", 4L).toString();
+        String chat = gguf("qwen3-0.6b.gguf", "general.architecture", "qwen3").toString();
+        String silent = gguf("old-embed.gguf", "general.architecture", "nomic-bert").toString();
+        try (var e = engines(false, chat, bge, reranker, silent)) {
+            assertEquals(Use.EMBED, e.use(bge), "no \"embed\" in its name");
+            assertEquals("embedding", listedKind(e, bge));
+            assertEquals(bge, e.defaultModel(Use.EMBED));
+            assertEquals(Use.CHAT, e.use(reranker), "a reranker isn't an embedding model, whatever its name");
+            assertEquals("chat", listedKind(e, reranker));
+            assertEquals(Use.CHAT, e.use(chat));
+            assertEquals(Use.EMBED, e.use(silent), "no pooling type: the name decides, as before");
+        }
+    }
+
+    /** A reference's header once it is in the cache; until then its name, as there's nothing to read. */
+    @Test void aReferenceIsReadOnceItIsDownloaded() throws Exception {
+        String ref = "someone/bge-m3-GGUF:Q8_0";
+        try (var e = engines(false, ref)) {
+            assertEquals(Use.CHAT, e.use(ref), "not downloaded: its name says chat");
+        }
+        String commit = "c".repeat(40);
+        Path repo = dir.resolve("hf/models--someone--bge-m3-GGUF");
+        Files.createDirectories(repo.resolve("snapshots/" + commit));
+        Files.createDirectories(repo.resolve("refs"));
+        Files.writeString(repo.resolve("refs/main"), commit);
+        Files.write(repo.resolve("snapshots/" + commit + "/bge-m3-Q8_0.gguf"),
+                GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L));
+        try (var e = engines(false, ref)) {
+            assertEquals(Use.EMBED, e.use(ref));
+            assertEquals("embedding", listedKind(e, ref));
+        }
+    }
+
+    /** A path whose file isn't there yet goes by its name until it is, as a reference does until it's downloaded. */
+    @Test void aPathIsReadOnceItsFileIsThere() throws Exception {
+        String path = dir.resolve("bge-m3-Q8_0.gguf").toString();
+        try (var e = engines(false, path)) {
+            assertEquals(Use.CHAT, e.use(path), "no file: its name says chat");
+            gguf("bge-m3-Q8_0.gguf", "general.architecture", "bert", "bert.pooling_type", 2L);
+            assertEquals(Use.EMBED, e.use(path));
+        }
+    }
+
+    /**
+     * A reference on a branch, whose file the cache alone can't name: warm reads the header of the file it fetched, and
+     * loads it for what that says, not for its name.
+     */
+    @Test void warmReadsTheHeaderOfTheFileItFetched() throws Exception {
+        String ref = "someone/bge-m3-GGUF@main:Q8_0";
+        String commit = "c".repeat(40);
+        Path snapshot = dir.resolve("hf/models--someone--bge-m3-GGUF/snapshots/" + commit);
+        Files.createDirectories(snapshot);
+        byte[] header = GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L);
+        Files.write(snapshot.resolve("bge-m3-Q8_0.gguf"), header);
+        // the Hub names main's commit, whose file is already here
+        var api = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        api.createContext("/", x -> {
+            byte[] body = ("{\"sha\":\"" + commit + "\",\"siblings\":[{\"rfilename\":\"bge-m3-Q8_0.gguf\",\"size\":" + header.length + "}]}")
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            x.sendResponseHeaders(200, body.length);
+            try (x) { x.getResponseBody().write(body); }
+        });
+        api.start();
+        var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(false).token(null)
+                .endpoint(java.net.URI.create("http://127.0.0.1:" + api.getAddress().getPort())).build();
+        List<String> logged = new java.util.concurrent.CopyOnWriteArrayList<>();
+        try (var e = new PooledEngines(hub, new ModelPool(1L << 30, null), List.of(ref), 0, 1, PullListener.NONE, logged::add, false)) {
+            assertEquals(Use.CHAT, e.use(ref), "before: its name says chat");
+            try { e.warm(); } catch (RuntimeException | LinkageError notAModel) { /* a header alone doesn't load */ }
+            assertTrue(logged.contains("loading " + ref + " for embeddings"), logged.toString());
+            assertEquals(Use.EMBED, e.use(ref));
+            assertEquals("embedding", listedKind(e, ref));
+        } finally { api.stop(0); }
     }
 
     /** Neither a token nor where it is kept reaches whoever asks for a model, however the token is malformed. */

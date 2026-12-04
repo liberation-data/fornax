@@ -5,6 +5,11 @@
 - `LlamaModel.cancel()` and `close()` stop an embed or rerank within the batch being computed on CPU, through
   llama.cpp's abort callback, instead of after it: one batch can be a whole call and take seconds (#308). On a GPU a
   batch still runs to its end, which is quick. `fornax_llama_cancel` in the native shim.
+- `fornax server` tells an embedding model by its GGUF header, not its name: `-m bge-m3.gguf` is now loaded and listed
+  for embeddings, and a reranker or chat model with "embed" in its name isn't. The name still decides for a header without
+  a pooling type (#217). Studio's Chat leaves out embedding models and rerankers by the same header. `GgufHeader` (in
+  `org.liberationdata.fornax.hub`) reads a GGUF's metadata, and `FornaxHub.cached(ref)` finds a reference's file in
+  the cache without the network.
 - `Options.withReasoningEffort`, and `--effort` in `fornax chat` and `fornax see` (#158).
 - Larger chat and vision models in the catalogue, pinned like the rest: Qwen3.5 4B and 9B (thinking off by default in
   `fornax chat`, `fornax see` and Studio's Inspect window, as they can reason until the token limit), Gemma 4 26B-A4B

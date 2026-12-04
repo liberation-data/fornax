@@ -190,17 +190,35 @@ public final class FornaxHub {
      * revision or a commit), else from the repo's file list on the Hub, a branch or tag pinned to the commit it names.
      */
     public ModelSet resolve(ModelRef ref) throws IOException {
-        boolean commit = ref.revision() != null && CacheLayout.isCommit(ref.revision());
-        if (ref.revision() == null || commit) {   // a commit's snapshot never changes, so it needs no Hub either
-            Map<String, Path> cached = commit ? snapshotFiles(ref.repo(), ref.revision()) : HfCache.files(cache.root(), ref.repo());
-            List<String> files = ref.pick(cached.keySet(), false);
-            if (!files.isEmpty() && cached.keySet().containsAll(files)) return refSet(ref, commit ? ref.revision() : "main", files);
-        }
+        var cached = cachedFiles(ref);
+        if (!cached.isEmpty()) return refSet(ref, ref.revision() == null ? "main" : ref.revision(), List.copyOf(cached.keySet()));
         String revision = ref.revision() == null ? "main" : ref.revision();
         RepoIndex.RepoInfo info = index.info(ref.repo(), revision);
         // a named revision is pinned to the commit it names now, so main's copy of the same file in the cache isn't taken for it
         return refSet(ref, ref.revision() == null ? revision : info.commit(),
                 ref.pick(info.files().stream().map(RepoIndex.RepoFile::path).toList(), true));
+    }
+
+    /**
+     * The file a reference names, if the cache has it: the first of a split GGUF. From the disk alone, never the Hub,
+     * so for the default revision or a commit; a branch or tag needs the Hub to say which commit it is, so is empty.
+     */
+    public Optional<Path> cached(ModelRef ref) {
+        // a tag that matches several models names none (cachedFiles is empty); nor does a cache that can't be read
+        try { return cachedFiles(ref).values().stream().findFirst(); }
+        catch (HubException | java.io.UncheckedIOException e) { return Optional.empty(); }
+    }
+
+    /** The files the reference picks, by path in their order, when the cache has every one of them; else none. */
+    private Map<String, Path> cachedFiles(ModelRef ref) throws HubException {
+        boolean commit = ref.revision() != null && CacheLayout.isCommit(ref.revision());
+        if (ref.revision() != null && !commit) return Map.of();   // a commit's snapshot never changes, so it needs no Hub either
+        Map<String, Path> cached = commit ? snapshotFiles(ref.repo(), ref.revision()) : HfCache.files(cache.root(), ref.repo());
+        List<String> files = ref.pick(cached.keySet(), false);
+        if (files.isEmpty() || !cached.keySet().containsAll(files)) return Map.of();
+        Map<String, Path> out = new LinkedHashMap<>();
+        for (String f : files) out.put(f, cached.get(f));
+        return out;
     }
 
     /** The complete files in one snapshot of repo, by path, as {@link HfCache#files} counts them. */
