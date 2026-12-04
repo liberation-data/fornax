@@ -167,7 +167,8 @@ class DemucsModelIT {
 
     /**
      * On the CPU a chunk takes seconds, and a cancel stops it within the chunk, through ggml's abort callback (#314):
-     * cancelled as the second chunk starts, it stops in a fraction of the time the first one took.
+     * cancelled a tenth of the way into the second chunk (so after its between-chunk check), it stops in a fraction of
+     * the time the first one took.
      */
     @Test
     void aCancelOnTheCpuStopsWithinAChunkAndTheModelKeepsWorking() throws Exception {
@@ -177,6 +178,7 @@ class DemucsModelIT {
             var running = cpu.separateAsync(syntheticMix(44100, 60), DemucsModel.Options.DEFAULT,
                     (done, total) -> firstDone.complete(System.nanoTime()));
             long chunkMs = (firstDone.get(120, java.util.concurrent.TimeUnit.SECONDS) - t00) / 1_000_000;
+            Thread.sleep(chunkMs / 10);
             long t0 = System.nanoTime();
             cpu.cancel();
             assertThrows(CancellationException.class, running::join);

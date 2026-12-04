@@ -49,6 +49,7 @@ lock='if [ -x "$HOME/.local/bin/heavy-lock" ]; then exec env HEAVY_LOCK_WAIT="${
 ssh "$HOST" "cd $RDIR && FORNAX_MAC_TIMEOUT=$(printf '%q' "${FORNAX_MAC_TIMEOUT:-}") bash -c $(printf '%q' "$lock") locked ${FORNAX_MAC_LOCK_WAIT:-''} bash -s -- $args" <<'REMOTE' || status=$?
 set -uo pipefail
 if [ -n "${FORNAX_MAC_TIMEOUT:-}" ] && [ -z "${FORNAX_MAC_TIMED:-}" ]; then   # once, around the rest of this script
+    command -v timeout > /dev/null || { echo "missing on the Mac: timeout (for FORNAX_MAC_TIMEOUT)" >&2; exit 2; }
     script=$(mktemp); cat > "$script"
     FORNAX_MAC_TIMED=1 exec timeout -k 30 "$FORNAX_MAC_TIMEOUT" bash "$script" "$@"
 fi
