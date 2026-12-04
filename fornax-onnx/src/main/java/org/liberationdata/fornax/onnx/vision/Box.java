@@ -27,8 +27,9 @@ public record Box(float x0, float y0, float x1, float y1) {
         return union <= 0 ? 0 : inter / union;
     }
 
-    /** Clipped to an image {@code w} by {@code h}. */
+    /** Clipped to an image {@code w} by {@code h}; an image of no size is refused, as {@link Mask} and {@link Rgb} do. */
     public Box clip(int w, int h) {
+        if (w <= 0 || h <= 0) throw new IllegalArgumentException("an image needs a width and a height");
         return new Box(clamp(x0, w), clamp(y0, h), clamp(x1, w), clamp(y1, h));
     }
 

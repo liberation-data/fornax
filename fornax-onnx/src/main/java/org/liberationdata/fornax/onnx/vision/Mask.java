@@ -33,8 +33,10 @@ public record Mask(int width, int height, BitSet pixels) {
         return pixels.cardinality();
     }
 
-    /** Its area on the ground, given each pixel's side in metres. */
+    /** Its area on the ground, given each pixel's side in metres: more than 0, or a wrong area would come back. */
     public double squareMetres(double metresPerPixel) {
+        if (!(metresPerPixel > 0 && Double.isFinite(metresPerPixel)))
+            throw new IllegalArgumentException("a pixel's side is a length: more than 0 metres");
         return count() * metresPerPixel * metresPerPixel;
     }
 
@@ -56,6 +58,7 @@ public record Mask(int width, int height, BitSet pixels) {
 
     /** The share of this mask's pixels that {@code cover} also has (0 to 1): the roof under the trees. 0 if empty. */
     public double shareCoveredBy(Mask cover) {
+        same(cover);
         int n = count();
         return n == 0 ? 0 : (double) and(cover).count() / n;
     }

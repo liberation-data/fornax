@@ -26,6 +26,14 @@ class VisionTest {
         assertThrows(IllegalArgumentException.class, () -> new Box(5, 0, 1, 1));
     }
 
+    /** Clipping to an image of no size is a caller's mistake, refused like a Mask or Rgb of no size, not a 0 box. */
+    @Test
+    void aBoxClipsOnlyToAnImage() {
+        var b = new Box(0, 0, 10, 10);
+        assertThrows(IllegalArgumentException.class, () -> b.clip(0, 5));
+        assertThrows(IllegalArgumentException.class, () -> b.clip(5, -1));
+    }
+
     @Test
     void nmsKeepsTheBestOfEachOverlappingGroupPerLabel() {
         var found = List.of(
@@ -103,6 +111,10 @@ class VisionTest {
         assertThrows(IllegalArgumentException.class, () -> dino.prompt(List.of()));
         assertThrows(IllegalArgumentException.class, () -> dino.prompt(List.of("  ")));
         assertThrows(IllegalArgumentException.class, () -> dino.prompt(List.of("pool. roof")));
+        // only what the normaliser drops (a zero-width space, a control character): no token, so nothing to score
+        var empty = assertThrows(IllegalArgumentException.class, () -> dino.prompt(List.of("roof", "​")));
+        assertEquals("a label has no word the tokenizer keeps", empty.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> dino.prompt(List.of("\u0007")));
         assertThrows(IllegalArgumentException.class, () -> dino.prompt(List.of("pool ".repeat(GroundingDino.MAX_TEXT))));
         // a tokenizer that truncates cuts the second label's '.' off
         var truncating = dinoWithoutAModel(TOKENIZER.replaceFirst("\\{", "{\"truncation\": {\"max_length\": 5}, "));
@@ -146,8 +158,26 @@ class VisionTest {
         assertEquals(1600 + 900 - 100, roof.or(tree).count());
         assertEquals(new Box(10, 10, 50, 50), roof.bounds());
         assertNull(new Mask(4, 4, new BitSet()).bounds());
-        assertEquals(0.0, new Mask(4, 4, new BitSet()).shareCoveredBy(roof.and(roof)), 0);
+        assertEquals(0.0, new Mask(100, 100, new BitSet()).shareCoveredBy(roof), 0);
         assertThrows(IllegalArgumentException.class, () -> roof.and(rect(10, 10, 0, 0, 1, 1)));
+    }
+
+    /** A pixel's side is a length: a negative one would square to a plausible area, and 0 (an unset size) to none. */
+    @Test
+    void anAreaNeedsAPixelSize() {
+        var roof = rect(100, 100, 10, 10, 50, 50);
+        assertThrows(IllegalArgumentException.class, () -> roof.squareMetres(0));
+        assertThrows(IllegalArgumentException.class, () -> roof.squareMetres(-0.1));
+        assertThrows(IllegalArgumentException.class, () -> roof.squareMetres(Double.NaN));
+        assertThrows(IllegalArgumentException.class, () -> roof.squareMetres(Double.POSITIVE_INFINITY));
+    }
+
+    /** A cover of another size is refused even when this mask is empty, not answered 0 as if it fitted. */
+    @Test
+    void anEmptyMaskRefusesACoverOfAnotherSize() {
+        var empty = new Mask(4, 4, new BitSet());
+        var e = assertThrows(IllegalArgumentException.class, () -> empty.shareCoveredBy(rect(100, 100, 0, 0, 1, 1)));
+        assertEquals("the masks are different sizes", e.getMessage());
     }
 
     @Test
@@ -172,6 +202,16 @@ class VisionTest {
     void aMaskHasNoMorePixelsThanAnIntCounts() {
         assertThrows(IllegalArgumentException.class, () -> new Mask(65536, 65537, new BitSet()));
         assertEquals(0, new Mask(46340, 46340, new BitSet()).count());   // 2,147,395,600 pixels: just fits
+    }
+
+    /** A mask or an image of no size, or an image whose bytes aren't three a pixel, is refused when made. */
+    @Test
+    void aMaskOrImageNeedsASizeAndItsPixels() {
+        assertThrows(IllegalArgumentException.class, () -> new Mask(0, 2, new BitSet()));
+        assertThrows(IllegalArgumentException.class, () -> new Mask(2, -1, new BitSet()));
+        assertThrows(IllegalArgumentException.class, () -> new Rgb(0, 1, new byte[0]));
+        assertThrows(IllegalArgumentException.class, () -> new Rgb(2, 2, new byte[11]));
+        assertThrows(IllegalArgumentException.class, () -> new Rgb(2, 2, new byte[13]));
     }
 
     @Test
@@ -206,6 +246,17 @@ class VisionTest {
         assertArrayEquals(bytes(128, 128, 128, 255, 255, 255), Rgb.of(grey).rgb());
     }
 
+    /** A 16-bit grey image keeps each level's high byte, as fornax-sd takes it, not Java's brightened conversion (100 to 168). */
+    @Test
+    void aSixteenBitGreyImageKeepsItsLevels() throws Exception {
+        var grey = new BufferedImage(2, 1, BufferedImage.TYPE_USHORT_GRAY);
+        grey.getRaster().setSample(0, 0, 0, 100 << 8);
+        grey.getRaster().setSample(1, 0, 0, 0xffff);
+        var out = new ByteArrayOutputStream();
+        ImageIO.write(grey, "png", out);
+        assertArrayEquals(bytes(100, 100, 100, 255, 255, 255), Rgb.decode(out.toByteArray(), Rgb.Limits.standard()).rgb());
+    }
+
     @Test
     void imagesOverTheLimitsAreRefusedBeforeDecoding() throws Exception {
         byte[] small = png(40, 30);
@@ -238,6 +289,17 @@ class VisionTest {
         // IHDR's width and height are at bytes 16..23; its CRC would no longer match, but the size is read first
         java.nio.ByteBuffer.wrap(p).putInt(16, 100_000).putInt(20, 100_000);
         assertThrows(Rgb.Refused.class, () -> Rgb.decode(p, Rgb.Limits.standard()));
+    }
+
+    /** A corrupt image that ImageIO's reader fails on with a runtime exception is refused as one it can't read. */
+    @Test
+    void anImageTheReaderBreaksOnIsRefused() throws Exception {
+        var out = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB), "bmp", out);
+        byte[] bmp = out.toByteArray();
+        bmp[13] = (byte) 0x80;   // the pixels' offset, negative: the BMP reader throws NegativeArraySizeException
+        var e = assertThrows(Rgb.Refused.class, () -> Rgb.decode(bmp, Rgb.Limits.standard()));
+        assertEquals("the image can't be read", e.getMessage());
     }
 
     @Test

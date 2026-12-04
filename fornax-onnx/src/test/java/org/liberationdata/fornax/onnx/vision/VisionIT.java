@@ -4,15 +4,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.List;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import org.liberationdata.fornax.Isolation;
 import org.liberationdata.fornax.NativeLibrary;
-import org.liberationdata.fornax.onnx.OnnxModel;
 import org.liberationdata.fornax.onnx.OrtSession;
 
 /**
@@ -23,28 +19,15 @@ import org.liberationdata.fornax.onnx.OrtSession;
  */
 class VisionIT {
 
-    static final Path HUB = Path.of(System.getProperty("user.home"), ".cache/huggingface/hub");
-    static final String DINO = "models--onnx-community--grounding-dino-tiny-ONNX/snapshots/ff690b0a8050566c290287545bd059350f3e9096/";
-    static final String SAM = "models--onnx-community--sam2.1-hiera-tiny-ONNX/snapshots/814a066640debee5a91e70aa401fb8e17e030503/";
-
     static GroundingDino dino;
     static Sam2 sam;
     static Rgb scene;
 
-    static OnnxModel.Pinned pin(String dir, String file, String sha) {
-        return new OnnxModel.Pinned(HUB.resolve(dir + file), sha);
-    }
-
-    static OnnxModel open(OnnxModel.Pinned model, OnnxModel.Pinned... siblings) {
-        return OnnxModel.open(new OnnxModel.Source(model, List.of(siblings)), OrtSession.Options.defaults(),
-                Isolation.IN_PROCESS, n -> {});
-    }
-
     @BeforeAll
     static void load() throws Exception {
         assumeTrue(NativeLibrary.locate("onnxruntime").isPresent(), "no ONNX Runtime: -Pfornax.onnx.library");
-        assumeTrue(Files.exists(HUB.resolve(DINO + "onnx/model.onnx")) && Files.exists(HUB.resolve(SAM + "onnx/vision_encoder.onnx")),
-                "Grounding DINO tiny or SAM 2.1 tiny isn't in the HF cache");
+        for (var w : List.of(VisionWeights.GROUNDING_DINO_TINY, VisionWeights.SAM2_1_TINY))
+            assumeTrue(w.downloaded(), w.id() + " not downloaded: " + w.downloadCommand());
         dino = GroundingDino.open(VisionWeights.GROUNDING_DINO_TINY, new OrtSession.Options(4));
         sam = Sam2.open(VisionWeights.SAM2_1_TINY, new OrtSession.Options(4));
         scene = SyntheticScene.draw();
@@ -79,7 +62,7 @@ class VisionIT {
     }
 
     /**
-     * With the defaults (Hugging Face's behaviour), a pool box lies where the pool was drawn, and the roof is found;
+     * With the defaults (Hugging Face's threshold, with per-label NMS), a pool box lies where the pool was drawn, and the roof is found;
      * the same twice. Not the best-scoring pool box: on this scene Grounding DINO also calls the grey roof a pool (0.52)
      * and the whole scene one (0.43), above the real pool (0.40), which is what {@link #theFiltersLeaveThePoolAsTheBest}
      * shows the options for.

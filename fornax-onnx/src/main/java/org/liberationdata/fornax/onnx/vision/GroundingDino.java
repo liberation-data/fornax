@@ -27,8 +27,9 @@ import org.liberationdata.fornax.onnx.WordPiece;
 public final class GroundingDino implements AutoCloseable {
 
     /**
-     * How detections are chosen. The defaults do what Hugging Face's post-processing does, and nothing more: the extra
-     * filters are off until asked for, as a general caller expects.
+     * How detections are chosen. The defaults are Hugging Face's post-processing (a score threshold) with only per-label
+     * non-maximum suppression and a cap added, which that has none of: the extra filters are off until asked for, as a
+     * general caller expects.
      *
      * @param threshold       the lowest score kept, for a label without one of its own
      * @param nmsIou          boxes of one label that overlap more than this are reduced to the best
@@ -129,6 +130,8 @@ public final class GroundingDino implements AutoCloseable {
         int label = 0, start = 1;
         for (int i = 1; i < ids.length - 1 && label < spans.length; i++) {
             if (ids[i] == dot) {
+                // a label of only what BERT's normaliser drops (a zero-width space) has no token to score
+                if (i == start) throw new IllegalArgumentException("a label has no word the tokenizer keeps");
                 spans[label++] = range(start, i);
                 start = i + 1;
             }

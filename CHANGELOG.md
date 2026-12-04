@@ -4,7 +4,15 @@
 
 - The catalogue has detection and segmentation models, for ONNX Runtime: `grounding-dino-tiny` (`Kind.DETECTION`), and
   `sam2.1-tiny` and `sam2.1-small` (`Kind.SEGMENTATION`). `fornax pull` fetches them; `fornax server` neither serves
-  nor lists them.
+  nor lists them (`ModelCatalog.hasServerEndpoint(kind)` says which kinds it does). A `switch` over `ModelSet.Kind`
+  with no `default` needs cases for the two new kinds.
+- `fornax-onnx` detects and segments: `GroundingDino` finds what a list of labels names in an image (a `Detection`: label,
+  score and `Box` each), and `Sam2` masks what a box holds (a `Mask`, which gives areas in square metres and how much of
+  one mask another covers). Both open from `VisionWeights`, their files checked against the catalogue's pins
+  (`downloaded()` and `downloadCommand()` as other engines' weights have them); `Rgb` decodes an image within `Limits`
+  and prepares it as Hugging Face's processors do. `OnnxModel.read` reads a small pinned file, and
+  `WordPiece.fromTokenizerJson` takes a tokenizer's text. fornax-core's `GreyLevels` reads a grey image's stored levels
+  (16-bit ones by their high byte), and an image's RGB bytes with them, for `Rgb` and fornax-sd alike.
 - The model an engine loads is the pinned file: `HfCache.find`, which `LlamaModel`, `TtsModel`, `WhisperModel`,
   `DemucsModel` and Fornax Studio load through, finds a file as `FornaxHub`'s status does. Another version at the same
   path, in another snapshot, is no longer taken for a catalogue file, and `downloaded()` agrees with `status`.

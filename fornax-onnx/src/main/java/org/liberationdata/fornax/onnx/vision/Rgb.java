@@ -7,6 +7,7 @@ import java.io.UncheckedIOException;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
 import javax.imageio.stream.ImageInputStream;
+import org.liberationdata.fornax.GreyLevels;
 
 /**
  * An 8-bit RGB image, row by row, three bytes a pixel: what the vision models' preprocessing starts from.
@@ -60,38 +61,21 @@ public record Rgb(int width, int height, byte[] rgb) {
             } finally {
                 reader.dispose();
             }
-        } catch (IOException e) {
+        } catch (Refused e) {
+            throw e;
+        } catch (IOException | RuntimeException e) {
+            // ImageIO's readers throw runtime exceptions on some corrupt files too (a BMP's negative offset)
             throw new Refused("the image can't be read");
         }
     }
 
     /**
-     * The pixels of {@code image}, as RGB; alpha is dropped. An 8-bit grey image's values become each channel's as they
-     * are, as Pillow's {@code convert("RGB")} makes them, not through Java's colour conversion, which takes grey as linear
-     * and brightens it.
+     * The pixels of {@code image}, as RGB; alpha is dropped. A grey image's levels become each channel's as they are
+     * ({@link GreyLevels#rgb}, as fornax-sd takes them), as Pillow's {@code convert("RGB")} makes them of 8-bit grey, not
+     * through Java's colour conversion, which takes grey as linear and brightens it.
      */
     public static Rgb of(BufferedImage image) {
-        int w = image.getWidth(), h = image.getHeight();
-        byte[] out = new byte[Math.multiplyExact(Math.multiplyExact(w, h), 3)];
-        var raster = image.getRaster();
-        if (image.getColorModel().getColorSpace().getType() == java.awt.color.ColorSpace.TYPE_GRAY
-                && raster.getSampleModel().getSampleSize(0) == 8) {
-            for (int y = 0, o = 0; y < h; y++) {
-                for (int x = 0; x < w; x++, o += 3) out[o] = out[o + 1] = out[o + 2] = (byte) raster.getSample(x, y, 0);
-            }
-            return new Rgb(w, h, out);
-        }
-        int[] row = new int[w];
-        for (int y = 0; y < h; y++) {
-            image.getRGB(0, y, w, 1, row, 0, w);
-            for (int x = 0, o = y * w * 3; x < w; x++, o += 3) {
-                int p = row[x];
-                out[o] = (byte) (p >> 16);
-                out[o + 1] = (byte) (p >> 8);
-                out[o + 2] = (byte) p;
-            }
-        }
-        return new Rgb(w, h, out);
+        return new Rgb(image.getWidth(), image.getHeight(), GreyLevels.rgb(image));
     }
 
     /**

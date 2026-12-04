@@ -10,7 +10,8 @@ import org.liberationdata.fornax.onnx.WordPiece;
 /**
  * The vision models Fornax knows by name, as {@code LlamaModel.Weights} are for llama.cpp's: each is a
  * {@link ModelCatalog} set, whose files are pinned there by commit and sha256, so what {@code fornax pull} fetches is what
- * these open. A file missing from the Hugging Face cache fails with the {@code hf download} command that fetches it.
+ * these open. A file missing from the Hugging Face cache fails with the {@code hf download} command that fetches it;
+ * {@link #downloaded()} says whether they are all there first.
  *
  * <p>An app names the model by {@link #title()}, from what it loaded, not a name of its own.
  */
@@ -46,6 +47,17 @@ public enum VisionWeights {
     /** Its license, as the catalogue gives it. */
     public String license() {
         return set().license();
+    }
+
+    /** Whether every file of the set is in the Hugging Face cache, as {@link HfCache#find} finds the pinned file. */
+    public boolean downloaded() {
+        return set().parts().stream().map(ModelSet.Part::primary).allMatch(s -> HfCache.find(s.repo(), s.file()).isPresent());
+    }
+
+    /** The {@code hf download} command that fetches the set's files, at the commit the catalogue pins. */
+    public String downloadCommand() {
+        var files = set().parts().stream().map(p -> p.primary().file()).toArray(String[]::new);
+        return HfCache.downloadCommand(set().parts().getFirst().primary().repo(), files);
     }
 
     /** The file of part {@code role}, pinned. */
