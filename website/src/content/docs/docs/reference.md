@@ -166,6 +166,22 @@ Package `org.liberationdata.fornax.demucs`. See [Stem separation](/docs/guides/s
 | `DemucsModel.Progress` | `update(done, total)`, segment passes, as the separation runs |
 | `Stems` | `names()`, `get(name)`, `vocals()`, `backing()` (every stem but the vocals), `mix()`, `asMap()`, `sampleRate()` |
 
+## fornax-onnx
+
+Package `org.liberationdata.fornax.onnx.vision`, on ONNX Runtime, on the CPU for now. See
+[Detection and segmentation](/docs/guides/detection/).
+
+| Type | |
+|---|---|
+| `GroundingDino` | Grounding DINO, an object detector: `GroundingDino.open(VisionWeights, OrtSession.Options)`; `detect(image, labels, options)` gives a `List<Detection>`, one model run per label |
+| `GroundingDino.Options` | `threshold`, `nmsIou`, `maxDetections`; `defaults()` (0.3, 0.5, 100), then `withLabelThreshold`, `withMaxBoxShare`, `withCrossLabelIou` |
+| `Detection`, `Box` | a `label`, a `score` and a `box`; a box's `x0`, `y0`, `x1`, `y1` in the image's pixels, `width()`, `height()`, `area()`, `iou(other)` |
+| `Sam2` | SAM 2.1, a segmentation model: `Sam2.open(VisionWeights, OrtSession.Options)`; `encode(image)` runs the image encoder once and gives an `Encoded`, whose `mask(box)` runs the decoder |
+| `Mask` | an image's pixels, one bit each: `count()`, `squareMetres(metresPerPixel)`, `and`, `or`, `shareCoveredBy(cover)`, `bounds()` |
+| `Rgb`, `Rgb.Limits` | an 8-bit RGB image: `read(path, limits)`, `decode(bytes, limits)` (sizes checked before decoding; `Rgb.Refused` if over), `of(BufferedImage)`; `Limits.standard()` |
+| `VisionWeights` | the models Fornax4j knows by name: `GROUNDING_DINO_TINY`, `SAM2_1_TINY`, `SAM2_1_SMALL`; `named(...)`, `title()`, `kind()`, `license()`, `downloaded()`, `downloadCommand()` |
+| `OrtSession.Options` | `defaults()`, or `new OrtSession.Options(threads)` (package `org.liberationdata.fornax.onnx`) |
+
 ## fornax-examples
 
 Package `org.liberationdata.fornax.examples`: runnable programs, each a Gradle task, and the best place to see the API
@@ -188,11 +204,12 @@ used end to end.
 | Name | |
 |---|---|
 | `-Dfornax.library.path`, `FORNAX_LIBRARY_PATH` | where to look for the native libraries |
-| `-Dfornax.<name>.lib` | one library's exact file; the names are `fornax_llama`, `fornax_tts`, `stable-diffusion`, `fornax_acestep`, `fornax_yue2`, `fornax_whisper` and `fornax_demucs` |
+| `-Dfornax.<name>.lib` | one library's exact file; the names are `fornax_llama`, `fornax_tts`, `stable-diffusion`, `fornax_acestep`, `fornax_yue2`, `fornax_whisper`, `fornax_demucs` and `onnxruntime` |
 | `-Dfornax.backend`, `FORNAX_BACKEND` | which natives jar's backend to load when several for this platform are on the classpath |
 | `-Dfornax.cache.dir`, `FORNAX_CACHE_DIR` | where natives jars' libraries are extracted to |
 | `-Dfornax.gpu.graphs` | ggml's CUDA and HIP graphs; `false` by default |
 | `-Dfornax.vulkan.maxNodesPerSubmit` | graph nodes per Vulkan submission |
+| `-Dfornax.onnxruntime.telemetry` | ONNX Runtime's telemetry, which Microsoft's builds send by default; `false` by default (see [Maven and Gradle](/docs/maven-and-gradle/#onnx-models)) |
 | `-Dfornax.memoryCheck`, `FORNAX_MEMORY_CHECK` | `off` loads a model without checking that it fits in memory first (see [When a model may not fit](/docs/guides/cli/#when-a-model-may-not-fit)) |
 | `FORNAX_VERBOSE` | the engines' own logs; `debug` for everything from stable-diffusion.cpp |
 | `FORNAX_ACESTEP_VAE_CHUNK` | ACE-Step's VAE decode tile, in frames (512) |

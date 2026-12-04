@@ -91,8 +91,8 @@ on your own images.
 ### Choosing what to keep
 
 `GroundingDino.Options.defaults()` keeps detections that score 0.3 or more, keeps the best of a label's boxes where they
-overlap by more than half, and returns at most 100. This matches Hugging Face's post-processing. Three more filters are
-off unless you turn them on:
+overlap by more than half, and returns at most 100. The score threshold is Hugging Face's post-processing; the merging
+of overlapping boxes and the cap are added. Three more filters are off unless you turn them on:
 
 <!-- snippet: DetectionGuide#options -->
 ```java
@@ -160,8 +160,9 @@ try {
 }
 ```
 
-Both models prepare an image as Hugging Face's image processors do, down to Pillow's bilinear resize (checked against
-them tensor for tensor), so a model sees the input it would see in Python.
+Both models prepare an image as Hugging Face's image processors do, down to Pillow's bilinear resize (checked byte for
+byte against Pillow, and tensor for tensor against Grounding DINO's processor), so a model sees the input it would see
+in Python.
 
 ## CPU only, for now
 
@@ -204,8 +205,8 @@ Some rules from building it that carry over to other uses:
   there is none: a pool can be under shade, cover or cloud.
 - **Check where a thing is, not just that it's there.** Solar panels count only where their outline lies mostly
   on the property's roof (`panels.shareCoveredBy(roof)`), so a neighbour's panels, or a white car, aren't counted.
-- **Round to what the photo can tell.** Areas are given as "about" so much, to 1 m² under 20 m², to 5 m² under
-  100 m², and to 10 m² above that.
+- **Round to what the photo can tell.** Areas are given as "about" so much, and the larger the area, the coarser the
+  rounding.
 
 The same steps carry over to other images: shopfronts and signage from street photos, stock on shelves, or defects on a
 production line. Name what you're looking for, outline each find, and measure the outlines. Everything runs on your own
