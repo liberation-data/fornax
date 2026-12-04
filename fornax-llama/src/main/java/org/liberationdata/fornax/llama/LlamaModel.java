@@ -119,13 +119,14 @@ public final class LlamaModel implements AutoCloseable {
         static final MethodHandle BATCH_ADD_RAW = LIB.function("fornax_llama_batch_add_raw", FunctionDescriptor.of(JAVA_INT,
                 ADDRESS, ADDRESS, JAVA_INT, JAVA_FLOAT, JAVA_FLOAT, JAVA_FLOAT, JAVA_INT, ADDRESS));
         static final MethodHandle BATCH_CANCEL = LIB.function("fornax_llama_batch_cancel", FunctionDescriptor.ofVoid(ADDRESS, JAVA_INT));
+        static final MethodHandle CANCEL = LIB.function("fornax_llama_cancel", FunctionDescriptor.ofVoid(ADDRESS, JAVA_INT));
         static final MethodHandle BATCH_STEP = LIB.function("fornax_llama_batch_step", FunctionDescriptor.of(JAVA_INT,
                 ADDRESS, ADDRESS, ADDRESS, ADDRESS));
         static final MethodHandle KV_BYTES = LIB.function("fornax_llama_kv_bytes", FunctionDescriptor.of(JAVA_LONG, ADDRESS, JAVA_INT));
         static final MethodHandle FREE = LIB.function("fornax_llama_free", FunctionDescriptor.ofVoid(ADDRESS));
         static final MethodHandle DESTROY = LIB.function("fornax_llama_destroy", FunctionDescriptor.ofVoid(ADDRESS));
     }
-    /** The shim's return code for a pooled call that cancel() stopped between batches. */
+    /** The shim's return code for a pooled call that cancel() stopped. */
     private static final int CANCELLED = 13;
 
     private static final FunctionDescriptor TOKEN_CB = FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS);
@@ -164,7 +165,7 @@ public final class LlamaModel implements AutoCloseable {
      * Stops the generation in progress (every one, for a model with slots: to stop one, cancel its future) (from any
      * thread, including its own callback) after the current token; the
      * call returns what was generated so far ({@link #extract} throws a {@link CancellationException} instead, and so
-     * do {@link #embed} and {@link #rerank}, which stop between batches). Works
+     * do {@link #embed} and {@link #rerank}, which on CPU stop within the batch being computed). Works
      * for every call, streaming or not, blocking or async. A call that hasn't started yet
      * isn't affected: cancel its future instead.
      */
@@ -658,9 +659,31 @@ public final class LlamaModel implements AutoCloseable {
             embeddingSize = mode == Mode.EMBED ? (int) N.N_EMBD.invokeExact(handle) : 0;
         } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
         MemorySegment h = handle;
-        thread = new ModelThread(name, () -> {
+        Runnable destroy = () -> {
             try { N.DESTROY.invokeExact(h); } catch (Throwable t) { throw new RuntimeException(t); }
-        });
+        };
+        // A pooled call may be one batch that takes seconds on CPU, so cancel() reaches into it (#308); chat stops
+        // between tokens through its upcalls.
+        thread = mode == Mode.CHAT ? new ModelThread(name, destroy) : new ModelThread(name, destroy, this::cancelPooled, null);
+    }
+
+    /**
+     * Stops the embed or rerank in progress within its batch (#308), from any thread: for this model's own thread,
+     * and for {@link LlamaService#cancel()}, whose worker calls {@link #embedOn} directly. Nothing for chat.
+     */
+    void cancelPooled() { if (mode != Mode.CHAT && remote == null) pooledCancel(handle, 1); }
+
+    /**
+     * Clears an earlier call's cancel at the start of a pooled call, keeping this call's own: a cancel that lands
+     * before the clear has already marked the call, and one after it sets the flag again.
+     */
+    private void startPooled(Call call) {
+        pooledCancel(handle, 0);
+        if (call.stopRequested()) pooledCancel(handle, 1);
+    }
+
+    private static void pooledCancel(MemorySegment h, int on) {
+        try { N.CANCEL.invokeExact(h, on); } catch (Throwable t) { throw new RuntimeException(t); }
     }
 
     private static Worker workerFor(String ggufPath) {
@@ -1206,7 +1229,8 @@ public final class LlamaModel implements AutoCloseable {
      * Embeds texts, one vector of {@link #embeddingSize()} floats each, in order; L2-normalised unless
      * {@code o.normalize()} is false. Texts go through the model several at a time, each as its own sequence, as
      * llama-embedding runs them. Text isn't parsed for special tokens. A text longer than the context fails
-     * (split it first). {@link #cancel()} stops it between batches, with a {@link CancellationException}.
+     * (split it first). {@link #cancel()} stops it with a {@link CancellationException}: on CPU within the batch being
+     * computed, on a GPU after it.
      */
     public float[][] embed(List<String> texts, EmbedOptions o) { return embeddings(texts, o).vectors(); }
 
@@ -1225,6 +1249,7 @@ public final class LlamaModel implements AutoCloseable {
             MemorySegment out = a.allocate(JAVA_FLOAT, (long) n * dim);
             MemorySegment counts = a.allocate(JAVA_INT, n);
             MemorySegment cb = callback(a, call, null);
+            startPooled(call);
             int rc = (int) N.EMBED.invokeExact(handle, in, n, o.normalize() ? 1 : 0, out, counts, cb, MemorySegment.NULL);
             pooledResult(rc, call, "embed");
             float[][] v = new float[n][];
@@ -1239,8 +1264,8 @@ public final class LlamaModel implements AutoCloseable {
     /**
      * Scores how well each document answers the query, as llama-server's /rerank does (the GGUF's own rerank prompt),
      * best first; {@link Scored#index()} is the document's position in documents. For Qwen3-Reranker a score is the
-     * probability, 0 to 1, that the document answers the query. {@link #cancel()} stops it between batches, with a
-     * {@link CancellationException}.
+     * probability, 0 to 1, that the document answers the query. {@link #cancel()} stops it with a
+     * {@link CancellationException}: on CPU within the batch being computed, on a GPU after it.
      */
     public List<Scored> rerank(String query, List<String> documents) {
         return thread.run(c -> rerankOn(c, query, documents));
@@ -1255,6 +1280,7 @@ public final class LlamaModel implements AutoCloseable {
             MemorySegment docs = strings(a, documents, null);
             MemorySegment out = a.allocate(JAVA_FLOAT, n);
             MemorySegment cb = callback(a, call, null);
+            startPooled(call);
             int rc = (int) N.RERANK.invokeExact(handle, NativeLibrary.cString(a, query), docs, n, out, cb, MemorySegment.NULL);
             pooledResult(rc, call, "rerank");
             return Vectors.rank(out.toArray(JAVA_FLOAT));

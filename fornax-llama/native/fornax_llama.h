@@ -98,6 +98,11 @@ int fornax_llama_chat_json_media(fornax_llama * h, const char * request_json, co
 // with a classifier head). n_gpu_layers: -1 = all. n_ctx: 0 = model default.
 fornax_llama * fornax_llama_create_pooled(const char * model_path, int n_gpu_layers, int n_ctx, int rerank);
 
+// From any thread: on non-zero, stops the pooled call in progress (and any started after, until it is set to 0 again)
+// with "cancelled" (rc 13). On the CPU backend it stops within a graph node of the batch being computed, rather than
+// after the batch, as cb does; a GPU backend's batch runs to its end first. Only for a pooled handle.
+void fornax_llama_cancel(fornax_llama * h, int on);
+
 // The length of one embedding (floats).
 int fornax_llama_n_embd(fornax_llama * h);
 

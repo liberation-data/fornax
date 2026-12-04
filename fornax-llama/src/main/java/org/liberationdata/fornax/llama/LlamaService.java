@@ -39,6 +39,9 @@ public final class LlamaService implements WorkerService {
         model = LlamaModel.inProcess(gguf, mmproj, mode, gpuLayers, contextSize, in.integer());
     }
 
+    /** An embed or rerank stops within its batch (#308); chat stops through its Call. */
+    @Override public void cancel() { model.cancelPooled(); }
+
     /** A model with slots batches its calls: as many run at once, each stopping through its own Call. */
     @Override public int lanes() { return model.slots(); }
 

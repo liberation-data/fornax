@@ -10,6 +10,7 @@
 #include "fornax_llama_vocab.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -117,6 +118,9 @@ struct fornax_llama {
     mtmd_context *  mctx  = nullptr;  // only for a handle from fornax_llama_create_mm
     enum llama_pooling_type pooling = LLAMA_POOLING_TYPE_NONE;  // not NONE: a handle from fornax_llama_create_pooled
     int pooled_max = 0;  // a pooled handle's largest context: it starts smaller and grows to fit (run_pooled)
+    // A pooled handle's fornax_llama_cancel: llama.cpp's abort callback reads it during a batch's compute, which on
+    // CPU can take seconds (a whole call may be one batch); cb only gets a say between batches.
+    std::atomic<bool> cancelled{false};
     std::vector<fornax_llama_slot> slots;  // not empty: a handle from fornax_llama_create_batched
 };
 
@@ -646,7 +650,7 @@ constexpr int POOLED_START = 512;
 // In whole steps of 256: llama.cpp rounds the context itself up to one, and reserves its graph for a batch rounded up to a
 // multiple of n_seq_max (256 here), so a batch that isn't one leaves mean pooling two sizes that don't match, which
 // aborts. pooled_max is still what an input may be.
-llama_context * pooled_context(llama_model * model, uint32_t n) {
+llama_context * pooled_context(fornax_llama * h, uint32_t n) {
     n = (n + 255) / 256 * 256;
     llama_context_params cp = llama_context_default_params();
     cp.n_ctx        = n;
@@ -656,7 +660,10 @@ llama_context * pooled_context(llama_model * model, uint32_t n) {
     cp.n_batch = cp.n_ubatch = cp.n_ctx;
     // no more sequences than outputs: llama.cpp sizes its output buffer for n_seq_max and asserts it fits n_batch
     cp.n_seq_max    = std::min((uint32_t) llama_max_parallel_sequences(), cp.n_batch);
-    return llama_init_from_model(model, cp);
+    // Only the CPU backend asks it, between graph nodes; a GPU backend's batch runs to its end.
+    cp.abort_callback      = [](void * u) { return static_cast<fornax_llama *>(u)->cancelled.load(std::memory_order_relaxed); };
+    cp.abort_callback_data = h;
+    return llama_init_from_model(h->model, cp);
 }
 
 // Runs inputs through a pooled (embeddings or rerank) context, each as its own sequence, packing as many into one
@@ -682,7 +689,7 @@ int run_pooled(fornax_llama * h, const std::vector<std::vector<llama_token>> & i
         uint32_t n = llama_n_batch(h->ctx);
         while (n < want) n *= 2;
         n = std::min(n, (uint32_t) h->pooled_max);
-        llama_context * bigger = pooled_context(h->model, n);
+        llama_context * bigger = pooled_context(h, n);
         if (!bigger) return fail("failed to grow the context to " + std::to_string(n) + " tokens", 5);
         llama_batch_ext_free(h->batch);
         h->batch = nullptr;
@@ -712,13 +719,13 @@ int run_pooled(fornax_llama * h, const std::vector<std::vector<llama_token>> & i
         }
         llama_memory_clear(llama_get_memory(h->ctx), true);  // each batch stands alone
         if (int r = llama_process(h->ctx, LLAMA_PROCESS_TYPE_DECODE, h->batch); r != 0)
-            return fail("llama_process failed: " + std::to_string(r), 3);
+            return h->cancelled.load() ? fail("cancelled", 13) : fail("llama_process failed: " + std::to_string(r), 3);
         for (size_t i = first; i < next; i++) {
             const float * v = llama_get_embeddings_seq(h->ctx, (llama_seq_id) (i - first));
             if (!v) return fail("no pooled output for input " + std::to_string(i), 16);
             out((int) i, v);
         }
-        if (cb && cb("", user) != 0) return fail("cancelled", 13);
+        if (h->cancelled.load() || (cb && cb("", user) != 0)) return fail("cancelled", 13);
     }
     return 0;
 }
@@ -965,7 +972,7 @@ fornax_llama * fornax_llama_create_pooled(const char * model_path, int n_gpu_lay
     // what it's given (run_pooled), so short inputs don't reserve the compute buffer of long ones.
     h->pooled_max = n_ctx > 0 ? n_ctx : (int) llama_model_n_ctx_train(h->model);
     if (h->pooled_max <= 0) { g_err = "the model gives no context size: set one"; fornax_llama_destroy(h); return nullptr; }
-    h->ctx = pooled_context(h->model, (uint32_t) std::min(h->pooled_max, POOLED_START));
+    h->ctx = pooled_context(h, (uint32_t) std::min(h->pooled_max, POOLED_START));
     if (!h->ctx) { g_err = "failed to create llama_context"; fornax_llama_destroy(h); return nullptr; }
     h->pooling = llama_pooling_type(h->ctx);
     if (rerank && h->pooling != LLAMA_POOLING_TYPE_RANK) {
@@ -986,6 +993,8 @@ fornax_llama * fornax_llama_create_pooled(const char * model_path, int n_gpu_lay
     h->batch = llama_batch_ext_init(h->ctx);
     return h;
 }
+
+void fornax_llama_cancel(fornax_llama * h, int on) { h->cancelled.store(on != 0); }
 
 int fornax_llama_n_embd(fornax_llama * h) { return llama_model_n_embd_out(h->model); }
 

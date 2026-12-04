@@ -257,12 +257,14 @@ class EmbeddingsIT {
         long t0 = System.nanoTime();
         model.cancel();
         assertThrows(CancellationException.class, f::get);  // get() throws it unwrapped
-        System.out.printf("embed stopped %.0f ms after cancel%n", (System.nanoTime() - t0) / 1e6);
+        long cancelMs = (System.nanoTime() - t0) / 1_000_000;
+        System.out.printf("embed stopped %d ms after cancel%n", cancelMs);
+        assertTrue(cancelMs < 3000, "the embed went on " + cancelMs + " ms after cancel: it finished its batch (#308)");
         assertEquals(1024, model.embed("after a cancel").length);
     }
 
     @Test
-    void closeDuringAnEmbedStopsItBetweenBatches() throws Exception {
+    void closeDuringAnEmbedStopsIt() throws Exception {
         var m = new LlamaModel(W, Mode.EMBED);
         List<String> many = IntStream.range(0, 20_000).mapToObj(i -> "text " + i + " about kilns, glazes and clay bodies").toList();
         var running = m.embedAsync(many, EmbedOptions.DEFAULT);
