@@ -262,4 +262,15 @@ class BenchmarksTest {
         });
         assertEquals(400L, m.peakBytes());
     }
+
+    @Test
+    void countersThatGoMidRunCountAsNothingAndThePeakIsNoLowerThanTheStart() throws Exception {
+        Path vram = Files.writeString(device("card0").resolve("mem_info_vram_used"), "100");
+        var m = Benchmarks.GpuMemory.peakDuring(reader(), () -> {
+            Files.delete(vram);
+            Thread.sleep(120);
+            return 1;
+        });
+        assertEquals(0L, m.peakBytes());
+    }
 }
