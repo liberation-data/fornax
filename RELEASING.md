@@ -9,9 +9,9 @@ messages until the release that has them is on Maven Central and its advisory is
 
 | # | Step | Done when | Who says go |
 |---|---|---|---|
-| 1 | **Freeze** a commit; the changelog has its heading and date, and `jbang-catalog.json` names the version (the dry run doesn't check that, and publishing fails on it after the approval) | nothing is merged after it but fixes found below | maintainer |
+| 1 | **Freeze** a commit; the changelog has its heading and date, and `jbang-catalog.json` names the version (the dry run checks it) | nothing is merged after it but fixes found below | maintainer |
 | 2 | **Test** it: the full suites on Vulkan, HIP and Metal, and the model-free build | the raw logs are read, the skips counted against the last release's, and the libraries' hashes are of this commit | |
-| 3 | **Dry run:** `gh workflow run release.yml --ref <branch> -f dry_run=true` | it passes, every job. Before tagging, every time: it runs tests without a GPU, which the suites don't | |
+| 3 | **Dry run:** `gh workflow run release.yml --ref <branch> -f dry_run=true` (add `-f version=<version>` if `gradle.properties` doesn't say `<version>-SNAPSHOT`) | it passes, every job. Before tagging, every time: it runs tests without a GPU, which the suites don't, and checks `jbang-catalog.json` against the version | |
 | 4 | **Tag and publish** `v<version>` on GitHub, from that commit | the release workflow waits for approval | maintainer |
 | 5 | **Upload** to Maven Central | `verify-central` passes: the sample builds from repo1.maven.org; and `release-assets`: install.sh's downloads are on the release | maintainer, in `release` |
 | 6 | **JBang catalog:** pull `fornax4j/jbang-catalog`, then copy the tag's `jbang-catalog.json` | its `check-drift.sh` passes, and `jbang fornax@fornax4j --version` says the version (GitHub caches the file for 5 minutes) | |
