@@ -1,14 +1,14 @@
 package org.liberationdata.fornax.onnx;
 
 import java.io.IOException;
-import java.nio.file.StandardOpenOption;
-import java.nio.channels.FileChannel;
-import java.nio.ByteBuffer;
-import java.lang.foreign.MemorySegment;
 import java.io.UncheckedIOException;
 import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -122,6 +122,14 @@ public final class OnnxModel implements AutoCloseable {
     static OrtSession load(Source source, OrtSession.Options options) {
         // Off the heap: a model is often larger than a JVM's heap (Grounding DINO tiny is 719 MB). ORT copies the model
         // and its siblings' bytes as it creates the session, so the memory is freed as soon as that returns.
+        try {
+            // protobuf's limit, checked before anything is read: a bigger model keeps its weights in sibling files
+            if (Files.size(source.model().path()) > Integer.MAX_VALUE) {
+                throw new ModelRefused("a model file is over 2 GB; its weights belong in sibling files");
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
         try (var arena = Arena.ofConfined()) {
             MemorySegment model = pinnedNative(source.model(), arena);
             var siblings = new LinkedHashMap<String, MemorySegment>();
@@ -163,21 +171,6 @@ public final class OnnxModel implements AutoCloseable {
         }
     }
 
-    private static byte[] pinned(Pinned p) {
-        byte[] bytes;
-        try {
-            bytes = Files.readAllBytes(p.path());
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-        try {
-            String got = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
-            if (!got.equals(p.sha256())) throw new ModelRefused("a model file doesn't match its pinned sha256");
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException(e);
-        }
-        return bytes;
-    }
 
     public List<TensorSpec> inputs() {
         return inputs;
