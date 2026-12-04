@@ -2,6 +2,7 @@ package org.liberationdata.fornax.bench;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.MemoryReader;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -191,44 +192,43 @@ class BenchmarksTest {
         assertEquals("?", Benchmarks.Machine.pin(dir.resolve("missing.properties"), "llama.cpp"));
     }
 
-    @Test
-    void memoryIsInBytesAndMissingWithoutTheFile() throws Exception {
-        Path meminfo = Files.writeString(dir.resolve("meminfo"), "MemTotal:       127386092 kB\nMemFree: 1 kB\n");
-        assertEquals(127386092L * 1024, Benchmarks.Machine.firstNumber(meminfo, "MemTotal:\\s*(\\d+) kB", 1024));
-        assertNull(Benchmarks.Machine.firstNumber(dir.resolve("missing"), "MemTotal:\\s*(\\d+) kB", 1024));
-    }
+    /** amdgpu's counters for a GPU, under dir as sysfs has them, which the tests' reader reads. */
+    Path device(String card) throws Exception { return Files.createDirectories(dir.resolve("sys/class/drm/" + card + "/device")); }
+
+    MemoryReader reader() { return MemoryReader.linux(dir); }
 
     @Test
     void aCounterThatIsGoneOrGarbledCountsAsNothing() throws Exception {
-        Path device = Files.createDirectories(dir.resolve("card0/device"));
+        Path device = device("card0");
         Path vram = Files.writeString(device.resolve("mem_info_vram_used"), "100\n");
         Path gtt = Files.writeString(device.resolve("mem_info_gtt_used"), "1000\n");
-        List<Path> counters = Benchmarks.GpuMemory.counters(dir);
+        assertEquals(1100L, Benchmarks.GpuMemory.used(reader()));
         Files.writeString(vram, "busy");
-        assertEquals(1000L, Benchmarks.GpuMemory.used(counters));
+        assertEquals(1000L, Benchmarks.GpuMemory.used(reader()));
         Files.delete(gtt);
-        assertEquals(0L, Benchmarks.GpuMemory.used(counters));
+        assertNull(Benchmarks.GpuMemory.used(reader()));
     }
 
     @Test
     void noCountersMeansNoPeakButTheWorkStillRuns() throws Exception {
-        assertEquals(List.of(), Benchmarks.GpuMemory.counters(dir));                     // a card-less /sys/class/drm
-        assertEquals(List.of(), Benchmarks.GpuMemory.counters(dir.resolve("missing")));
-        Files.createDirectories(dir.resolve("card0/device"));                              // a card without amdgpu's counters
-        assertEquals(List.of(), Benchmarks.GpuMemory.counters(dir));
-        var m = Benchmarks.GpuMemory.peakDuring(List.of(), () -> "done");
+        assertNull(Benchmarks.GpuMemory.used(MemoryReader.linux(dir.resolve("missing"))));
+        Files.createDirectories(dir.resolve("sys/class/drm"));                            // a card-less /sys/class/drm
+        assertNull(Benchmarks.GpuMemory.used(reader()));
+        device("card0");                                                                   // a card without amdgpu's counters
+        assertNull(Benchmarks.GpuMemory.used(reader()));
+        Files.writeString(device("card0").resolve("mem_info_vram_total"), "100");          // a total, but nothing in use to measure
+        assertNull(Benchmarks.GpuMemory.used(reader()));
+        var m = Benchmarks.GpuMemory.peakDuring(reader(), () -> "done");
         assertEquals("done", m.value());
         assertNull(m.peakBytes());
     }
 
     @Test
     void peakIsAboveTheBaselineAcrossVramAndGtt() throws Exception {
-        Path device = Files.createDirectories(dir.resolve("card1/device"));
+        Path device = device("card1");
         Path vram = Files.writeString(device.resolve("mem_info_vram_used"), "100\n");
         Path gtt = Files.writeString(device.resolve("mem_info_gtt_used"), "1000\n");
-        List<Path> counters = Benchmarks.GpuMemory.counters(dir);
-        assertEquals(2, counters.size());
-        var m = Benchmarks.GpuMemory.peakDuring(counters, () -> {
+        var m = Benchmarks.GpuMemory.peakDuring(reader(), () -> {
             Files.writeString(gtt, "1300\n");
             Thread.sleep(200);
             Files.writeString(gtt, "1000\n");
@@ -239,11 +239,23 @@ class BenchmarksTest {
     }
 
     @Test
+    void peakIsOverEveryCard() throws Exception {
+        Files.writeString(device("card0").resolve("mem_info_vram_used"), "100\n");
+        Path other = Files.writeString(device("card1").resolve("mem_info_gtt_used"), "10\n");
+        assertEquals(110L, Benchmarks.GpuMemory.used(reader()));
+        var m = Benchmarks.GpuMemory.peakDuring(reader(), () -> {
+            Files.writeString(other, "60\n");
+            Thread.sleep(120);
+            return 1;
+        });
+        assertEquals(50L, m.peakBytes());
+    }
+
+    @Test
     void peakSeesMemoryStillHeldWhenTheWorkEnds() throws Exception {
         // Work that raises use just before it returns: the sampler, asleep for up to 50 ms, hasn't seen it yet.
-        Path device = Files.createDirectories(dir.resolve("card0/device"));
-        Path vram = Files.writeString(device.resolve("mem_info_vram_used"), "100");
-        var m = Benchmarks.GpuMemory.peakDuring(Benchmarks.GpuMemory.counters(dir), () -> {
+        Path vram = Files.writeString(device("card0").resolve("mem_info_vram_used"), "100");
+        var m = Benchmarks.GpuMemory.peakDuring(reader(), () -> {
             Thread.sleep(120);
             Files.writeString(vram, "500");
             return 1;

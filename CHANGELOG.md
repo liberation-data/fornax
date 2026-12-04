@@ -6,7 +6,9 @@
   macOS counts the pages of a model file Metal has mapped as in use, so its free figure may read low. Only a model over
   all the Mac's memory is refused there; Linux refuses both as before. Memory is now read by one `MemoryReader` in
   fornax-core, with a reader per OS (Linux, macOS) and per kind of GPU (amdgpu's counters, or a GPU that has the
-  system's memory), each saying how far its free figure can be trusted.
+  system's memory), each saying how far its free figure can be trusted. Fornax Studio's GPU meter and fornax-bench's
+  peak GPU memory and machine description read through it, in place of their own copies; what they report is the same.
+
 - The model an engine loads is the pinned file: `HfCache.find`, which `LlamaModel`, `TtsModel`, `WhisperModel`,
   `DemucsModel` and Fornax Studio load through, finds a file as `FornaxHub`'s status does. Another version at the same
   path, in another snapshot, is no longer taken for a catalogue file, and `downloaded()` agrees with `status`.
