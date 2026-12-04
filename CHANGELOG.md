@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.4 (unreleased)
+## 0.3.4 (2026-12-04)
 
 - New module, `fornax-onnx`: ONNX models through ONNX Runtime 1.29, in process through FFM, with no JNI and no
   library of Microsoft's on the class path. `OnnxModel` opens pinned files (each checked against its sha256 before
