@@ -173,6 +173,21 @@ class VisionTest {
         return out.toByteArray();
     }
 
+    /**
+     * A grey image's bytes are each channel's, as Pillow's {@code convert("RGB")} gives them; Java's own conversion treats
+     * grey as linear and would brighten 128 to 188.
+     */
+    @Test
+    void aGreyImageKeepsItsValues() throws Exception {
+        var grey = new BufferedImage(2, 1, BufferedImage.TYPE_BYTE_GRAY);
+        grey.getRaster().setSample(0, 0, 0, 128);
+        grey.getRaster().setSample(1, 0, 0, 255);
+        var out = new ByteArrayOutputStream();
+        ImageIO.write(grey, "png", out);
+        assertArrayEquals(bytes(128, 128, 128, 255, 255, 255), Rgb.decode(out.toByteArray(), Rgb.Limits.standard()).rgb());
+        assertArrayEquals(bytes(128, 128, 128, 255, 255, 255), Rgb.of(grey).rgb());
+    }
+
     @Test
     void imagesOverTheLimitsAreRefusedBeforeDecoding() throws Exception {
         byte[] small = png(40, 30);
@@ -223,6 +238,36 @@ class VisionTest {
         }
         float[] n = new Rgb(1, 1, new byte[] {(byte) 255, 0, 51}).normalised(new float[] {0.5f, 0, 0.1f}, new float[] {0.5f, 1, 0.5f});
         assertArrayEquals(new float[] {1f, 0f, 0.2f}, n, 1e-6f);
+    }
+
+    /**
+     * A non-flat image, shrunk one way and grown the other, and resized along one side only: byte for byte what
+     * Pillow 12.3's {@code Image.resize(size, Image.BILINEAR)} gives for the same pixels.
+     */
+    @Test
+    void resizeIsPillowsBilinearByteForByte() {
+        int w = 7, h = 5;
+        byte[] px = new byte[w * h * 3];
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) for (int c = 0; c < 3; c++) {
+            px[(y * w + x) * 3 + c] = (byte) ((x * 37 + y * 91 + c * 53) % 256);
+        }
+        var image = new Rgb(w, h, px);
+        assertArrayEquals(bytes(55, 108, 147, 130, 168, 168, 163, 134, 104, 138, 145, 128, 131, 142, 99, 95, 116, 169, 95,
+                102, 117, 96, 143, 152, 169, 169, 126, 117, 170, 182, 140, 114, 103, 83, 114, 125), image.resize(3, 4).rgb());
+        assertArrayEquals(bytes(79, 132, 127, 96, 123, 144, 114, 114, 158, 101, 138, 115, 108, 161, 109, 132, 185, 133, 156,
+                142, 150, 151, 127, 147, 108, 151, 119, 121, 124, 134, 138, 98, 151, 87, 140, 135, 104, 130, 152, 122, 122,
+                166, 109, 146, 131, 116, 139, 129, 140, 111, 153, 112, 128, 110, 102, 147, 95, 119, 171, 119, 141, 137, 142,
+                158, 106, 159), image.resize(11, 2).rgb());
+        assertArrayEquals(bytes(39, 92, 145, 76, 129, 182, 113, 166, 109, 150, 203, 146, 187, 130, 183, 114, 167, 74, 151,
+                58, 111, 125, 178, 89, 162, 73, 126, 57, 110, 106, 94, 147, 143, 131, 127, 123, 111, 164, 160, 148, 144, 197,
+                69, 122, 175, 106, 159, 212, 143, 196, 103, 180, 87, 140, 71, 124, 67, 108, 161, 104, 145, 88, 141),
+                image.resize(7, 3).rgb());
+    }
+
+    private static byte[] bytes(int... values) {
+        byte[] b = new byte[values.length];
+        for (int i = 0; i < b.length; i++) b[i] = (byte) values[i];
+        return b;
     }
 
     @Test

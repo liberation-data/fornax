@@ -65,10 +65,22 @@ public record Rgb(int width, int height, byte[] rgb) {
         }
     }
 
-    /** The pixels of {@code image}, as RGB; alpha is dropped. */
+    /**
+     * The pixels of {@code image}, as RGB; alpha is dropped. An 8-bit grey image's values become each channel's as they
+     * are, as Pillow's {@code convert("RGB")} makes them, not through Java's colour conversion, which takes grey as linear
+     * and brightens it.
+     */
     public static Rgb of(BufferedImage image) {
         int w = image.getWidth(), h = image.getHeight();
         byte[] out = new byte[Math.multiplyExact(Math.multiplyExact(w, h), 3)];
+        var raster = image.getRaster();
+        if (image.getColorModel().getColorSpace().getType() == java.awt.color.ColorSpace.TYPE_GRAY
+                && raster.getSampleModel().getSampleSize(0) == 8) {
+            for (int y = 0, o = 0; y < h; y++) {
+                for (int x = 0; x < w; x++, o += 3) out[o] = out[o + 1] = out[o + 2] = (byte) raster.getSample(x, y, 0);
+            }
+            return new Rgb(w, h, out);
+        }
         int[] row = new int[w];
         for (int y = 0; y < h; y++) {
             image.getRGB(0, y, w, 1, row, 0, w);
