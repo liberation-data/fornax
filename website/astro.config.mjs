@@ -53,6 +53,7 @@ export default defineConfig({
                         { slug: 'docs/guides/language-models' },
                         'docs/guides/vision',
                         'docs/guides/embeddings',
+                        'docs/guides/detection',
                         { slug: 'docs/guides/jitllm', badge: { text: 'Next', variant: 'default' } },
                         { slug: 'docs/guides/speech' },
                         { slug: 'docs/guides/speech-to-text' },
