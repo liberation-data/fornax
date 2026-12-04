@@ -112,7 +112,8 @@ jobs:
           if strings "out/$FILE" | grep -E 'OneCollector|events\.data\.microsoft\.com|libcurl'; then
             echo "::error::the library has telemetry or libcurl in it"; exit 1
           fi
-          nm -g "out/$FILE" | grep -q 'OrtGetApiBase'
+          # a stripped Linux library has only its dynamic symbols, which are what dlopen sees
+          if [ "$RUNNER_OS" = macOS ]; then nm -g "out/$FILE"; else nm -D --defined-only "out/$FILE"; fi | grep -q 'OrtGetApiBase'
           (cd out && shasum -a 256 "$FILE" | tee -a SOURCE.txt)
           ls -l out
           cat out/SOURCE.txt
