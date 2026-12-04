@@ -39,6 +39,9 @@ class VisionWeightsTest {
         assertEquals(VisionWeights.SAM2_1_SMALL, VisionWeights.named("SAM2_1_SMALL"));
         assertEquals(VisionWeights.GROUNDING_DINO_TINY, VisionWeights.named("grounding-dino-tiny"));
         assertEquals("Grounding DINO tiny", VisionWeights.GROUNDING_DINO_TINY.title());
+        assertEquals("object detector", VisionWeights.GROUNDING_DINO_TINY.kind());
+        assertEquals("segmentation model", VisionWeights.SAM2_1_TINY.kind());
+        assertEquals("segmentation model", VisionWeights.SAM2_1_SMALL.kind());
         assertThrows(IllegalArgumentException.class, () -> VisionWeights.named("owlv2"));
     }
 

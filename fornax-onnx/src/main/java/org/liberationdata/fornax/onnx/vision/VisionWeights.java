@@ -44,6 +44,15 @@ public enum VisionWeights {
         return set().title();
     }
 
+    /**
+     * What kind of model it is, in words, as everywhere Fornax names a kind ({@link ModelSet.Kind#noun()}): "object
+     * detector", "segmentation model". With {@link #title()}, how an app names the model it loaded: "Grounding DINO tiny,
+     * object detector".
+     */
+    public String kind() {
+        return set().kind().noun();
+    }
+
     /** Its license, as the catalogue gives it. */
     public String license() {
         return set().license();

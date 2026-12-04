@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Every kind of model has one name in words, `ModelSet.Kind.noun()` (and `aNoun()`), used by the CLI, the server and
+  the hub's messages alike: a vision model (Qwen3-VL, MedGemma) is now "a vision-language model", and a Whisper model
+  "a speech-to-text model" everywhere. `VisionWeights.kind()` names a vision model's kind: "object detector",
+  "segmentation model".
 - The catalogue has detection and segmentation models, for ONNX Runtime: `grounding-dino-tiny` (`Kind.DETECTION`), and
   `sam2.1-tiny` and `sam2.1-small` (`Kind.SEGMENTATION`). `fornax pull` fetches them; `fornax server` neither serves
   nor lists them (`ModelCatalog.hasServerEndpoint(kind)` says which kinds it does). A `switch` over `ModelSet.Kind`

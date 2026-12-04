@@ -25,8 +25,51 @@ import java.util.Optional;
 public record ModelSet(String id, Kind kind, String title, String engine, List<Part> parts, String license,
                        boolean gated, List<String> aliases) {
 
-    /** What a model makes. */
-    public enum Kind { CHAT, VISION, SPEECH, TRANSCRIPTION, IMAGE, SONG, VIDEO, DETECTION, SEGMENTATION }
+    /**
+     * What a model makes. {@link #noun()} names a kind in words, the same way wherever Fornax names one (the CLI, the
+     * server, the hub's messages, an app naming the models it loaded).
+     */
+    public enum Kind {
+        /** A chat model: a language model that reads text and answers in text. */
+        CHAT,
+        /** A vision-language model: a language model that also reads images, and answers about them in text. */
+        VISION,
+        /** A speech model: it speaks text aloud. */
+        SPEECH,
+        /** A speech-to-text model: it writes down what is said in a recording. */
+        TRANSCRIPTION,
+        /** An image model: it draws an image from a prompt, or edits one. */
+        IMAGE,
+        /** A song model: it makes a song, music and vocals, from a style and lyrics. */
+        SONG,
+        /** A video model: it makes a clip from a prompt, or from a first frame. */
+        VIDEO,
+        /** An object detector: it finds the things a text names in an image, each as a box with a score. Not a language model. */
+        DETECTION,
+        /** A segmentation model: it outlines the thing a box (or point) marks in an image, as a mask. Not a language model. */
+        SEGMENTATION;
+
+        /** This kind in words: "chat model", "vision-language model", "object detector", "segmentation model". */
+        public String noun() {
+            return switch (this) {
+                case CHAT -> "chat model";
+                case VISION -> "vision-language model";
+                case SPEECH -> "speech model";
+                case TRANSCRIPTION -> "speech-to-text model";
+                case IMAGE -> "image model";
+                case SONG -> "song model";
+                case VIDEO -> "video model";
+                case DETECTION -> "object detector";
+                case SEGMENTATION -> "segmentation model";
+            };
+        }
+
+        /** {@link #noun()} with its article: "a chat model", "an image model", "an object detector". */
+        public String aNoun() {
+            String n = noun();
+            return ("aeiou".indexOf(n.charAt(0)) >= 0 ? "an " : "a ") + n;
+        }
+    }
 
     /**
      * Where a file comes from: a path in a Hugging Face repo at a revision (a branch, tag or commit; usually
