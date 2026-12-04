@@ -18,10 +18,10 @@ import org.liberationdata.fornax.onnx.WordPiece;
  * look for in, a box for each thing found out, with its label and score.
  *
  * <p>Preprocessing is Hugging Face's GroundingDinoImageProcessor's, matched exactly: resized to 800 by 800 (Pillow's
- * bilinear), scaled to 0..1, normalised with ImageNet's mean and standard deviation. The labels are joined as
- * {@code "solar panel. swimming pool. tree."} and tokenized with BERT's uncased WordPiece, which is the model's text
- * encoder's. Each of the 900 queries' boxes is scored per label as the highest sigmoid over that label's tokens; the best
- * label above the threshold names it, and overlapping boxes of a label are reduced to the best (non-maximum
+ * bilinear), scaled to 0..1, normalised with ImageNet's mean and standard deviation. Each label is its own prompt,
+ * {@code "swimming pool."}, tokenized with BERT's uncased WordPiece, which is the model's text encoder's: one run per
+ * label (see {@link #detect}). Each of the 900 queries' boxes is scored for the label as the highest sigmoid over its
+ * tokens; those above the threshold are kept, and overlapping boxes of a label are reduced to the best (non-maximum
  * suppression).
  */
 public final class GroundingDino implements AutoCloseable {
@@ -96,43 +96,48 @@ public final class GroundingDino implements AutoCloseable {
         return r;
     }
 
-    /** Finds {@code labels} in {@code image}. Boxes are in the image's own pixels. */
+    /**
+     * Finds {@code labels} in {@code image}. Boxes are in the image's own pixels.
+     *
+     * <p>One model run per label: in this export only a prompt's first phrase is scored as the model was trained (its
+     * later phrases score near zero, whatever is in the picture), so each label is asked on its own, with the image
+     * prepared once. A query's score for a label is the highest sigmoid over the label's tokens.
+     */
     public List<Detection> detect(Rgb image, List<String> labels, Options options) {
-        var prompt = prompt(labels);
-        long[] ids = prompt.encoding().ids();
-        int n = ids.length;
+        if (labels.isEmpty()) throw new IllegalArgumentException("no labels to look for");
+        var prompts = labels.stream().map(l -> prompt(List.of(l))).toList();   // checks every label before any run
         float[] pixels = image.resize(SIDE, SIDE).normalised(MEAN, STD);
         long[] mask = new long[SIDE * SIDE];
         Arrays.fill(mask, 1);
-        float[] logits, boxes;
-        try (var arena = Arena.ofConfined()) {
-            var out = model.run(Map.of(
-                    "pixel_values", Tensor.ofFloats(arena, pixels, 1, 3, SIDE, SIDE),
-                    "pixel_mask", Tensor.ofLongs(arena, mask, 1, SIDE, SIDE),
-                    "input_ids", Tensor.ofLongs(arena, ids, 1, n),
-                    "attention_mask", Tensor.ofLongs(arena, prompt.encoding().attentionMask(), 1, n),
-                    "token_type_ids", Tensor.ofLongs(arena, prompt.encoding().typeIds(), 1, n)), arena);
-            logits = out.get("logits").floats();
-            boxes = out.get("pred_boxes").floats();
-        }
-        int queries = boxes.length / 4, width = logits.length / queries;
         var found = new ArrayList<Detection>();
-        for (int q = 0; q < queries; q++) {
-            int best = -1;
-            float bestScore = 0;
+        try (var arena = Arena.ofConfined()) {
+            Tensor pixelValues = Tensor.ofFloats(arena, pixels, 1, 3, SIDE, SIDE), pixelMask = Tensor.ofLongs(arena, mask, 1, SIDE, SIDE);
             for (int l = 0; l < labels.size(); l++) {
-                float s = 0;
-                for (int t : prompt.spans()[l]) s = Math.max(s, sigmoid(logits[q * width + t]));
-                if (s > bestScore) {
-                    bestScore = s;
-                    best = l;
+                var prompt = prompts.get(l);
+                long[] ids = prompt.encoding().ids();
+                int n = ids.length;
+                float[] logits, boxes;
+                try (var runArena = Arena.ofConfined()) {
+                    var out = model.run(Map.of(
+                            "pixel_values", pixelValues,
+                            "pixel_mask", pixelMask,
+                            "input_ids", Tensor.ofLongs(runArena, ids, 1, n),
+                            "attention_mask", Tensor.ofLongs(runArena, prompt.encoding().attentionMask(), 1, n),
+                            "token_type_ids", Tensor.ofLongs(runArena, prompt.encoding().typeIds(), 1, n)), runArena);
+                    logits = out.get("logits").floats();
+                    boxes = out.get("pred_boxes").floats();
+                }
+                int queries = boxes.length / 4, width = logits.length / queries;
+                for (int q = 0; q < queries; q++) {
+                    float s = 0;
+                    for (int t : prompt.spans()[0]) s = Math.max(s, sigmoid(logits[q * width + t]));
+                    if (s < options.threshold()) continue;
+                    float cx = boxes[q * 4], cy = boxes[q * 4 + 1], w = boxes[q * 4 + 2], h = boxes[q * 4 + 3];
+                    var box = new Box((cx - w / 2) * image.width(), (cy - h / 2) * image.height(),
+                            (cx + w / 2) * image.width(), (cy + h / 2) * image.height()).clip(image.width(), image.height());
+                    found.add(new Detection(labels.get(l), s, box));
                 }
             }
-            if (best < 0 || bestScore < options.threshold()) continue;
-            float cx = boxes[q * 4], cy = boxes[q * 4 + 1], w = boxes[q * 4 + 2], h = boxes[q * 4 + 3];
-            var box = new Box((cx - w / 2) * image.width(), (cy - h / 2) * image.height(),
-                    (cx + w / 2) * image.width(), (cy + h / 2) * image.height()).clip(image.width(), image.height());
-            found.add(new Detection(labels.get(best), bestScore, box));
         }
         return nms(found, options);
     }
