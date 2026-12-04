@@ -44,7 +44,20 @@ class MemoryCheckTest {
         assertEquals(List.of(), said);
     }
 
-    /** It is the reader's word that decides, not the OS: a Mac's reader through the whole check, then the same room read as firm. */
+    /** Trust only softens a refusal: what may not fit has the same notice either way, and what fits has none. */
+    @Test void whereFreeMayReadLowWhatMayNotFitAndWhatFitsAreAsBefore() {
+        var low = new Memory.Room(20 * GB, 32 * GB, 10 * GB).trusted(Memory.Trust.MAY_READ_LOW);
+        check(5, 100, low);
+        check(5, 100, low.trusted(Memory.Trust.FIRM));
+        assertEquals(2, said.size());
+        assertEquals(said.get(1), said.get(0));
+        assertTrue(said.get(0).startsWith("m.gguf may not fit"), said.get(0));
+        said.clear();
+        check(1, 1, new Memory.Room(20 * GB, 32 * GB).trusted(Memory.Trust.MAY_READ_LOW));
+        assertEquals(List.of(), said);
+    }
+
+    /** It is the reader's word that decides, not the OS:a Mac's reader through the whole check, then the same room read as firm. */
     @Test void theReadersTrustDecidesAndNotTheMachine() {
         var mac = new MemoryReader(new MacMemory(java.util.Map.of("hw.memsize", 32 * GB, "kern.memorystatus_level", 50L)::get), GpuReader.UNIFIED);
         var room = mac.room(true);
