@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.server;
 
+import org.liberationdata.fornax.hub.ModelFacts;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.liberationdata.fornax.ModelPool;
@@ -7,6 +8,7 @@ import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.GgufHeaderTest;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelFolders;
+import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.PullListener;
 import org.liberationdata.fornax.server.Engines.Use;
 
@@ -227,6 +229,7 @@ class PooledEnginesTest {
         try (var e = engines(false)) {
             e.checkChat("qwen3-0.6b", false);
             assertTrue(e.models().stream().anyMatch(m -> m.id().equals("qwen3-0.6b")));
+            assertTrue(e.models().stream().allMatch(m -> m.facts().equals(ModelFacts.NONE)), "a file that isn't a GGUF says nothing");
             notServed(() -> e.checkChat("qwen3-4b", false));
         }
     }
@@ -452,6 +455,111 @@ class PooledEnginesTest {
             assertTrue(x.getMessage().startsWith("qwen-image-edit edits an image"), x.getMessage());
             assertTrue(x.getMessage().endsWith("; use " + others), x.getMessage());
             assertTrue(others.contains("flux2-klein") && !others.contains("qwen-image-edit"), others);
+        }
+    }
+
+    /** A reference not in the cache has no facts, and listing it fetches nothing. */
+    @Test void aReferenceNotInTheCacheHasNoFacts() {
+        String ref = "someone/absent-embed-GGUF:Q4_K_M";
+        try (var e = engines(false, ref)) {
+            assertEquals(ModelFacts.NONE, factsOf(e, ref));
+            assertFalse(Files.exists(dir.resolve("hf/models--someone--absent-embed-GGUF")));
+        }
+    }
+
+    private ModelFacts factsOf(PooledEngines e, String id) {
+        return e.models().stream().filter(m -> m.id().equals(id)).findFirst().orElseThrow().facts();
+    }
+
+    private static byte[] header(int width) {
+        return GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.tokens", new String[] {"a", "b"},
+                "qwen3.embedding_length", width, "qwen3.context_length", 32768);
+    }
+
+    @Test void aModelOnDiskIsListedWithItsHeadersFactsUnloaded() throws Exception {
+        Path models = Files.createDirectories(dir.resolve("models"));
+        var chat = ModelCatalog.byName("qwen3-0.6b").orElseThrow();
+        for (var p : chat.parts()) {
+            Path f = models.resolve(p.primary().file());
+            Files.createDirectories(f.getParent());
+            Files.write(f, header(1024));
+        }
+        Path embed = Files.write(dir.resolve("my-embed.gguf"), header(512));
+        try (var e = engines(false, embed.toString())) {
+            assertEquals(new ModelFacts(null, 32768), factsOf(e, "qwen3-0.6b"));
+            assertEquals(new ModelFacts(512, 32768), factsOf(e, embed.toString()));
+            assertTrue(e.models().stream().noneMatch(Engines.Listed::loaded));
+            Files.write(embed, GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.embedding_length", 256));
+            assertEquals(new ModelFacts(256, null), factsOf(e, embed.toString()), "a replaced file is read again");
+            Files.write(embed, java.util.Arrays.copyOf(header(512), 60));
+            assertEquals(ModelFacts.NONE, factsOf(e, embed.toString()), "a damaged one says nothing");
+        }
+    }
+
+    private void downloaded(String... ids) throws Exception {
+        for (String id : ids) for (var p : ModelCatalog.require(id).parts()) {
+            Path f = dir.resolve("models").resolve(p.primary().file());
+            Files.createDirectories(f.getParent());
+            Files.write(f, header(1024));
+        }
+    }
+
+    /** Every served kind's, over HTTP; qwen-image-edit is an image model this API has no request for. */
+    @Test void aModelsCapabilitiesAreWhatARequestCanAskOfIt() throws Exception {
+        downloaded("qwen3-0.6b", "qwen3-vl-4b", "flux2-klein", "qwen-image-edit", "kokoro", "whisper-base.en");
+        Files.write(dir.resolve("models/Qwen3-Embedding-0.6B-Q8_0.gguf"), header(1024));
+        try (var server = FornaxServer.builder().port(0).hub(hub()).log(s -> {}).build().start();
+             var http = java.net.http.HttpClient.newHttpClient()) {
+            var r = http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create("http://127.0.0.1:" + server.port() + "/v1/models"))
+                    .build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+            var data = (List<?>) ((java.util.Map<?, ?>) org.liberationdata.fornax.Json.parse(r.body())).get("data");
+            var byId = new java.util.HashMap<String, java.util.Map<?, ?>>();
+            for (Object m : data) byId.put((String) ((java.util.Map<?, ?>) m).get("id"), (java.util.Map<?, ?>) m);
+            assertEquals(List.of("chat"), byId.get("qwen3-0.6b").get("capabilities"));
+            assertEquals(List.of("chat", "vision"), byId.get("qwen3-vl-4b").get("capabilities"));
+            assertEquals(List.of("image"), byId.get("flux2-klein").get("capabilities"));
+            assertEquals(List.of("speech"), byId.get("kokoro").get("capabilities"));
+            assertEquals(List.of("transcription"), byId.get("whisper-base.en").get("capabilities"));
+            var embed = byId.get(PooledEngines.EMBEDDING);
+            assertEquals(List.of("embedding"), embed.get("capabilities"));
+            assertEquals(1024, ((Number) embed.get("dimensions")).intValue());
+            assertEquals(32768, ((Number) embed.get("context_length")).intValue());
+            for (String id : List.of("flux2-klein", "kokoro", "whisper-base.en"))
+                assertFalse(byId.get(id).containsKey("context_length"), id);
+            assertEquals(List.of(), byId.get("qwen-image-edit").get("capabilities"));
+        }
+    }
+
+    @Test void aVisionModelHasNoCapabilitiesWhereTheEngineDoesntRunIt() throws Exception {
+        downloaded("qwen3-0.6b", "qwen3-vl-4b");
+        try (var e = jitllm(false)) {
+            var byId = e.models().stream().collect(java.util.stream.Collectors.toMap(Engines.Listed::id, Engines.Listed::capabilities));
+            assertEquals(List.of("chat"), byId.get("qwen3-0.6b"));
+            assertEquals(List.of(), byId.get("qwen3-vl-4b"));
+        }
+    }
+
+    @Test void aModelOfAKindNoEndpointTakesHasNoCapabilities() {
+        var song = ModelCatalog.all().stream().filter(m -> m.kind() == ModelSet.Kind.SONG).findFirst().orElseThrow();
+        try (var e = engines(false, song.id())) {
+            var listed = e.models().stream().filter(m -> m.id().equals(song.id())).findFirst().orElseThrow();
+            assertEquals("song", listed.kind());
+            assertEquals(List.of(), listed.capabilities());
+            assertEquals(ModelFacts.NONE, listed.facts());
+        }
+    }
+
+    /** A reference already in the cache has its file's facts before any request finds it; nothing is fetched for them. */
+    @Test void aCachedReferenceHasItsFilesFacts() throws Exception {
+        Path snapshot = Files.createDirectories(dir.resolve("hf/models--someone--some-embed-GGUF/snapshots/abc"));
+        Path gguf = Files.write(snapshot.resolve("some-embed-Q4_K_M.gguf"), header(384));
+        String ref = "someone/some-embed-GGUF:Q4_K_M";
+        try (var e = engines(false, ref)) {
+            assertEquals(new ModelFacts(384, 32768), factsOf(e, ref));
+            e.find(ref, Use.EMBED, true);
+            assertEquals(new ModelFacts(384, 32768), factsOf(e, ref));
+            Files.delete(gguf);
+            assertEquals(ModelFacts.NONE, factsOf(e, ref), "deleted while the server runs");
         }
     }
 }

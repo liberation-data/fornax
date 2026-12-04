@@ -3,6 +3,7 @@ package org.liberationdata.fornax.server;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.ModelPool;
 import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.ModelFacts;
 import org.liberationdata.fornax.hub.GgufHeader;
 import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.hub.ModelCatalog;
@@ -66,6 +67,8 @@ final class PooledEngines implements Engines {
     private final int parallel;   // chat requests at once per language model: its slots
     /** Each model with slots' KV cache, by GGUF: read from its header once, not on every request. */
     private final Map<String, Long> kvBytes = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Each listed model's facts, by use, GGUF, size and modification time: a file is read again only once it changes. */
+    private final Map<String, ModelFacts> facts = new java.util.concurrent.ConcurrentHashMap<>();
     private final PullListener pulls;
     private final Consumer<String> log;
     private final boolean allowDownloads;
@@ -347,20 +350,59 @@ final class PooledEngines implements Engines {
         for (String name : configured) {
             Use use = use(name);
             String id = canonical(name, use);
-            out.putIfAbsent(id, new Listed(id, kind(id, use), loaded.contains(key(use, id))));
+            out.putIfAbsent(id, listed(id, use, loaded.contains(key(use, id))));
         }
         for (String key : loaded) {
             int colon = key.indexOf(':');
             String id = key.substring(colon + 1);
-            out.putIfAbsent(id, new Listed(id, kind(id, Use.valueOf(key.substring(0, colon))), true));
+            out.putIfAbsent(id, listed(id, Use.valueOf(key.substring(0, colon)), true));
         }
         for (ModelSet m : ModelCatalog.all()) {
             if (!ModelCatalog.hasServerEndpoint(m.kind()) || !served(m) || out.containsKey(m.id())) continue;
-            if (hub.status(m).available()) out.put(m.id(), new Listed(m.id(), kind(m.id(), use(m.id())), false));
+            if (hub.status(m).available()) out.put(m.id(), listed(m.id(), use(m.id()), false));
         }
         if (!out.containsKey(EMBEDDING) && hub.find(EMBEDDING_WEIGHTS.repo, EMBEDDING_WEIGHTS.modelFile).isPresent())
-            out.put(EMBEDDING, new Listed(EMBEDDING, "embedding", false));
+            out.put(EMBEDDING, listed(EMBEDDING, Use.EMBED, false));
         return List.copyOf(out.values());
+    }
+
+    private Listed listed(String id, Use use, boolean loaded) {
+        String kind = kind(id, use);
+        return new Listed(id, kind, loaded, facts(id, use), capabilities(id, kind));
+    }
+
+    /** What a request can ask of the model here: nothing of one that every request is refused for. */
+    private List<String> capabilities(String id, String kind) {
+        return switch (kind) {
+            case "vision" -> jitllm ? List.of() : List.of("chat", "vision");   // as check() refuses
+            case "image" -> ModelCatalog.byName(id).filter(ModelCatalog::needsRefImage).isPresent() ? List.of() : List.of("image");   // as images() refuses
+            case "chat", "embedding", "speech", "transcription" -> List.of(kind);
+            default -> List.of();
+        };
+    }
+
+    /** A language or embedding model's facts, from its GGUF if it is here (nothing is fetched). Each file is read once. */
+    private ModelFacts facts(String id, Use use) {
+        if (use != Use.CHAT && use != Use.EMBED) return ModelFacts.NONE;
+        return gguf(id, use).map(p -> facts.computeIfAbsent(use + ":" + p + ":" + stamp(p), k -> ModelFacts.of(p, use == Use.EMBED)))
+                .orElse(ModelFacts.NONE);
+    }
+
+    /** Changes when the file does, so a file replaced while the server runs is read again. */
+    private static String stamp(Path p) {
+        try { return java.nio.file.Files.size(p) + ":" + java.nio.file.Files.getLastModifiedTime(p).toMillis(); }
+        catch (IOException e) { return ""; }
+    }
+
+    /** The model's GGUF, if it is on disk: a path, a model found for a request, or a cached catalogue or Hub file. */
+    private Optional<Path> gguf(String id, Use use) {
+        if (ModelReferences.isPath(id)) return Optional.of(Path.of(id)).filter(java.nio.file.Files::isRegularFile);
+        Found f = found.get(key(use, id));
+        if (f != null && f.files().containsKey("gguf")) return Optional.of(f.file("gguf"));
+        if (use == Use.EMBED && id.equals(EMBEDDING)) return hub.find(EMBEDDING_WEIGHTS.repo, EMBEDDING_WEIGHTS.modelFile);
+        var set = ModelCatalog.byName(id);
+        if (set.isPresent()) return set.get().parts().stream().filter(p -> p.role().equals("gguf")).findFirst().flatMap(hub::find);
+        return ModelRef.tryParse(id).flatMap(hub::cached);
     }
 
     /** The first model the server was started with for that use, else Fornax's usual one (none for chat or images). */

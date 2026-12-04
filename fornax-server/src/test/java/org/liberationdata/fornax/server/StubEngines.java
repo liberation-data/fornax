@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.server;
 
+import org.liberationdata.fornax.hub.ModelFacts;
 import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.whisper.Transcript;
@@ -99,7 +100,8 @@ class StubEngines implements Engines {
     }
 
     @Override public List<Listed> models() {
-        return List.of(new Listed("qwen3-4b", "chat", true), new Listed("flux2-klein", "image", false));
+        return List.of(new Listed("qwen3-4b", "chat", true, new ModelFacts(null, 32768), List.of("chat")),
+                new Listed("flux2-klein", "image", false, ModelFacts.NONE, List.of("image")));
     }
 
     @Override public String defaultModel(Use use) {

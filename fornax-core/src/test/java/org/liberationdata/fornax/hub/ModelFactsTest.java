@@ -1,0 +1,70 @@
+package org.liberationdata.fornax.hub;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+/** What /v1/models says of a model is read from its GGUF, and left out where the file doesn't say. */
+class ModelFactsTest {
+    @TempDir Path dir;
+
+    private ModelFacts facts(boolean embeds, Object... kv) throws Exception {
+        return ModelFacts.of(Files.write(dir.resolve("m.gguf"), GgufHeaderTest.gguf(kv)), embeds);
+    }
+
+    @Test void anEmbeddingModelsWidthAndContext() throws Exception {
+        assertEquals(new ModelFacts(1024, 32768), facts(true, "general.architecture", "qwen3",
+                "qwen3.embedding_length", 1024, "qwen3.context_length", 32768));
+    }
+
+    @Test void aChatModelHasNoDimensions() throws Exception {
+        assertEquals(new ModelFacts(null, 4096), facts(false, "general.architecture", "qwen3",
+                "qwen3.embedding_length", 1024, "qwen3.context_length", 4096));
+    }
+
+    @Test void theOutputWidthWinsOverTheHiddenSize() throws Exception {
+        assertEquals(512, facts(true, "general.architecture", "x", "x.embedding_length", 1024, "x.embedding_length_out", 512).dimensions());
+    }
+
+    @Test void aWidthTheFileLeavesUnclearIsLeftOut() throws Exception {
+        assertEquals(null, facts(true, "general.architecture", "x", "x.embedding_length", 768, "x.dense_2_feat_out", 3072).dimensions());
+        assertEquals(null, facts(true, "general.architecture", "x", "x.embedding_length_out", 768, "x.dense_2_feat_out", 3072).dimensions());
+        assertEquals(ModelFacts.NONE, facts(true, "x.embedding_length", 768));
+        assertEquals(null, facts(true, "general.architecture", "x", "x.embedding_length", 0).dimensions());
+        assertEquals(ModelFacts.NONE, ModelFacts.of(Files.write(dir.resolve("bad.gguf"), new byte[]{0}), true));
+    }
+
+    /** Widths and contexts are uint32 in a real GGUF; one past the largest int is no width at all, not a negative one. */
+    @Test void unsignedValuesAreReadAndOnesTooLargeLeftOut() throws Exception {
+        assertEquals(new ModelFacts(768, 2048), facts(true, "general.architecture", "x", "x.embedding_length", 768L, "x.context_length", 2048L));
+        assertEquals(new ModelFacts(Integer.MAX_VALUE, null), facts(true, "general.architecture", "x",
+                "x.embedding_length", (long) Integer.MAX_VALUE, "x.context_length", 1L << 31));
+        assertEquals(ModelFacts.NONE, facts(true, "general.architecture", "x", "x.embedding_length", "768", "x.context_length", 0xffffffffL));
+    }
+
+    /** A width is a whole number: a float in its place is none, not one rounded down. */
+    @Test void aFloatIsNoWidth() throws Exception {
+        assertEquals(ModelFacts.NONE, facts(true, "general.architecture", "x", "x.embedding_length", 768.5f, "x.context_length", 2048.0f));
+    }
+
+    @Test void aFileThatIsNotAGgufSaysNothing() throws Exception {
+        assertEquals(ModelFacts.NONE, ModelFacts.of(Files.write(dir.resolve("zeros.gguf"), new byte[64]), true));
+    }
+
+    /** Every place the header can be cut, with the key that makes its width unclear coming last. */
+    @Test void aHeaderNotReadToItsEndSaysNothing() throws Exception {
+        byte[] whole = GgufHeaderTest.gguf("general.architecture", "x", "x.embedding_length", 768, "x.context_length", 2048,
+                "x.dense_2_feat_out", 3072);
+        for (int n = 0; n < whole.length; n++)
+            assertEquals(ModelFacts.NONE, ModelFacts.of(Files.write(dir.resolve("cut.gguf"), java.util.Arrays.copyOf(whole, n)), true), "cut at " + n);
+        assertEquals(new ModelFacts(null, 2048), ModelFacts.of(Files.write(dir.resolve("whole.gguf"), whole), true));
+    }
+
+    @Test void aMissingFileSaysNothing() {
+        assertEquals(ModelFacts.NONE, ModelFacts.of(dir.resolve("gone.gguf"), true));
+    }
+}

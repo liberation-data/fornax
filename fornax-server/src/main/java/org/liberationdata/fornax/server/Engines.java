@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.server;
 
+import org.liberationdata.fornax.hub.ModelFacts;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.llama.LlamaModel.Embeddings;
 import org.liberationdata.fornax.whisper.Transcript;
@@ -18,8 +19,8 @@ interface Engines extends AutoCloseable {
     /** What a model is loaded for, which is part of its key in the pool: one GGUF may be loaded for chat and embeddings. */
     enum Use { CHAT, EMBED, IMAGE, SPEECH, TRANSCRIPTION }
 
-    /** One served model, for {@code GET /v1/models}. */
-    record Listed(String id, String kind, boolean loaded) {}
+    /** One served model, for {@code GET /v1/models}. Its capabilities are what this server does with it. */
+    record Listed(String id, String kind, boolean loaded, ModelFacts facts, List<String> capabilities) {}
 
     /**
      * An image request, checked. steps and cfg are null where the request leaves them to the model

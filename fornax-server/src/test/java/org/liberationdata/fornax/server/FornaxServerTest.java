@@ -345,6 +345,9 @@ class FornaxServerTest {
         assertEquals("fornax", get(j, "data", 0, "owned_by"));
         assertEquals(true, get(j, "data", 0, "loaded"));
         assertEquals("image", get(j, "data", 1, "kind"));
+        assertEquals("chat", get(j, "data", 0, "capabilities", 0));
+        assertEquals(32768, ((Number) get(j, "data", 0, "context_length")).intValue());
+        assertFalse(r.body().contains("\"dimensions\""), r.body());
         assertEquals("flux2-klein", get(json(getPath("/v1/models/flux2-klein")), "id"));
         assertEquals(404, getPath("/v1/models/nope").statusCode());
         assertEquals("ok", get(json(getPath("/health")), "status"));
