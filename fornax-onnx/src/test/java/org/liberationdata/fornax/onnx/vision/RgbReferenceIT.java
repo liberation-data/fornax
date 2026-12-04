@@ -16,8 +16,6 @@ import org.junit.jupiter.api.Test;
  */
 class RgbReferenceIT {
 
-    static final float[] MEAN = {0.485f, 0.456f, 0.406f}, STD = {0.229f, 0.224f, 0.225f};
-
     @Test
     void groundingDinoPixelsMatchHuggingFaces() throws Exception {
         String dir = System.getProperty("fornax.vision.ref");
@@ -29,7 +27,7 @@ class RgbReferenceIT {
                 String name = f.getFileName().toString().replace(".gdino.pixels.f32", "");
                 Path png = ref.getParent().resolve(name + ".png");
                 float[] expected = floats(f);
-                float[] ours = Rgb.read(png, Rgb.Limits.standard()).resize(800, 800).normalised(MEAN, STD);
+                float[] ours = Rgb.read(png, Rgb.Limits.standard()).resize(800, 800).normalised(Rgb.IMAGENET_MEAN, Rgb.IMAGENET_STD);
                 double max = 0;
                 long off = 0;
                 for (int i = 0; i < ours.length; i++) {

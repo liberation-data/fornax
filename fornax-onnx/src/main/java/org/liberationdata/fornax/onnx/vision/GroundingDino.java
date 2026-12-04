@@ -83,7 +83,6 @@ public final class GroundingDino implements AutoCloseable {
     }
 
     static final int SIDE = 800, MAX_TEXT = 256;
-    static final float[] MEAN = {0.485f, 0.456f, 0.406f}, STD = {0.229f, 0.224f, 0.225f};
 
     private final OnnxModel model;
     private final WordPiece tokenizer;
@@ -154,24 +153,14 @@ public final class GroundingDino implements AutoCloseable {
     public List<Detection> detect(Rgb image, List<String> labels, Options options) {
         if (labels.isEmpty()) throw new IllegalArgumentException("no labels to look for");
         var prompts = labels.stream().map(l -> prompt(List.of(l))).toList();   // checks every label before any run
-        float[] pixels = image.resize(SIDE, SIDE).normalised(MEAN, STD);
-        long[] mask = new long[SIDE * SIDE];
-        Arrays.fill(mask, 1);
         var found = new ArrayList<Detection>();
         try (var arena = Arena.ofConfined()) {
-            Tensor pixelValues = Tensor.ofFloats(arena, pixels, 1, 3, SIDE, SIDE), pixelMask = Tensor.ofLongs(arena, mask, 1, SIDE, SIDE);
+            Tensor[] pixels = pixels(image, arena);
             for (int l = 0; l < labels.size(); l++) {
                 var prompt = prompts.get(l);
-                long[] ids = prompt.encoding().ids();
-                int n = ids.length;
                 float[] logits, boxes;
                 try (var runArena = Arena.ofConfined()) {
-                    var out = model.run(Map.of(
-                            "pixel_values", pixelValues,
-                            "pixel_mask", pixelMask,
-                            "input_ids", Tensor.ofLongs(runArena, ids, 1, n),
-                            "attention_mask", Tensor.ofLongs(runArena, prompt.encoding().attentionMask(), 1, n),
-                            "token_type_ids", Tensor.ofLongs(runArena, prompt.encoding().typeIds(), 1, n)), runArena);
+                    var out = run(pixels, prompt.encoding(), runArena);
                     logits = out.get("logits").floats();
                     boxes = out.get("pred_boxes").floats();
                 }
@@ -190,6 +179,25 @@ public final class GroundingDino implements AutoCloseable {
             }
         }
         return nms(found, options);
+    }
+
+    /** The image as the model's {@code pixel_values} and {@code pixel_mask}: prepared once, for every prompt's run. */
+    private static Tensor[] pixels(Rgb image, Arena arena) {
+        float[] values = image.resize(SIDE, SIDE).normalised(Rgb.IMAGENET_MEAN, Rgb.IMAGENET_STD);
+        long[] mask = new long[SIDE * SIDE];
+        Arrays.fill(mask, 1);
+        return new Tensor[] {Tensor.ofFloats(arena, values, 1, 3, SIDE, SIDE), Tensor.ofLongs(arena, mask, 1, SIDE, SIDE)};
+    }
+
+    /** One run of the model: the image's tensors from {@link #pixels} and one prompt's tokens. */
+    private Map<String, Tensor> run(Tensor[] pixels, WordPiece.Encoding enc, Arena arena) {
+        long[] ids = enc.ids();
+        return model.run(Map.of(
+                "pixel_values", pixels[0],
+                "pixel_mask", pixels[1],
+                "input_ids", Tensor.ofLongs(arena, ids, 1, ids.length),
+                "attention_mask", Tensor.ofLongs(arena, enc.attentionMask(), 1, ids.length),
+                "token_type_ids", Tensor.ofLongs(arena, enc.typeIds(), 1, ids.length)), arena);
     }
 
     /**
@@ -222,15 +230,8 @@ public final class GroundingDino implements AutoCloseable {
     float[] tokenScores(Rgb image, String text) {
         var enc = tokenizer.encode(text);
         long[] ids = enc.ids();
-        long[] mask = new long[SIDE * SIDE];
-        Arrays.fill(mask, 1);
         try (var arena = Arena.ofConfined()) {
-            var out = model.run(Map.of(
-                    "pixel_values", Tensor.ofFloats(arena, image.resize(SIDE, SIDE).normalised(MEAN, STD), 1, 3, SIDE, SIDE),
-                    "pixel_mask", Tensor.ofLongs(arena, mask, 1, SIDE, SIDE),
-                    "input_ids", Tensor.ofLongs(arena, ids, 1, ids.length),
-                    "attention_mask", Tensor.ofLongs(arena, enc.attentionMask(), 1, ids.length),
-                    "token_type_ids", Tensor.ofLongs(arena, enc.typeIds(), 1, ids.length)), arena);
+            var out = run(pixels(image, arena), enc, arena);
             float[] logits = out.get("logits").floats();
             int queries = (int) out.get("pred_boxes").shape()[1], width = logits.length / queries;
             float[] best = new float[ids.length];

@@ -22,7 +22,6 @@ import org.liberationdata.fornax.onnx.Tensor;
 public final class Sam2 implements AutoCloseable {
 
     static final int SIDE = 1024;
-    static final float[] MEAN = {0.485f, 0.456f, 0.406f}, STD = {0.229f, 0.224f, 0.225f};
 
     private final OnnxModel encoder, decoder;
     private final String title;
@@ -53,7 +52,7 @@ public final class Sam2 implements AutoCloseable {
 
     /** Runs the encoder on {@code image}. Close what it returns to free its features. */
     public Encoded encode(Rgb image) {
-        float[] pixels = image.resize(SIDE, SIDE).normalised(MEAN, STD);
+        float[] pixels = image.resize(SIDE, SIDE).normalised(Rgb.IMAGENET_MEAN, Rgb.IMAGENET_STD);
         var arena = Arena.ofShared();
         try {
             Map<String, Tensor> out;

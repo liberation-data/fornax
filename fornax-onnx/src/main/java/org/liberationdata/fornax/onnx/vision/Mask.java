@@ -20,7 +20,10 @@ public record Mask(int width, int height, BitSet pixels) {
         return (BitSet) pixels.clone();
     }
 
+    /** Whether pixel ({@code x}, {@code y}) is in it; one outside the mask is refused. */
     public boolean get(int x, int y) {
+        java.util.Objects.checkIndex(x, width);
+        java.util.Objects.checkIndex(y, height);
         return pixels.get(y * width + x);
     }
 

@@ -162,6 +162,9 @@ public record Rgb(int width, int height, byte[] rgb) {
         return x < 1.0 ? 1.0 - x : 0.0;
     }
 
+    /** ImageNet's per-channel mean and standard deviation, which both vision models' processors normalise with. */
+    static final float[] IMAGENET_MEAN = {0.485f, 0.456f, 0.406f}, IMAGENET_STD = {0.229f, 0.224f, 0.225f};
+
     /** As float CHW planes: each byte over 255, less {@code mean}, over {@code std}, per channel. */
     public float[] normalised(float[] mean, float[] std) {
         int n = width * height;

@@ -17,7 +17,7 @@ import org.liberationdata.fornax.onnx.WordPiece;
 public enum VisionWeights {
     /** Grounding DINO tiny (IDEA-Research), as onnx-community converted it: detection of what a text names. Apache-2.0. */
     GROUNDING_DINO_TINY("grounding-dino-tiny"),
-    /** SAM 2.1 tiny (Meta), as onnx-community converted it: segmentation from a box or points. Apache-2.0. */
+    /** SAM 2.1 tiny (Meta), as onnx-community converted it: segmentation of what a box holds ({@link Sam2}). Apache-2.0. */
     SAM2_1_TINY("sam2.1-tiny"),
     /** SAM 2.1 small: {@link #SAM2_1_TINY}'s larger sibling. Apache-2.0. */
     SAM2_1_SMALL("sam2.1-small");

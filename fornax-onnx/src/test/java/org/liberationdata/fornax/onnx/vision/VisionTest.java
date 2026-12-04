@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
@@ -154,6 +155,16 @@ class VisionTest {
         var bits = new BitSet();
         bits.set(4);   // the fifth pixel of a 2 by 2 mask
         assertThrows(IllegalArgumentException.class, () -> new Mask(2, 2, bits));
+    }
+
+    /** A pixel off the side of a row is refused, not read as the next row's first. */
+    @Test
+    void aMaskRefusesAPixelOutsideIt() {
+        var m = rect(2, 2, 0, 1, 1, 2);   // only (0, 1)
+        assertTrue(m.get(0, 1));
+        assertThrows(IndexOutOfBoundsException.class, () -> m.get(2, 0));
+        assertThrows(IndexOutOfBoundsException.class, () -> m.get(-1, 1));
+        assertThrows(IndexOutOfBoundsException.class, () -> m.get(0, 2));
     }
 
     @Test
