@@ -44,8 +44,36 @@ def os = osName.contains('mac') ? 'macos' : osName.contains('win') ? 'windows' :
 def arch = System.getProperty('os.arch').replace('amd64', 'x86_64').replace('aarch64', 'arm64')
 def nativeDir = file("build/native/${os}-${arch}-${findProperty('fornax.backend')}")
 
-// The BOM and the natives POM are POMs, not Java libraries.
-def pomOnly = ['fornax-bom', 'fornax-natives']
+// The BOM and the natives POMs are POMs, not Java libraries.
+def pomOnly = ['fornax-bom', 'fornax-natives', 'fornax-onnxruntime']
+
+// A POM whose profiles depend on the natives jar for the host (fornax-natives, fornax-onnxruntime): Maven activates a
+// dependency's profiles by the building machine's OS and arch, so a Maven build takes the right jar with no profiles of
+// its own; Gradle doesn't, so a Gradle build names its jar. One place for both POMs, so they can't drift apart.
+// Maven's os.name (or family) and os.arch, as the JDK reports them, for each <os>-<arch> a platform starts with (any
+// backend after it). Checked only when a POM is written, so a build with an unknown platform still configures.
+ext.osActivations = [
+    'linux-x86_64' : [name: 'Linux', arch: 'amd64'],
+    'linux-aarch64': [name: 'Linux', arch: 'aarch64'],
+    'macos-aarch64': [family: 'mac', arch: 'aarch64'],
+]
+ext.hostProfiles = { Node pom, String artifactPrefix, Collection<String> platformNames, String artifactVersion ->
+    def activationOf = { String platform -> osActivations[platform.split('-').take(2).join('-')] }
+    def unknown = platformNames.findAll { !activationOf(it) }
+    if (unknown) throw new GradleException("$artifactPrefix: no Maven OS activation for $unknown")
+    def profilesNode = pom.appendNode('profiles')
+    platformNames.each { platform ->
+        def profileNode = profilesNode.appendNode('profile')
+        profileNode.appendNode('id', "fornax-$platform")
+        def osNode = profileNode.appendNode('activation').appendNode('os')
+        activationOf(platform).each { k, v -> osNode.appendNode(k, v) }
+        def dep = profileNode.appendNode('dependencies').appendNode('dependency')
+        dep.appendNode('groupId', 'org.fornax4j')
+        dep.appendNode('artifactId', artifactPrefix + platform)
+        dep.appendNode('version', artifactVersion)
+        dep.appendNode('scope', 'runtime')
+    }
+}
 
 configure(subprojects.findAll { !(it.name in pomOnly) }) {
     apply plugin: 'java-library'
@@ -97,10 +125,11 @@ ext.published = [
     'fornax-yue2'   : 'Fornax YuE2: YuE2 songs through yue2.cpp, in-process via Java FFM',
     'fornax-whisper': 'Fornax Whisper: speech to text with word timings through whisper.cpp, in-process via Java FFM',
     'fornax-demucs' : 'Fornax Demucs: stem separation (vocals, drums, bass, ...) with HTDemucs through stems.cpp, in-process via Java FFM',
+    'fornax-onnx'   : 'Fornax ONNX: ONNX models through ONNX Runtime, in-process via Java FFM: embeddings, a WordPiece tokenizer, a model scan, isolation',
     'fornax-server' : 'Fornax server: an OpenAI-compatible HTTP API (chat, embeddings, images, speech, transcription) over the Fornax engines, JDK only',
     'fornax-cli'    : 'Fornax CLI: the fornax command (chat, image, song, speak, transcribe, see, pull, server), runnable with JBang: jbang fornax@fornax4j',
 ]
-configure(subprojects.findAll { published.containsKey(it.name) || it.name.startsWith('fornax-natives') || it.name.startsWith('fornax-onnxruntime-') || it.name == 'fornax-bom' }) { p ->
+configure(subprojects.findAll { published.containsKey(it.name) || it.name.startsWith('fornax-natives') || it.name.startsWith('fornax-onnxruntime') || it.name == 'fornax-bom' }) { p ->
     if (p.name in pomOnly) apply plugin: 'java-platform'  // before the publishing plugin's configure below
     apply plugin: 'com.vanniktech.maven.publish'
     def natives = p.name.startsWith('fornax-natives-') || p.name.startsWith('fornax-onnxruntime-')
@@ -115,11 +144,13 @@ configure(subprojects.findAll { published.containsKey(it.name) || it.name.starts
             name = p.name
             description = p.name == 'fornax-bom' ? 'Fornax BOM: the versions of every Fornax module and natives jar of this release'
                     : p.name == 'fornax-natives' ? "Fornax natives for the host: Maven picks this OS and arch's natives jar"
+                    : p.name == 'fornax-onnxruntime' ? "ONNX Runtime for fornax-onnx, for the host: Maven picks this OS and arch's fornax-onnxruntime jar"
                     : p.name.startsWith('fornax-onnxruntime-') ? "ONNX Runtime ${gradle.onnxruntime.getProperty('version')} for ${p.name - 'fornax-onnxruntime-'}, for fornax-onnx" +
                     (gradle.onnxruntimeSource == 'build' ? ', built from source without telemetry' : ", Microsoft's build")
                     : natives ? "Fornax's native engine libraries for ${p.name - 'fornax-natives-'}: llama.cpp, " +
                     'stable-diffusion.cpp, acestep.cpp, yue2.cpp, whisper.cpp and stems.cpp, each built into one self-contained library' : published[p.name]
             if (p.name == 'fornax-natives') withXml { p.nativesProfiles(asNode()) }
+            if (p.name == 'fornax-onnxruntime') withXml { p.onnxruntimeProfiles(asNode()) }
             if (p.name == 'fornax-bom') withXml { p.markNativesPom(asNode()) }
             if (p.name == 'fornax-cli') withXml { p.hostNatives(asNode()) }
             inceptionYear = '2026'

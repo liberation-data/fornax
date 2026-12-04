@@ -192,6 +192,15 @@ Vulkan. For ROCm (HIP), CUDA or anything else, build the libraries yourself (see
 `-Dfornax.library.path` at them, which always wins over a natives jar
 ([Set up on your platform](https://fornax4j.org/docs/platforms/) has the steps).
 
+**ONNX models (`fornax-onnx`).** ONNX Runtime comes in natives jars of its own, `fornax-onnxruntime-<os>-<arch>`, for
+`linux-x86_64`, `linux-aarch64` and `macos-aarch64`: ONNX Runtime 1.29.0 built from its release commit without
+telemetry. With Maven, add `org.fornax4j:fornax-onnxruntime` (type `pom`, scope `runtime`) beside `fornax-onnx`, and its
+profiles pick the jar for the machine, as `fornax-natives` does; with Gradle, add the jar for your platform. On Windows
+there's no such jar yet: point `-Dfornax.onnxruntime.lib` at Microsoft's `onnxruntime.dll` (in its Maven Central jar,
+`com.microsoft.onnxruntime:onnxruntime:1.29.0`, under `ai/onnxruntime/native/win-x64/`). Microsoft's builds send
+telemetry by default; Fornax turns it off before loading the library (`ORT_DISABLE_TELEMETRY`, and
+`DisableTelemetryEvents` for Windows' trace events). Windows isn't tested yet ([#291](https://github.com/liberation-data/fornax4j/issues/291)).
+
 ## Quick start (from source)
 
 The fastest way to see Fornax work: build the engines and run the demo. One Java program has Qwen3 4B write a

@@ -3,8 +3,12 @@ package org.liberationdata.fornax.onnx;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -116,27 +120,57 @@ public final class OnnxModel implements AutoCloseable {
 
     /** Reads, checks and loads the files in this JVM: in process, and in the worker. */
     static OrtSession load(Source source, OrtSession.Options options) {
-        byte[] model = pinned(source.model());
-        var siblings = new LinkedHashMap<String, byte[]>();
-        for (var s : source.siblings()) siblings.put(s.path().getFileName().toString(), pinned(s));
-        return OrtSession.open(Ort.shared(), model, siblings, options);
-    }
-
-    private static byte[] pinned(Pinned p) {
-        byte[] bytes;
+        // Off the heap: a model is often larger than a JVM's heap (Grounding DINO tiny is 719 MB). ORT copies the model
+        // and its siblings' bytes as it creates the session, so the memory is freed as soon as that returns.
         try {
-            bytes = Files.readAllBytes(p.path());
+            // protobuf's limit, checked before anything is read: a bigger model keeps its weights in sibling files
+            if (Files.size(source.model().path()) > Integer.MAX_VALUE) {
+                throw new ModelRefused("a model file is over 2 GB; its weights belong in sibling files");
+            }
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
-        try {
-            String got = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        try (var arena = Arena.ofConfined()) {
+            MemorySegment model = pinnedNative(source.model(), arena);
+            var siblings = new LinkedHashMap<String, MemorySegment>();
+            for (var s : source.siblings()) siblings.put(s.path().getFileName().toString(), pinnedNative(s, arena));
+            return OrtSession.open(Ort.shared(), model, siblings, options);
+        }
+    }
+
+    private static final int CHUNK = 16 << 20;
+
+    /**
+     * Reads a pinned file into native memory from {@code arena}, a chunk at a time, and checks it against its sha256 as
+     * it goes: what is checked is what ORT is given, and the heap holds none of it. Not mapped: a file truncated or
+     * rewritten under a mapping would end the JVM (SIGBUS), where a read throws.
+     */
+    static MemorySegment pinnedNative(Pinned p, Arena arena) {
+        try (var ch = FileChannel.open(p.path(), StandardOpenOption.READ)) {
+            long size = ch.size();
+            var segment = arena.allocate(Math.max(1, size), 64).asSlice(0, size);
+            var digest = MessageDigest.getInstance("SHA-256");
+            long done = 0;
+            while (done < size) {
+                var buf = segment.asSlice(done, Math.min(CHUNK, size - done)).asByteBuffer();
+                while (buf.hasRemaining()) {
+                    if (ch.read(buf) < 0) throw new ModelRefused("a model file changed size while it was read");
+                }
+                buf.flip();
+                digest.update(buf);
+                done += buf.limit();
+            }
+            if (ch.read(ByteBuffer.allocate(1)) >= 0) throw new ModelRefused("a model file changed size while it was read");
+            String got = HexFormat.of().formatHex(digest.digest());
             if (!got.equals(p.sha256())) throw new ModelRefused("a model file doesn't match its pinned sha256");
+            return segment;
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
         }
-        return bytes;
     }
+
 
     public List<TensorSpec> inputs() {
         return inputs;

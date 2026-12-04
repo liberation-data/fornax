@@ -9,6 +9,33 @@
   system's memory), each saying how far its free figure can be trusted. Fornax Studio's GPU meter and fornax-bench's
   peak GPU memory and machine description read through it, in place of their own copies; what they report is the same.
 
+## 0.3.4 (2026-12-04)
+
+- New module, `fornax-onnx`: ONNX models through ONNX Runtime 1.29, in process through FFM, with no JNI and no
+  library of Microsoft's on the class path. `OnnxModel` opens pinned files (each checked against its sha256 before
+  anything else reads it) in this JVM or in an isolation worker, where only tensors' types, shapes and bytes cross.
+  `Tensor`, `TensorSpec` and `ElementType` are runtime-neutral. `WordPiece` is BERT's uncased tokenizer in plain Java,
+  matching Hugging Face's `tokenizers` on accents, CJK, emoji and over-length input; MiniLM's embeddings through it
+  match Embabel's ONNX service to 1e-6.
+- Before ONNX Runtime parses a model, `OnnxScan` refuses: tensor data outside the file, unless in a sibling file the
+  caller pins, within its size; operator domains other than ONNX's and ONNX Runtime's own; training information; an
+  IR version newer than 14; malformed bytes; files past depth and size caps. Its refusals (`ModelRefused`) are fixed
+  words.
+- A run that fails with an ONNX Runtime code saying its state may be unknown (an engine or execution provider error, a
+  runtime exception, a device reset) breaks the session: later runs throw `SessionBroken`, and in a worker the session
+  is replaced on the next run. A wrong input (`ORT_INVALID_ARGUMENT`) doesn't.
+- ONNX Runtime's telemetry is off. Microsoft's own builds send trace events to Microsoft by default, on Linux and macOS
+  too; Fornax sets `ORT_DISABLE_TELEMETRY` before the library loads (`-Dfornax.onnxruntime.telemetry=true` to leave it
+  on), and the libraries it ships are built from source without telemetry.
+- ONNX Runtime's natives jars, `org.fornax4j:fornax-onnxruntime-<os>-<arch>` for `linux-x86_64`, `linux-aarch64` and
+  `macos-aarch64`. With Maven, add `org.fornax4j:fornax-onnxruntime` (type pom) beside `fornax-onnx`, and its profiles
+  pick the jar for the machine, as `fornax-natives` does; with Gradle, add the jar for your platform. Windows has no
+  such jar yet: point `-Dfornax.onnxruntime.lib` at Microsoft's `onnxruntime.dll` (from its Maven Central jar), and
+  Fornax turns that build's telemetry off before loading it (`ORT_DISABLE_TELEMETRY`, and `DisableTelemetryEvents` for
+  Windows' trace events). Not tested on Windows yet (#291). Each is ONNX Runtime 1.29.0 built from its
+  release commit with `--no_telemetry`, with its MIT license, third-party notices and where it was built in
+  `META-INF/onnxruntime/`. One build serves every backend, so it is found whatever `fornax.backend` says;
+  `NativeLibrary.find` gives the file `load` would use, natives jars included.
 - The model an engine loads is the pinned file: `HfCache.find`, which `LlamaModel`, `TtsModel`, `WhisperModel`,
   `DemucsModel` and Fornax Studio load through, finds a file as `FornaxHub`'s status does. Another version at the same
   path, in another snapshot, is no longer taken for a catalogue file, and `downloaded()` agrees with `status`.
@@ -25,6 +52,11 @@
 - Catalogue models are pinned to a commit, so a download is the same file every time: each file is checked against the
   sha256 it has at that commit. The file already in the cache from an earlier commit of the repo, with that hash, isn't
   downloaded again. `ModelSet.Source` takes the hash as a fourth argument (`pinned()` says whether it has both).
+- On Windows, natives built on a machine with AMX: freeing a model no longer corrupts the heap (#202). Seen in llama.cpp;
+  the other engines have the same code and the same fix.
+- A model folder's `mmproj-F16.gguf`, or another projector whose name doesn't say its model, is used only from a folder
+  named for its repo, so one model never loads another's. If you have MedGemma's loose in a model folder, move it into
+  `unsloth/medgemma-1.5-4b-it-GGUF/` there (#186).
 
 ## 0.3.3 (2026-12-04)
 

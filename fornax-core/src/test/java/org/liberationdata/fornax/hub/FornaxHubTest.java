@@ -3,6 +3,7 @@ package org.liberationdata.fornax.hub;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.liberationdata.fornax.HfCache;
 import org.liberationdata.fornax.hub.HubException.Reason;
@@ -440,6 +441,22 @@ class FornaxHubTest {
         assertEquals(comfy.resolve("models/vae/flux2-vae.safetensors"), files.get("vae"));
         assertEquals(1, fake.heads.get(), "only the missing part was asked about");
         assertEquals(files, hub.require(set));
+    }
+
+    @Test void aMissingNamelessProjectorsMessageSaysWhereToPutIt() throws Exception {
+        Path folder = Files.createDirectories(dir.resolve("folder"));
+        Files.write(folder.resolve("mmproj-F16.gguf"), new byte[7]);
+        var set = set("vlm", Part.of("mmproj", REPO, "mmproj-F16.gguf"));
+        FornaxHub hub = hub(fake.token).modelFolders(new ModelFolders(List.of(folder))).offline(true).build();
+        for (Executable e : List.<Executable>of(() -> hub.require(set), () -> hub.pull(set, PullListener.NONE))) {
+            String m = assertThrows(Exception.class, e).getMessage();
+            assertTrue(m.contains(REPO + "/mmproj-F16.gguf"), m);
+        }
+        String named = assertThrows(Exception.class, () -> hub.require(set("v", Part.of("vae", REPO, "v.safetensors")))).getMessage();
+        assertFalse(named.contains(REPO + "/"), named);
+        FornaxHub noFolders = hub(fake.token).offline(true).build();
+        String m = assertThrows(Exception.class, () -> noFolders.require(set)).getMessage();
+        assertFalse(m.contains("model folder"), m);
     }
 
     @Test void theCacheComesBeforeAModelFolder() throws Exception {
