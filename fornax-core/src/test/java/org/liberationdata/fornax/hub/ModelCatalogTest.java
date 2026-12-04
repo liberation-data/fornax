@@ -88,6 +88,22 @@ class ModelCatalogTest {
                 ModelCatalog.require("ernie-image-turbo").part("vae").orElseThrow().primary());
     }
 
+    @Test void theLargerChatAndVisionModelsAreThereAndQwen35DefaultsToNoThinking() {
+        for (String v : List.of("qwen3.5-4b", "qwen3.5-9b", "gemma4-26b", "inkling-2-mini")) {
+            ModelSet m = ModelCatalog.require("vision:" + v);
+            assertEquals(Kind.VISION, m.kind());
+            assertEquals(List.of("gguf", "mmproj"), roles(v));
+            assertNull(m.license(), v);   // Apache-2.0: nothing to flag
+        }
+        assertEquals(Kind.CHAT, ModelCatalog.require("gpt-oss-120b").kind());
+        assertTrue(ModelCatalog.thinksTooLong("qwen3.5-4b"));
+        assertTrue(ModelCatalog.thinksTooLong("vision:qwen3.5-9b"));
+        assertTrue(ModelCatalog.thinksTooLong("ocria-1"));
+        assertFalse(ModelCatalog.thinksTooLong("gemma4-26b"));
+        assertFalse(ModelCatalog.thinksTooLong(null));
+        assertFalse(ModelCatalog.thinksTooLong("nope"));
+    }
+
     @Test void licensesThatLimitUseAreSaid() {
         assertTrue(ModelCatalog.require("yue2").license().startsWith("CC BY-NC 4.0"));
         assertTrue(ModelCatalog.require("medgemma-4b").license().startsWith("Health AI Developer Foundations"));

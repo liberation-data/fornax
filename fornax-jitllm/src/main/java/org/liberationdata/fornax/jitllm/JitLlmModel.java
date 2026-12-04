@@ -28,7 +28,7 @@ import java.util.function.Function;
  * {@link Message}s and {@link Options} as {@code LlamaModel} and gives the same {@link Result}, so code written for
  * one runs on the other: {@code chat}, {@code chatJson} (what fornax-server serves), {@code embed} and
  * {@code embeddings}, streaming, the async methods and {@code cancel}. jitllm samples with temperature and top-p
- * only: {@link Options#minP()} is ignored. Images, audio, tools, JSON-schema constrained output and reranking stay with
+ * only: {@link Options#minP()} is ignored, as is {@link Options#reasoningEffort()}. Images, audio, tools, JSON-schema constrained output and reranking stay with
  * {@code LlamaModel}.
  *
  * <p>jitllm needs a TornadoVM SDK ({@code TORNADOVM_HOME}) and the JVM options it lists. When this JVM was started

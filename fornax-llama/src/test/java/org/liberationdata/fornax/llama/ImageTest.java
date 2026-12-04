@@ -137,6 +137,20 @@ class ImageTest {
     }
 
     @Test
+    void reasoningEffortIsSentWhenGivenAndRefusedWhenNotATemplatesOwn() {
+        assertNull(Options.DEFAULT.reasoningEffort());
+        Options low = Options.DEFAULT.withReasoningEffort("low").withMaxTokens(9).withThinking(false);   // the withers keep it
+        assertEquals("low", low.reasoningEffort());
+        Object req = Json.parse(ChatRequests.chat(List.of(Message.user("Hi")), low, new ArrayList<>(), new ArrayList<>()));
+        assertEquals("low", Json.get(req, "reasoning_effort"));
+        assertNull(Json.get(Json.parse(ChatRequests.chat(List.of(Message.user("Hi")), Options.DEFAULT, new ArrayList<>(),
+                new ArrayList<>())), "reasoning_effort"));
+        assertNull(Options.DEFAULT.withReasoningEffort("high").withReasoningEffort(null).reasoningEffort());
+        assertThrows(IllegalArgumentException.class, () -> Options.DEFAULT.withReasoningEffort("max"));
+        assertNull(new Options(10, 0, 0.9f, 0.05f, 1, false).reasoningEffort());   // the six-value constructor, as before
+    }
+
+    @Test
     void weightsByName() {
         assertEquals(LlamaModel.Weights.QWEN3_VL_4B, LlamaModel.Weights.named("qwen3-vl-4b"));
         assertEquals(LlamaModel.Weights.PADDLEOCR_VL, LlamaModel.Weights.named("paddleocr-vl"));
@@ -147,6 +161,10 @@ class ImageTest {
         assertFalse(LlamaModel.Weights.QWEN3_EMBEDDING_0_6B.vision());
         assertTrue(LlamaModel.Weights.MEDGEMMA_4B.vision());
         assertEquals(LlamaModel.Weights.OCRIA_1, LlamaModel.Weights.named("ocria-1"));
+        assertEquals(LlamaModel.Weights.QWEN3_5_4B, LlamaModel.Weights.named("qwen3.5-4b"));
+        assertEquals(LlamaModel.Weights.INKLING_2_MINI, LlamaModel.Weights.named("inkling-2-mini"));
+        assertTrue(LlamaModel.Weights.GEMMA4_26B.vision());
+        assertFalse(LlamaModel.Weights.GPT_OSS_120B.vision());
         assertTrue(LlamaModel.Weights.OCRIA_1.vision());
         assertFalse(LlamaModel.Weights.QWEN3_4B.vision());
         assertNull(LlamaModel.Weights.QWEN3_4B.mmproj());  // text only: no mmproj, and none in its download command

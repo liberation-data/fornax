@@ -81,17 +81,47 @@ context: send the whole conversation every time, with earlier replies as `Messag
 | `minP` | 0.05 | min-p sampling |
 | `seed` | -1 | -1 means random |
 | `thinking` | `true` | `false` asks a thinking model to answer without reasoning, where its chat template can turn it off (Qwen3.5, Qwen3's hybrids); other models ignore it |
+| `reasoningEffort` | `null` | `"low"`, `"medium"` or `"high"`: how long a model whose template takes it reasons (gpt-oss); `null` leaves it to the template |
 
 <!-- snippet: LanguageModels#options -->
 ```java
 Options exact = Options.DEFAULT.withTemperature(0).withMaxTokens(1024);   // greedy, for repeatable answers
 Options again = Options.DEFAULT.withSeed(42);                           // sampled, but the same each run
-Options custom = new Options(256, 0.8f, 0.95f, 0.05f, 7);              // every field at once
+Options custom = new Options(256, 0.8f, 0.95f, 0.05f, 7);              // the sampling fields at once
 Options direct = Options.DEFAULT.withThinking(false);                   // no reasoning first
 ```
 
 With `thinking` false, `chat` asks the template to turn reasoning off, as `"enable_thinking": false` does in a
-`chatJson` request.
+`chatJson` request; `reasoningEffort` goes as `"reasoning_effort"`.
+
+:::note[Qwen3.5 thinks for a long time]
+Asked with thinking on, Qwen3.5 4B and 9B can reason until `maxTokens` runs out and never answer: on a 120-word
+question they used all 2,048 tokens on reasoning, where with thinking off they answered in about 160. Use
+`withThinking(false)` unless the reasoning is what you want, or give it plenty of `maxTokens`. `fornax chat` and
+`fornax see` ask it by its alias with thinking off unless told otherwise (`--think`), as Studio's Inspect window does.
+:::
+
+### Larger models
+
+For machines with more memory, the catalogue has models a 16 GB machine can't hold. All are Apache-2.0. Measured on
+the Radeon 8060S with Vulkan:
+
+| Alias | What it is | GPU memory | Speed |
+|---|---|---|---|
+| `gemma4-26b` | Gemma 4 26B-A4B, a mixture of experts (about 4B active), with images | about 22 GB | about 38 tokens a second |
+| `inkling-2-mini` | Thinking Machines' Inkling-2-Mini 26B, with images, a 1M-token context; reasons before it answers | about 32 GB | about 22 tokens a second |
+| `gpt-oss-120b` | OpenAI's gpt-oss-120b, a mixture of experts (about 5B active), text only; reasons before it answers | about 65 GB | about 40 tokens a second |
+
+gpt-oss's reasoning (its "analysis") comes back in `Result.reasoning()`, apart from the answer, like any other
+model's. It doesn't take `thinking`; set how long it reasons with `reasoningEffort` instead (`--effort` in the CLI):
+
+<!-- snippet: LanguageModels#effort -->
+```java
+try (var llm = new LlamaModel(LlamaModel.Weights.GPT_OSS_120B)) {
+    var r = llm.chat(List.of(Message.user("What is 17 * 23?")), Options.DEFAULT.withReasoningEffort("low"));
+    System.out.println(r.text());   // 391, after a line of reasoning rather than a paragraph
+}
+```
 
 ## Streaming
 

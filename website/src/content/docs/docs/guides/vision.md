@@ -67,6 +67,9 @@ which `downloadCommand()` also gives you.
 |---|---|---|
 | `QWEN3_VL_4B` | questions about images, documents and charts; grounding (boxes on a 0 to 1000 grid) | Apache-2.0 |
 | `PADDLEOCR_VL` | PaddleOCR-VL 1.6 (0.9B): reading documents. It takes task prompts, not questions (below) | Apache-2.0 |
+| `QWEN3_5_4B`, `QWEN3_5_9B` | Qwen3.5 4B and 9B: images and chat; [ask them with thinking off](#what-the-models-are-good-at) | Apache-2.0 |
+| `GEMMA4_26B` | Gemma 4 26B-A4B: images and chat, for 32 GB machines (about 22 GB) | Apache-2.0 |
+| `INKLING_2_MINI` | Inkling-2-Mini 26B: images and chat, a 1M-token context (about 32 GB) | Apache-2.0 |
 | `MEDGEMMA_4B` | MedGemma 1.5 4B: medical images and text. Using it to diagnose or treat patients may need a health regulator's authorization | Health AI Developer Foundations terms |
 | `OCRIA_1` | OCRia-1 4B: a document page to markdown, tables as HTML; [run it with thinking off](#ocria-1) | OCRia-1 license, not open source: [read it first](#ocria-1) |
 | `QWEN3_4B` | Qwen3 4B Instruct: text only | Apache-2.0 |
@@ -190,6 +193,11 @@ From trying them on synthetic documents and parts:
   part accurately, but never found an empty slot, with or without a schema. Its boxes are on a 0 to 1000 grid over
   the image.
 - **MedGemma** (Gemma 3's vision) gives each image 256 tokens. It read the invoice to JSON correctly in about 6 s.
+- **Qwen3.5 needs thinking off.** Qwen3.5 4B read the invoice to JSON correctly in about 8 s (9B in 12 s), as
+  Qwen3-VL 4B did in about 7 s. With thinking on it can reason until `maxTokens` runs out,
+  so ask it with `withThinking(false)`; `fornax see` and Studio's Inspect window do that for it.
+- **Gemma 4 26B and Inkling-2-Mini** read the invoice to JSON correctly too, in about 9 s and 40 s; Inkling reasons
+  before every answer.
 - **Images are quick to read.** The 1000×1300 invoice was read (encoded and prefilled) in about 1.6 s by Qwen3-VL;
   a 720×480 picture in about 0.4 s.
 
@@ -197,7 +205,7 @@ From trying them on synthetic documents and parts:
 
 ```sh
 hf download Qwen/Qwen3-VL-4B-Instruct-GGUF Qwen3VL-4B-Instruct-Q4_K_M.gguf mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf
-./gradlew see --args='photo.jpg "What is in this picture?"'           # -Pmodel=qwen3-vl-4b|paddleocr-vl|medgemma-4b
+./gradlew see --args='photo.jpg "What is in this picture?"'           # -Pmodel=qwen3-vl-4b|paddleocr-vl|medgemma-4b|qwen3.5-4b
 ./gradlew see --args='form.png "Fill in the fields."' -Pschema=schema.json
 ./gradlew invoice     # draws a made-up invoice and reads it into JSON; -Pmodel=paddleocr-vl reads it with OCR first
 ./gradlew defects     # a tray of parts with a dented one: Qwen3-VL boxes the defects (out/defects-found.png)

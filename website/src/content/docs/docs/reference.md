@@ -25,7 +25,7 @@ Package `org.liberationdata.fornax`. The engine modules depend on it.
 | `hub.ModelRef` | a model reference, `owner/repo[@revision][:tag]`: `parse`, `tryParse`, `pick`. See [By reference](/docs/guides/models/#by-reference) |
 | `hub.ModelReferences` | what an engine's constructor does with a path or reference: `locate(model, engine)`, `path(model, engine)` for one file, `set(name, engine, runs)` for a catalogue set, `check(model, engine)` (its refusals, before any request), `isPath`, `file` |
 | `hub.ModelSet` | a model as a set of files by role: `id`, `kind`, `title`, `engine`, `parts`, `license`, `gated`, `aliases`; `Part` (role and sources), `Source` (repo, file, revision) |
-| `hub.ModelCatalog` | the models Fornax4j's examples, CLI and Studio use: `all()`, `of(kind)`, `byName`, `require` |
+| `hub.ModelCatalog` | the models Fornax4j's examples, CLI and Studio use: `all()`, `of(kind)`, `byName`, `require`, `thinksTooLong(id)` (Qwen3.5 and OCRia-1, whose thinking the CLI and Studio turn off by default) |
 | `hub.ModelFolders` | folders searched after the cache (a ComfyUI `models/`): `configured()`, `find(part)` |
 | `hub.PullProgress`, `PullTask`, `PullPlan`, `ModelStatus`, `Eviction`, `EvictionPlan`, `HubException`, `HubToken` | a pull's progress, a background pull, its sizes, what is on disk, what eviction did or would do, failures by reason, and where the token comes from |
 | `ModelPool` | keeps models loaded within a memory budget: `acquire(key, sizeBytes, loader)` returns a `Lease`; `unload`, `unloadAll`, `entries`, `loadedBytes`, `sizeOf(Path...)`. See [ModelPool and memory](/docs/guides/model-pool/) |
@@ -68,9 +68,9 @@ Package `org.liberationdata.fornax.llama`. See [Language models](/docs/guides/la
 | `LlamaModel.EmbedOptions` | `prefix`, `normalize`; `DEFAULT`, `query(task)` (Qwen3-Embedding's instruction format), `gemmaQuery(task)` and `gemmaDocument()` (EmbeddingGemma's prefixes), `withPrefix`, `withNormalize` |
 | `LlamaModel.Message` | `role`, `content`, `images` and `audio`; `system(...)`, `user(...)`, `user(text, images...)`, `user(text, audio...)`, `assistant(...)` |
 | `LlamaModel.Image` | packed RGB: `of(BufferedImage)`, `read(Path)`, `decode(bytes)` |
-| `LlamaModel.Weights` | the models Fornax4j knows by name: `QWEN3_4B`, `QWEN3_VL_4B`, `PADDLEOCR_VL`, `MEDGEMMA_4B`, `OCRIA_1`, `QWEN3_EMBEDDING_0_6B`, `EMBEDDINGGEMMA_2`, `QWEN3_RERANKER_0_6B`, `QWEN3_RERANKER_4B`, `QWEN3_ASR_0_6B`, `QWEN3_ASR_1_7B`; `named(...)`, `vision()`, `audio()`, `model()`, `mmproj()`, `downloaded()`, `downloadCommand()` |
+| `LlamaModel.Weights` | the models Fornax4j knows by name: `QWEN3_4B`, `QWEN3_VL_4B`, `PADDLEOCR_VL`, `MEDGEMMA_4B`, `OCRIA_1`, `QWEN3_5_4B`, `QWEN3_5_9B`, `GEMMA4_26B`, `INKLING_2_MINI`, `GPT_OSS_120B`, `QWEN3_EMBEDDING_0_6B`, `EMBEDDINGGEMMA_2`, `QWEN3_RERANKER_0_6B`, `QWEN3_RERANKER_4B`, `QWEN3_ASR_0_6B`, `QWEN3_ASR_1_7B`; `named(...)`, `vision()`, `audio()`, `model()`, `mmproj()`, `downloaded()`, `downloadCommand()` |
 | `Json` | just enough JSON to read `chatJson` replies: `parse`, `get(doc, path...)`, `quote` |
-| `LlamaModel.Options` | `maxTokens`, `temperature`, `topP`, `minP`, `seed`, `thinking`; `DEFAULT`, `withSeed`, `withMaxTokens`, `withTemperature`, `withThinking` |
+| `LlamaModel.Options` | `maxTokens`, `temperature`, `topP`, `minP`, `seed`, `thinking`, `reasoningEffort`; `DEFAULT`, `withSeed`, `withMaxTokens`, `withTemperature`, `withThinking`, `withReasoningEffort` |
 | `LlamaModel.Result` | `text` (the answer alone), `promptTokens`, `generatedTokens`, `reasoning` (the model's reasoning, apart from the answer; empty when none) |
 | `SpeechRecognition` | speech to text with Qwen3-ASR, as `fornax transcribe` and Fornax Studio run it: `transcribe(model, audio, listener)`, `transcribe(pieces, hear, listener)`, `pieces(audio, sampleRate)`, `tooShort(audio)`, `cutShort(result)`, and its settings `ASK`, `OPTIONS`, `CONTEXT`, `PIECE_SECONDS`, `MIN_SECONDS`. See [Speech to text](/docs/guides/speech-to-text/#qwen3-asr-through-llamacpp) |
 | `SpeechRecognition.Transcript`, `SpeechRecognition.Listener` | `text`, `pieces`; told about each piece as it is transcribed |

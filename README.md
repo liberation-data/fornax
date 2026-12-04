@@ -369,7 +369,7 @@ fornax list                 # every alias, what is downloaded, and other GGUF mo
 ```
 
 The aliases are Fornax's model catalogue (`ModelCatalog`): `qwen3-0.6b`, `qwen3-4b`, `qwen3-vl-4b`, `paddleocr-vl`,
-`medgemma-4b`, `ocria-1`, `kokoro`, `zonos3-mini`, `voxcpm2`, `whisper-large-v3-turbo`, `whisper-base.en`,
+`medgemma-4b`, `ocria-1`, `qwen3.5-4b`, `qwen3.5-9b`, `gemma4-26b`, `inkling-2-mini`, `gpt-oss-120b`, `kokoro`, `zonos3-mini`, `voxcpm2`, `whisper-large-v3-turbo`, `whisper-base.en`,
 `qwen3-asr-0.6b`, `qwen3-asr-1.7b`, `flux2-klein`, `qwen-image`, `qwen-image-edit`, `z-image-turbo`, `ernie-image-turbo`,
 `ace-step-turbo`, `ace-step`, `ace-step-xl-turbo`, `ace-step-xl`, `yue2`, `ltx-2.5-distilled`, `ltx-2.5-dev`,
 `grounding-dino-tiny`, `sam2.1-tiny` and `sam2.1-small`.
@@ -431,7 +431,8 @@ fornax info                                       # Java, native libraries, cach
 Every command that runs a model downloads it first if it isn't in the cache yet, as `fornax pull` would. `image`, `song`
 and `speak` write to `--out` (else `image.png`, `song.wav` or `speech.wav` here, numbered rather than overwrite one).
 A reasoning model's reasoning (Qwen3's `<think>` blocks, gpt-oss's analysis) is kept out of the answer in `fornax
-chat`; `--think` shows it, `--no-think` skips the reasoning where the model's template allows. A gated repo
+chat`; `--think` shows it, `--no-think` skips the reasoning where the model's template allows (Qwen3.5 by its alias
+skips it unless `--think` is given), and `--effort low|medium|high` sets how long gpt-oss reasons. A gated repo
 (LTX-2.5) needs its terms accepted on huggingface.co and `HF_TOKEN` (or `hf auth login`); the error says so.
 Before a command loads a model it checks the model's size against free memory: a language model whose GPU layers can't
 fit is refused (`--force` loads it anyway), and one that may not fit loads with a notice; see

@@ -54,9 +54,18 @@ class LanguageModels {
         // --8<-- [start:options]
         Options exact = Options.DEFAULT.withTemperature(0).withMaxTokens(1024);   // greedy, for repeatable answers
         Options again = Options.DEFAULT.withSeed(42);                           // sampled, but the same each run
-        Options custom = new Options(256, 0.8f, 0.95f, 0.05f, 7);              // every field at once
+        Options custom = new Options(256, 0.8f, 0.95f, 0.05f, 7);              // the sampling fields at once
         Options direct = Options.DEFAULT.withThinking(false);                   // no reasoning first
         // --8<-- [end:options]
+    }
+
+    void effort() {
+        // --8<-- [start:effort]
+        try (var llm = new LlamaModel(LlamaModel.Weights.GPT_OSS_120B)) {
+            var r = llm.chat(List.of(Message.user("What is 17 * 23?")), Options.DEFAULT.withReasoningEffort("low"));
+            System.out.println(r.text());   // 391, after a line of reasoning rather than a paragraph
+        }
+        // --8<-- [end:effort]
     }
 
     void stream(LlamaModel llm) {

@@ -55,6 +55,11 @@ public final class ModelCatalog {
     private static final At WHISPER = new At("ggerganov/whisper.cpp", "5359861c739e955e79d9a303bcbc70fb988958b1");
     private static final At QWEN3_ASR_0_6B = new At("ggml-org/Qwen3-ASR-0.6B-GGUF", "b98bf4381df3b400b929dcaff0dc83b6dafe221b");
     private static final At QWEN3_ASR_1_7B = new At("ggml-org/Qwen3-ASR-1.7B-GGUF", "3b2c29585c2180452ccb14d3b6b58127f352400d");
+    private static final At GPT_OSS_120B = new At("ggml-org/gpt-oss-120b-GGUF", "f59990363fbbb67f01bce03e5e7bf0929e3e320b");
+    private static final At QWEN3_5_4B = new At("unsloth/Qwen3.5-4B-GGUF", "e87f176479d0855a907a41277aca2f8ee7a09523");
+    private static final At QWEN3_5_9B = new At("unsloth/Qwen3.5-9B-GGUF", "3885219b6810b007914f3a7950a8d1b469d598a5");
+    private static final At GEMMA4_26B = new At("unsloth/gemma-4-26B-A4B-it-GGUF", "c099eb48e663fd284577b04978a94ffccb261841");
+    private static final At INKLING_2_MINI = new At("ggml-org/Inkling-2-Mini-GGUF", "0bdc580634ceac4c4d921f452777bf44228de9af");
     private static final At GROUNDING_DINO_TINY = new At("onnx-community/grounding-dino-tiny-ONNX", "ff690b0a8050566c290287545bd059350f3e9096");
     private static final At SAM2_1_TINY = new At("onnx-community/sam2.1-hiera-tiny-ONNX", "814a066640debee5a91e70aa401fb8e17e030503");
     private static final At SAM2_1_SMALL = new At("onnx-community/sam2.1-hiera-small-ONNX", "a7df49d8de14b9d2e4504d1687b0d568f905fd8d");
@@ -77,6 +82,9 @@ public final class ModelCatalog {
 
         Part part(String role, String path, String sha256) { return new Part(role, List.of(file(path, sha256))); }
     }
+
+    /** A vision set the CLI's chat also takes as its own: its model and its image projector. */
+    private record ChatAndImages(String id, String title, Part gguf, Part mmproj) {}
 
     private static final String QWEN_VL_FILE = "split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors";
     private static final Part QWEN_VL = Part.anyOf("llm",
@@ -145,6 +153,16 @@ public final class ModelCatalog {
 
     private static boolean distilled(ModelSet m) { return m.id().equals("z-image-turbo") || m.id().equals("ernie-image-turbo"); }
 
+    /**
+     * Whether a model's thinking is better off by default, where the CLI and Studio ask it: OCRia-1 writes the page
+     * twice with it on, and Qwen3.5 can reason until it runs out of tokens. id is a set's id or alias; null is false.
+     */
+    public static boolean thinksTooLong(String id) {
+        return byName(id == null ? "" : id).map(m -> THINKS_TOO_LONG.contains(m.id())).orElse(false);
+    }
+
+    private static final java.util.Set<String> THINKS_TOO_LONG = java.util.Set.of("ocria-1", "qwen3.5-4b", "qwen3.5-9b");
+
     private static List<ModelSet> build() {
         List<ModelSet> l = new ArrayList<>();
 
@@ -153,6 +171,9 @@ public final class ModelCatalog {
                 QWEN3_0_6B.part("gguf", "Qwen3-0.6B-Q8_0.gguf", "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031")));
         l.add(ModelSet.of("qwen3-4b", Kind.CHAT, "Qwen3 4B Instruct 2507", "llama.cpp",
                 QWEN3_4B.part("gguf", "Qwen3-4B-Instruct-2507-Q4_K_M.gguf", "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597")));
+        // gpt-oss-120b: 63 GB, for 128 GB machines; it reasons first, as long as its reasoning effort says
+        l.add(ModelSet.of("gpt-oss-120b", Kind.CHAT, "gpt-oss-120b", "llama.cpp",
+                GPT_OSS_120B.part("gguf", "gpt-oss-120b-MXFP4.gguf", "582bd40f6886200101f4c4ed9f25f3fe80cc14c86e9e2b37746cd8904a0c622d")));
 
         // vision (llama.cpp with mtmd): LlamaModel.Weights
         l.add(ModelSet.of("qwen3-vl-4b", Kind.VISION, "Qwen3-VL 4B", "llama.cpp",
@@ -171,6 +192,22 @@ public final class ModelCatalog {
                 OCRIA.part("gguf", "OCRia-1-Q8_0.gguf", "559d048ff7051ee6c9a6358e55637e0a1d882a0ded1b86e805665e4e3dfa0420"),
                 OCRIA.part("mmproj", "mmproj-OCRia-1-f16.gguf", "14ce448b6433c9261a749899c511ebe30b3945cbd8f6a5da27113a66bc0b1205"))
                 .withLicense(OCRIA_LICENSE).withAliases("vision:ocria-1"));
+        // chat and images both, so the CLI's chat takes them as its own: Qwen3.5 (thinking off by default, see
+        // thinksTooLong), Gemma 4 26B-A4B (for 32 GB machines) and Inkling-2-Mini (about 32 GB)
+        for (var v : List.of(
+                new ChatAndImages("qwen3.5-4b", "Qwen3.5 4B",
+                        QWEN3_5_4B.part("gguf", "Qwen3.5-4B-Q4_K_M.gguf", "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"),
+                        QWEN3_5_4B.part("mmproj", "mmproj-F16.gguf", "cd88edcf8d031894960bb0c9c5b9b7e1fea6ebee02b9f7ce925a00d12891f864")),
+                new ChatAndImages("qwen3.5-9b", "Qwen3.5 9B",
+                        QWEN3_5_9B.part("gguf", "Qwen3.5-9B-Q4_K_M.gguf", "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"),
+                        QWEN3_5_9B.part("mmproj", "mmproj-F16.gguf", "f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f")),
+                new ChatAndImages("gemma4-26b", "Gemma 4 26B-A4B",
+                        GEMMA4_26B.part("gguf", "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf", "f2c28b3dc4776931ac6f879e11f203dec637ea0f14267a86ec8f6165f63f293f"),
+                        GEMMA4_26B.part("mmproj", "mmproj-F16.gguf", "418a6d8723067cd712235facbbc5cba6c8fbbd413fc1292d2aace5a027d5a42f")),
+                new ChatAndImages("inkling-2-mini", "Inkling-2-Mini",
+                        INKLING_2_MINI.part("gguf", "Inkling-2-Mini-Q8_0.gguf", "d57542f8aea5d7639beba5fc4ae7f584754916f63ac5d5a69328c27f652f45da"),
+                        INKLING_2_MINI.part("mmproj", "mmproj-Inkling-2-Mini-Q8_0.gguf", "233287272ec5ac39b4168677aba54a4c024f202410f5629fac1830e1059f8abb"))))
+            l.add(ModelSet.of(v.id(), Kind.VISION, v.title(), "llama.cpp", v.gguf(), v.mmproj()).withAliases("vision:" + v.id()));
 
         // speech (llama.cpp text to speech): TtsModel.Weights.KOKORO, the default voice model
         l.add(ModelSet.of("kokoro", Kind.SPEECH, "Kokoro 82M", "llama.cpp",

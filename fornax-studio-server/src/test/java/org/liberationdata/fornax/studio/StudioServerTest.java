@@ -953,6 +953,21 @@ class StudioServerTest {
         assertEquals(1L, ((Map<?, ?>) done.get("json")).get("total"));
     }
 
+    @Test void aFillerWhoseThinkingIsOffFillsWithItOff() throws Exception {
+        // Qwen3.5 can reason until maxTokens runs out: as the filler too, it is asked with its thinking off
+        var qwen = LlamaModel.Weights.QWEN3_VL_4B;
+        Files.delete(dir.resolve("hub").resolve("models--" + qwen.repo.replace("/", "--")).resolve("snapshots")
+                .resolve(CatalogTest.pinned(qwen.repo, qwen.modelFile, "abc")).resolve(qwen.modelFile));
+        var q35 = LlamaModel.Weights.QWEN3_5_4B;
+        put(dir.resolve("hub"), q35.repo, q35.modelFile);
+        put(dir.resolve("hub"), q35.repo, q35.mmprojFile);
+        var done = event(call("POST", "/api/inspect", "{\"model\": \"vision:paddleocr-vl\", \"prompt\": \"Read the invoice.\","
+                + "\"schema\": {\"type\": \"object\", \"properties\": {\"vendor\": {\"type\": \"string\"}}},"
+                + "\"image\": \"" + pngDataUrl(64, 48) + "\"}").body(), "done");
+        assertEquals("vision:qwen3.5-4b", done.get("filledBy"));
+        assertEquals("(stub, thinking off)", ((Map<?, ?>) done.get("json")).get("vendor"));
+    }
+
     @Test void anOcrModelWithASchemaAndNothingToFillItIsRefused() throws Exception {
         var qwen = LlamaModel.Weights.QWEN3_VL_4B;
         Files.delete(dir.resolve("hub").resolve("models--" + qwen.repo.replace("/", "--")).resolve("snapshots")

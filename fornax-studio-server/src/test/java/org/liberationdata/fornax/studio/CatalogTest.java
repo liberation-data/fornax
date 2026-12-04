@@ -139,6 +139,29 @@ class CatalogTest {
         assertEquals("vision:qwen3-vl-4b", catalog.visionPresets().getFirst().id());   // still the default
     }
 
+    @Test void inspectOffersTheNewVisionModelsByTheCataloguesIdsQwen35WithThinkingOff() throws Exception {
+        var catalog = new Catalog(root);
+        var ids = catalog.visionPresets().stream().map(Catalog.Model::id).toList();
+        assertTrue(ids.containsAll(List.of("vision:qwen3.5-4b", "vision:qwen3.5-9b", "vision:gemma4-26b", "vision:inkling-2-mini")), ids.toString());
+        for (String id : ids)   // every preset's id finds its catalogue set, so Studio can pull it
+            assertTrue(org.liberationdata.fornax.hub.ModelCatalog.byName(id).isPresent(), id);
+        var qwen = catalog.visionPresets().stream().filter(m -> m.id().equals("vision:qwen3.5-4b")).findFirst().orElseThrow();
+        assertEquals(false, qwen.defaults().get("thinking"));
+        var gemma = catalog.visionPresets().stream().filter(m -> m.id().equals("vision:gemma4-26b")).findFirst().orElseThrow();
+        assertNull(gemma.defaults().get("thinking"));
+        assertEquals("vision:qwen3-vl-4b", catalog.visionPresets().getFirst().id());   // still the default
+    }
+
+    @Test void qwen35ChatsAndIsInInspectButItsMmprojIsNotAChatModel() throws Exception {
+        var w = LlamaModel.Weights.QWEN3_5_4B;
+        file(w.repo, "a", w.modelFile, 4);
+        file(w.repo, "a", w.mmprojFile, 1);
+        var catalog = new Catalog(root);
+        assertEquals(List.of("chat:" + w.repo + "/" + w.modelFile), catalog.chatModels().stream().map(Catalog.Model::id).toList());
+        assertTrue(catalog.find("vision:qwen3.5-4b").orElseThrow().available());
+        assertFalse(catalog.find("vision:gemma4-26b").orElseThrow().available());   // the same mmproj name, another repo's
+    }
+
     @Test void transcriptionIsWhisperFirstAndQwen3AsrTextOnly() throws Exception {
         var w = LlamaModel.Weights.QWEN3_ASR_0_6B;
         file(w.repo, "a", w.modelFile, 4);

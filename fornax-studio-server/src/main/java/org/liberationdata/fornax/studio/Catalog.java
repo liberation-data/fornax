@@ -83,11 +83,14 @@ final class Catalog {
 
     /** The vision language models the Inspect window offers, as Fornax names them; the first is its default. */
     static final List<LlamaModel.Weights> VISION = List.of(
-            LlamaModel.Weights.QWEN3_VL_4B, LlamaModel.Weights.PADDLEOCR_VL, LlamaModel.Weights.MEDGEMMA_4B, LlamaModel.Weights.OCRIA_1);
+            LlamaModel.Weights.QWEN3_VL_4B, LlamaModel.Weights.PADDLEOCR_VL, LlamaModel.Weights.MEDGEMMA_4B, LlamaModel.Weights.OCRIA_1,
+            LlamaModel.Weights.QWEN3_5_4B, LlamaModel.Weights.QWEN3_5_9B, LlamaModel.Weights.GEMMA4_26B,
+            LlamaModel.Weights.INKLING_2_MINI);
 
     // GGUFs in the cache that aren't chat models: the song engines' own weights, ERNIE-Image's diffusion model, embedders,
-    // VAEs and vision projectors, the vision models, which the Inspect window loads with their projectors, and Qwen3-ASR
-    // (its audio projector keeps it out too, when its header can be read).
+    // VAEs and vision projectors, the vision models that don't also chat, which the Inspect window loads with their
+    // projectors (Qwen3.5, Gemma 4 and Inkling are in both), and Qwen3-ASR (its audio projector keeps it out too, when
+    // its header can be read).
     private static final Set<String> NOT_CHAT_REPOS = Set.of("Serveurperso/ACE-Step-1.5-GGUF", YUE2, "unsloth/ERNIE-Image-Turbo-GGUF",
             LlamaModel.Weights.QWEN3_VL_4B.repo, LlamaModel.Weights.PADDLEOCR_VL.repo, LlamaModel.Weights.MEDGEMMA_4B.repo,
             LlamaModel.Weights.OCRIA_1.repo, LlamaModel.Weights.QWEN3_ASR_0_6B.repo, LlamaModel.Weights.QWEN3_ASR_1_7B.repo);
@@ -275,11 +278,18 @@ final class Catalog {
                 defaults.put("maxTokens", 4096L);
                 defaults.put("contextSize", 16384L);
             }
+            // Qwen3.5 can reason until maxTokens runs out: thinking off, as the CLI has it (ModelCatalog.thinksTooLong)
+            if (w != LlamaModel.Weights.OCRIA_1 && org.liberationdata.fornax.hub.ModelCatalog.thinksTooLong(visionId(w)))
+                defaults.put("thinking", false);
             var m = preset(visionId(w), Kind.vision, switch (w) {
                         case QWEN3_VL_4B -> "Qwen3-VL 4B";
                         case PADDLEOCR_VL -> "PaddleOCR-VL 1.6";
                         case MEDGEMMA_4B -> "MedGemma 1.5 4B";
                         case OCRIA_1 -> "OCRia-1 4B";
+                        case QWEN3_5_4B -> "Qwen3.5 4B";
+                        case QWEN3_5_9B -> "Qwen3.5 9B";
+                        case GEMMA4_26B -> "Gemma 4 26B-A4B";
+                        case INKLING_2_MINI -> "Inkling-2-Mini";
                         default -> w.name();
                     }, "llama.cpp", defaults, part("gguf", w.repo, w.modelFile), part("mmproj", w.repo, w.mmprojFile));
             out.add(w == LlamaModel.Weights.MEDGEMMA_4B ? m.licensed(MEDGEMMA_LICENSE)
@@ -311,8 +321,16 @@ final class Catalog {
         return out;
     }
 
-    /** "vision:qwen3-vl-4b", from QWEN3_VL_4B. */
-    static String visionId(LlamaModel.Weights w) { return "vision:" + w.name().toLowerCase().replace('_', '-'); }
+    /**
+     * "vision:qwen3-vl-4b", from QWEN3_VL_4B: the catalogue set's own vision: alias, found by its GGUF (so Qwen3.5's is
+     * "vision:qwen3.5-4b", which the enum's name can't spell), else the name's.
+     */
+    static String visionId(LlamaModel.Weights w) {
+        return org.liberationdata.fornax.hub.ModelCatalog.of(org.liberationdata.fornax.hub.ModelSet.Kind.VISION).stream()
+                .filter(m -> m.part("gguf").map(p -> p.primary().repo().equals(w.repo) && p.primary().file().equals(w.modelFile)).orElse(false))
+                .flatMap(m -> m.aliases().stream()).filter(a -> a.startsWith("vision:")).findFirst()
+                .orElse("vision:" + w.name().toLowerCase().replace('_', '-'));
+    }
 
     private static Model preset(String id, Kind kind, String name, String engine, Map<String, Object> defaults, Part... parts) {
         return new Model(id, kind, name, engine, List.of(parts), defaults, null);
