@@ -31,14 +31,10 @@ record ChatRequest(String model, String engineJson, boolean stream, boolean incl
     private static final Set<String> PARTS = Set.of("text", "image_url");
     /**
      * OpenAI's reasoning_effort values; a template that takes it (gpt-oss: low, medium, high) gets it as a variable.
-     * {@link #NO_THINKING}'s also turn thinking off, where the request doesn't say itself with enable_thinking.
+     * "none" and "minimal" also turn thinking off, where the request doesn't say itself with enable_thinking
+     * ({@link org.liberationdata.fornax.llama.ChatThinking}).
      */
     private static final Set<String> EFFORTS = new java.util.TreeSet<>(Set.of("none", "minimal", "low", "medium", "high"));
-    /**
-     * The efforts that mean "don't reason": thinking off, as {@code enable_thinking: false} has it, for an OpenAI client
-     * that can send reasoning_effort but not llama.cpp's enable_thinking or chat_template_kwargs.
-     */
-    static final Set<String> NO_THINKING = Set.of("none", "minimal");
     /**
      * The most pixels a request's images may have in all (8192 x 8192): the engine decodes each to RGB before scaling it
      * down, and a small compressed image can say it is enormous.
@@ -91,9 +87,8 @@ record ChatRequest(String model, String engineJson, boolean stream, boolean incl
         if (seed != null) req.put("seed", whole(seed, "seed", Long.MIN_VALUE));
         Object max = body.get("max_completion_tokens") != null ? body.get("max_completion_tokens") : body.get("max_tokens");
         if (max != null) req.put("max_tokens", whole(max, body.get("max_completion_tokens") != null ? "max_completion_tokens" : "max_tokens", 1, Integer.MAX_VALUE));
-        Object thinking = body.get("enable_thinking");
-        if (!(thinking instanceof Boolean)) thinking = org.liberationdata.fornax.Json.get(body.get("chat_template_kwargs"), "enable_thinking");
-        if (thinking instanceof Boolean b) req.put("enable_thinking", b);
+        Boolean thinking = org.liberationdata.fornax.llama.ChatThinking.of(body);   // the request's own, else the effort's
+        if (thinking != null) req.put("enable_thinking", thinking);
         Object kwargs = body.get("chat_template_kwargs");
         if (kwargs != null) {
             if (!(kwargs instanceof Map<?, ?>)) throw ApiError.badRequest("chat_template_kwargs must be an object", "chat_template_kwargs");
@@ -104,7 +99,6 @@ record ChatRequest(String model, String engineJson, boolean stream, boolean incl
             if (!(effort instanceof String e) || !EFFORTS.contains(e))
                 throw ApiError.badRequest("reasoning_effort must be one of " + EFFORTS, "reasoning_effort");
             req.put("reasoning_effort", effort);
-            if (!(thinking instanceof Boolean) && NO_THINKING.contains(effort)) req.put("enable_thinking", false);   // its own wins
         }
 
         boolean stream = body.get("stream") instanceof Boolean b && b;

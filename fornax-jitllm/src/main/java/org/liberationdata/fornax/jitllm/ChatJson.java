@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.jitllm;
 
 import org.liberationdata.fornax.Json;
+import org.liberationdata.fornax.llama.ChatThinking;
 import org.liberationdata.fornax.llama.LlamaModel.Message;
 import org.liberationdata.fornax.llama.LlamaModel.Options;
 import org.liberationdata.fornax.llama.LlamaModel.Result;
@@ -53,8 +54,6 @@ final class ChatJson {
     }
 
     private static final Set<String> ROLES = Set.of("system", "developer", "user", "assistant");
-    /** OpenAI's reasoning efforts that mean "don't reason", as fornax-server reads them too. */
-    private static final Set<String> NO_THINKING = Set.of("none", "minimal");
 
     /**
      * An OpenAI chat completions request's messages and sampling, as fornax-server passes it on; what jitllm can't do
@@ -88,16 +87,13 @@ final class ChatJson {
             messages.add(new Message(role, content(m.get("content"))));
         }
         Object max = req.get("max_completion_tokens") != null ? req.get("max_completion_tokens") : req.get("max_tokens");
-        Object thinking = req.get("enable_thinking");   // the request's own wins, as LlamaModel.chatJson has it
-        if (!(thinking instanceof Boolean)) thinking = Json.get(req.get("chat_template_kwargs"), "enable_thinking");
-        if (!(thinking instanceof Boolean) && req.get("reasoning_effort") instanceof String effort && NO_THINKING.contains(effort)) thinking = false;
         return new Request(messages,
                 max == null ? Integer.MAX_VALUE : clamp(number(max, "max_tokens")),   // 0 or less: none, as llama.cpp
                 req.get("temperature") == null ? Options.DEFAULT.temperature() : number(req.get("temperature"), "temperature").floatValue(),
                 req.get("top_p") == null ? 0f : number(req.get("top_p"), "top_p").floatValue(),
                 req.get("seed") == null ? -1 : number(req.get("seed"), "seed").longValue(),
                 stops(req.get("stop")),
-                thinking instanceof Boolean b ? b : null);
+                ChatThinking.of(req));
     }
 
     /**
