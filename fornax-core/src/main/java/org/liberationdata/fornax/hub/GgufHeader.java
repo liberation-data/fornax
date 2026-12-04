@@ -73,7 +73,7 @@ public final class GgufHeader {
             long align = metadata.get("general.alignment") instanceof Number a ? a.longValue() : 32;
             if (align <= 0) throw new IOException("an alignment of " + align);
             return new Contents(metadata, arrays, tensors, Math.ceilDiv(in.at, align) * align);
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException | ArithmeticException e) {   // as read() takes them: a damaged header
             throw new IOException(e.getMessage(), e);
         }
     }

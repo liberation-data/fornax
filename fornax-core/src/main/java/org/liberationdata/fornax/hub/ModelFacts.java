@@ -10,6 +10,7 @@ import java.util.Map;
  * damaged or cut short ({@link GgufHeader#contents} refuses it): what it lost could change what the rest means.
  */
 public record ModelFacts(Integer dimensions, Integer contextLength) {
+    /** Nothing known: a file that isn't here, isn't a GGUF, or whose header is damaged. */
     public static final ModelFacts NONE = new ModelFacts(null, null);
 
     /** The facts of the model in {@code gguf}; its dimensions only if it is loaded to embed. */

@@ -137,9 +137,7 @@ final class PooledEngines implements Engines {
     Use use(String name) {
         Use known = read.get(name);
         if (known != null) return known;
-        Optional<Path> gguf = ModelCatalog.byName(name).isPresent() ? Optional.empty()
-                : ModelReferences.isPath(name) ? Optional.of(Path.of(name)).filter(java.nio.file.Files::isRegularFile)
-                : ModelRef.tryParse(name).flatMap(hub::cached);
+        Optional<Path> gguf = ModelCatalog.byName(name).isPresent() ? Optional.empty() : onDisk(name);
         Use use = use(name, gguf);
         if (gguf.isPresent()) read.put(name, use);   // until it is downloaded, the name decides, and may be wrong
         return use;
@@ -396,13 +394,19 @@ final class PooledEngines implements Engines {
 
     /** The model's GGUF, if it is on disk: a path, a model found for a request, or a cached catalogue or Hub file. */
     private Optional<Path> gguf(String id, Use use) {
-        if (ModelReferences.isPath(id)) return Optional.of(Path.of(id)).filter(java.nio.file.Files::isRegularFile);
+        if (ModelReferences.isPath(id)) return onDisk(id);
         Found f = found.get(key(use, id));
         if (f != null && f.files().containsKey("gguf")) return Optional.of(f.file("gguf"));
         if (use == Use.EMBED && id.equals(EMBEDDING)) return hub.find(EMBEDDING_WEIGHTS.repo, EMBEDDING_WEIGHTS.modelFile);
         var set = ModelCatalog.byName(id);
         if (set.isPresent()) return set.get().parts().stream().filter(p -> p.role().equals("gguf")).findFirst().flatMap(hub::find);
-        return ModelRef.tryParse(id).flatMap(hub::cached);
+        return onDisk(id);
+    }
+
+    /** The GGUF a path or reference names, if it is on disk: the path's file, or the reference's in the cache. Never fetched. */
+    private Optional<Path> onDisk(String name) {
+        return ModelReferences.isPath(name) ? Optional.of(Path.of(name)).filter(java.nio.file.Files::isRegularFile)
+                : ModelRef.tryParse(name).flatMap(hub::cached);
     }
 
     /** The first model the server was started with for that use, else Fornax's usual one (none for chat or images). */

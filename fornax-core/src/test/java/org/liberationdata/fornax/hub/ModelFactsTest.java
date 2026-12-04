@@ -64,6 +64,14 @@ class ModelFactsTest {
         assertEquals(new ModelFacts(null, 2048), ModelFacts.of(Files.write(dir.resolve("whole.gguf"), whole), true));
     }
 
+    /** An array whose length in bytes overflows a long is a damaged header, not an exception that breaks /v1/models. */
+    @Test void anArrayTooLongToSkipSaysNothing() throws Exception {
+        var b = java.nio.ByteBuffer.allocate(64).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        b.put("GGUF".getBytes(java.nio.charset.StandardCharsets.US_ASCII)).putInt(3).putLong(0).putLong(1)
+                .putLong(1).put((byte) 'k').putInt(9).putInt(10).putLong(1L << 61);   // 2^61 uint64s: 2^64 bytes
+        assertEquals(ModelFacts.NONE, ModelFacts.of(Files.write(dir.resolve("long.gguf"), java.util.Arrays.copyOf(b.array(), b.position())), true));
+    }
+
     @Test void aMissingFileSaysNothing() {
         assertEquals(ModelFacts.NONE, ModelFacts.of(dir.resolve("gone.gguf"), true));
     }
