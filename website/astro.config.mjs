@@ -15,6 +15,8 @@ export default defineConfig({
             social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/liberation-data/fornax4j' }],
             editLink: { baseUrl: 'https://github.com/liberation-data/fornax4j/edit/main/website/' },
             head: [
+                // Visit counts: GoatCounter, no cookies, no personal data.
+                { tag: 'script', attrs: { 'data-goatcounter': 'https://fornax4j.goatcounter.com/count', async: true, src: 'https://gc.zgo.at/count.js' } },
                 { tag: 'link', attrs: { rel: 'icon', href: '/favicon.ico', sizes: '32x32' } },
                 { tag: 'link', attrs: { rel: 'apple-touch-icon', href: '/apple-touch-icon.png' } },
                 { tag: 'meta', attrs: { name: 'twitter:card', content: 'summary_large_image' } }
