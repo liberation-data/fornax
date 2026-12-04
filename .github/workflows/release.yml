@@ -212,9 +212,13 @@ jobs:
           .github/metal-smoke/check.sh "fornax-core/build/libs/fornax-core-$VERSION.jar:fornax-llama/build/libs/fornax-llama-$VERSION.jar" \
               build/native/macos-arm64-metal
 
+  # ONNX Runtime for fornax-onnx's natives jars: the workflow of its own, called here (cached by its commit).
+  onnxruntime:
+    uses: ./.github/workflows/onnxruntime.yml
+
   publish:
     name: Publish ${{ needs.version.outputs.version }}${{ needs.version.outputs.dry_run == 'true' && ' (dry run)' || '' }}
-    needs: [version, natives, metal-smoke]
+    needs: [version, natives, metal-smoke, onnxruntime]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     # A real release waits in the `release` environment for a maintainer to approve the upload; it allows main and v* tags.
@@ -246,9 +250,21 @@ jobs:
           name: natives-macos-aarch64-metal
           path: build/native/macos-arm64-metal
 
-      # The Java modules' unit tests; the engine tests skip themselves without models.
+      # ONNX Runtime's libraries, built from source without telemetry, into build/onnxruntime/<os>-<arch>
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: onnxruntime-*
+          path: build/onnxruntime-artifacts
+      - name: ONNX Runtime's libraries into place
+        run: |
+          for d in build/onnxruntime-artifacts/onnxruntime-*; do
+            p=${d##*/onnxruntime-}; mkdir -p "build/onnxruntime/$p"; cp "$d"/* "build/onnxruntime/$p/"
+          done
+
+      # The Java modules' unit tests; the engine tests skip themselves without models. fornax-onnx's run on ONNX Runtime
+      # from its natives jar, and fail rather than skip if it isn't there.
       - name: Build and test
-        run: ./gradlew --no-daemon build -Pversion="$VERSION" -Pfornax.natives.require=true
+        run: ./gradlew --no-daemon build -Pversion="$VERSION" -Pfornax.natives.require=true -Pfornax.onnx.require=true
 
       # The same tests on Java 22, which the jars are compiled for (options.release in build.gradle).
       - name: Test on Java 22
@@ -270,8 +286,9 @@ jobs:
             [ "$refs" = "org.fornax4j:fornax-cli:$VERSION" ] \
               || { echo "::error::jbang-catalog.json's aliases don't all run org.fornax4j:fornax-cli:$VERSION:" $refs; exit 1; }
           fi
-          for a in fornax-core fornax-llama fornax-jitllm fornax-tts fornax-sd fornax-acestep fornax-yue2 fornax-whisper fornax-demucs fornax-server fornax-cli \
-                   fornax-natives-linux-x86_64-vulkan fornax-natives-macos-aarch64-metal; do
+          for a in fornax-core fornax-llama fornax-jitllm fornax-tts fornax-sd fornax-acestep fornax-yue2 fornax-whisper fornax-demucs fornax-onnx fornax-server fornax-cli \
+                   fornax-natives-linux-x86_64-vulkan fornax-natives-macos-aarch64-metal \
+                   fornax-onnxruntime-linux-x86_64 fornax-onnxruntime-linux-aarch64 fornax-onnxruntime-macos-aarch64; do
             for f in "$a-$VERSION.pom" "$a-$VERSION.jar" "$a-$VERSION-sources.jar" "$a-$VERSION-javadoc.jar"; do
               [ -f "$repo/$a/$VERSION/$f" ] || { echo "::error::$f was not built"; exit 1; }
               [ -f "$repo/$a/$VERSION/$f.asc" ] || { echo "::error::$f was not signed"; exit 1; }
@@ -412,8 +429,9 @@ jobs:
           set -euo pipefail
           base=https://repo1.maven.org/maven2/org/fornax4j
           files=()
-          for a in fornax-core fornax-llama fornax-jitllm fornax-tts fornax-sd fornax-acestep fornax-yue2 fornax-whisper fornax-demucs fornax-server fornax-cli \
-                   fornax-natives-linux-x86_64-vulkan fornax-natives-macos-aarch64-metal; do
+          for a in fornax-core fornax-llama fornax-jitllm fornax-tts fornax-sd fornax-acestep fornax-yue2 fornax-whisper fornax-demucs fornax-onnx fornax-server fornax-cli \
+                   fornax-natives-linux-x86_64-vulkan fornax-natives-macos-aarch64-metal \
+                   fornax-onnxruntime-linux-x86_64 fornax-onnxruntime-linux-aarch64 fornax-onnxruntime-macos-aarch64; do
             files+=("$base/$a/$VERSION/$a-$VERSION.pom" "$base/$a/$VERSION/$a-$VERSION.jar")
           done
           files+=("$base/fornax-bom/$VERSION/fornax-bom-$VERSION.pom" "$base/fornax-natives/$VERSION/fornax-natives-$VERSION.pom")

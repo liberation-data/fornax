@@ -61,7 +61,11 @@ gradle.ext.onnxruntimeSource = ortSource
 gradle.ext.onnxruntimeDirs = [:]  // platform -> build/onnxruntime/<platform>, for source=build
 ort.getProperty('platforms').split(',')*.trim().each { platform ->
     def built = file("build/onnxruntime/$platform")
-    if (ortSource == 'build' && !built.isDirectory()) return
+    if (ortSource == 'build' && !built.isDirectory()) {
+        // a release ships every platform's: one missing is a failed build, not a missing jar
+        if (requireNatives) throw new GradleException("No ONNX Runtime library for $platform in $built (the onnxruntime workflow builds it)")
+        return
+    }
     if (ortSource == 'build') gradle.ext.onnxruntimeDirs[platform] = built
     def name = "fornax-onnxruntime-$platform"
     include name

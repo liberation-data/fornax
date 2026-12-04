@@ -9,6 +9,7 @@ dependencies {
         rootProject.ext.published.keySet().each { api "org.fornax4j:$it:${project.version}" }
         api "org.fornax4j:fornax-natives:${project.version}"
         gradle.nativePlatforms.each { runtime "org.fornax4j:fornax-natives-$it:${project.version}" }
+        gradle.onnxruntime.getProperty('platforms').split(',')*.trim().each { runtime "org.fornax4j:fornax-onnxruntime-$it:${project.version}" }
     }
 }
 

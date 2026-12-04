@@ -1,7 +1,28 @@
 # Changelog
 
-## Unreleased
+## 0.3.4 (unreleased)
 
+- New module, `fornax-onnx`: ONNX models through ONNX Runtime 1.29, in process through FFM, with no JNI and no
+  library of Microsoft's on the class path. `OnnxModel` opens pinned files (each checked against its sha256 before
+  anything else reads it) in this JVM or in an isolation worker, where only tensors' types, shapes and bytes cross.
+  `Tensor`, `TensorSpec` and `ElementType` are runtime-neutral. `WordPiece` is BERT's uncased tokenizer in plain Java,
+  matching Hugging Face's `tokenizers` on accents, CJK, emoji and over-length input; MiniLM's embeddings through it
+  match Embabel's ONNX service to 1e-6.
+- Before ONNX Runtime parses a model, `OnnxScan` refuses: tensor data outside the file, unless in a sibling file the
+  caller pins, within its size; operator domains other than ONNX's and ONNX Runtime's own; training information; an
+  IR version newer than 14; malformed bytes; files past depth and size caps. Its refusals (`ModelRefused`) are fixed
+  words.
+- A run that fails with an ONNX Runtime code saying its state may be unknown (an engine or execution provider error, a
+  runtime exception, a device reset) breaks the session: later runs throw `SessionBroken`, and in a worker the session
+  is replaced on the next run. A wrong input (`ORT_INVALID_ARGUMENT`) doesn't.
+- ONNX Runtime's telemetry is off. Microsoft's own builds send trace events to Microsoft by default, on Linux and macOS
+  too; Fornax sets `ORT_DISABLE_TELEMETRY` before the library loads (`-Dfornax.onnxruntime.telemetry=true` to leave it
+  on), and the libraries it ships are built from source without telemetry.
+- ONNX Runtime's natives jars, `org.fornax4j:fornax-onnxruntime-<os>-<arch>` for `linux-x86_64`, `linux-aarch64` and
+  `macos-aarch64`: add the one for your platform beside `fornax-onnx`. Each is ONNX Runtime 1.29.0 built from its
+  release commit with `--no_telemetry`, with its MIT license, third-party notices and where it was built in
+  `META-INF/onnxruntime/`. One build serves every backend, so it is found whatever `fornax.backend` says;
+  `NativeLibrary.find` gives the file `load` would use, natives jars included.
 - The model an engine loads is the pinned file: `HfCache.find`, which `LlamaModel`, `TtsModel`, `WhisperModel`,
   `DemucsModel` and Fornax Studio load through, finds a file as `FornaxHub`'s status does. Another version at the same
   path, in another snapshot, is no longer taken for a catalogue file, and `downloaded()` agrees with `status`.
