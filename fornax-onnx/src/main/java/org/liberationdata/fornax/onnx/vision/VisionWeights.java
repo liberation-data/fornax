@@ -50,14 +50,13 @@ public enum VisionWeights {
 
     /** The file of part {@code role}, pinned. */
     OnnxModel.Pinned pinned(String role) {
-        var src = set().parts().stream().filter(p -> p.role().equals(role)).findFirst()
-                .orElseThrow(() -> new IllegalArgumentException(id + " has no " + role)).primary();
+        var src = set().part(role).orElseThrow(() -> new IllegalArgumentException(id + " has no " + role)).primary();
         return new OnnxModel.Pinned(HfCache.require(src.repo(), src.file()), src.sha256());
     }
 
     /** The model file of part {@code role} and its data file, if the set has one ({@code "<role> data"}). */
     OnnxModel.Source source(String role) {
-        boolean data = set().parts().stream().anyMatch(p -> p.role().equals(role + " data"));
+        boolean data = set().part(role + " data").isPresent();
         return new OnnxModel.Source(pinned(role), data ? List.of(pinned(role + " data")) : List.of());
     }
 
