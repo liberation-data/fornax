@@ -32,6 +32,7 @@ public class GgufHeaderTest {
                 case String s -> { out.writeBytes(le(4).putInt(8).array()); string(out, s); }
                 case Integer n -> { out.writeBytes(le(4).putInt(5).array()); out.writeBytes(le(4).putInt(n).array()); }
                 case Long n -> { out.writeBytes(le(4).putInt(4).array()); out.writeBytes(le(4).putInt(n.intValue()).array()); }   // a uint32
+                case Float f -> { out.writeBytes(le(4).putInt(6).array()); out.writeBytes(le(4).putFloat(f).array()); }
                 case String[] a -> {   // an array of strings, as a tokenizer's vocabulary is
                     out.writeBytes(le(4).putInt(9).array());
                     out.writeBytes(le(4).putInt(8).array());

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The OpenAI server's `GET /v1/models` says what each model does (`capabilities`: none for one every request would be
+  refused for), and, from the GGUF's header without loading it, a language or embedding model's trained context
+  (`context_length`) and an embedding model's width (`dimensions`), so a client can pick a model and size a vector
+  store before the first request. A field the file doesn't state, or whose header is damaged, is left out. New in
+  fornax-core: `ModelFacts` (#192).
 - `fornax server` (and jitllm's `chatJson`): `reasoning_effort` `"none"` or `"minimal"` turns thinking off, as
   `enable_thinking: false` does, when the request has no `enable_thinking` of its own (which still wins). For OpenAI
   clients that can't send `enable_thinking` (#311). The server now takes `"none"` as an effort. `ChatThinking.of` in

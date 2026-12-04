@@ -28,6 +28,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -395,7 +396,13 @@ public final class FornaxServer implements AutoCloseable {
     }
 
     private static Map<String, Object> modelJson(Engines.Listed m) {
-        return Json.obj("id", m.id(), "object", "model", "created", 0, "owned_by", "fornax", "kind", m.kind(), "loaded", m.loaded());
+        Map<String, Object> out = new LinkedHashMap<>(Json.obj("id", m.id(), "object", "model", "created", 0,
+                "owned_by", "fornax", "kind", m.kind(), "loaded", m.loaded()));
+        // Left out, not null, where the model's file doesn't say
+        if (m.facts().dimensions() != null) out.put("dimensions", m.facts().dimensions());
+        if (m.facts().contextLength() != null) out.put("context_length", m.facts().contextLength());
+        out.put("capabilities", m.capabilities());
+        return out;
     }
 
     // ---- /v1/embeddings ----

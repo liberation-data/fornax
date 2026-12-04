@@ -48,6 +48,23 @@ try (var server = FornaxServer.builder().port(54154).model("qwen3-4b").build().s
 | `POST /v1/audio/speech` | text to speech, as a WAV |
 | `POST /v1/audio/transcriptions` | speech to text, from a WAV file |
 
+Each model in `GET /v1/models` has `kind`, `loaded` and `capabilities`: what a request can ask of it here (`chat`,
+`vision`, `embedding`, `image`, `speech`, `transcription`). For a language or embedding model whose GGUF is on disk,
+the file's header also gives, without loading the model, `context_length`, the longest context it was trained for,
+and, for an embedding model, `dimensions`, the width of its vectors:
+
+```json
+{"id": "qwen3-embedding-0.6b", "object": "model", "created": 0, "owned_by": "fornax", "kind": "embedding",
+ "loaded": false, "dimensions": 1024, "context_length": 32768, "capabilities": ["embedding"]}
+```
+
+`context_length` is what the model was trained for, not what the server loads it with: that is `--ctx`. A field the
+file doesn't state, or whose header is damaged, is left out, as is one for a model not downloaded yet. So is
+`dimensions` for a model with dense layers after its pooling, which may change its width. `capabilities` doesn't say
+whether a model calls tools or thinks, so their absence there doesn't mean it can't. They are empty for a model this
+server lists but can't run a request on: `qwen-image-edit`, which needs a picture to edit, and a vision model with
+`--engine jitllm`.
+
 `GET /health` answers `{"status": "ok"}`. Errors are OpenAI's: the HTTP status and
 `{"error": {"message": ..., "type": ..., "param": ..., "code": ...}}`, so a client's own exceptions work
 (`openai.NotFoundError` for a model that isn't there, for one). A prompt longer than the context (`--ctx`) is a 400
