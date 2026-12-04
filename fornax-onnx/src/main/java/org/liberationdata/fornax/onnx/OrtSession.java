@@ -8,7 +8,6 @@ import static org.liberationdata.fornax.onnx.Ort.SIZE_T;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.invoke.MethodHandle;
-import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -96,7 +95,7 @@ public final class OrtSession implements AutoCloseable {
     }
 
     /**
-     * Loads a model.
+     * Loads a model from heap bytes: for small models and tests; {@link OnnxModel} loads from native memory.
      *
      * @param model    the whole .onnx file
      * @param siblings files the model keeps tensor data in, by plain file name; empty for most models
@@ -104,14 +103,50 @@ public final class OrtSession implements AutoCloseable {
      * @throws RuntimeFailure if ORT can't load it
      */
     public static OrtSession open(Ort ort, byte[] model, Map<String, byte[]> siblings, Options options) {
+        try (var arena = Arena.ofConfined()) {
+            return open(ort, copy(arena, model), copies(arena, siblings), options);
+        }
+    }
+
+    /**
+     * Loads a model from native memory, which ORT copies as it creates the session, so the caller may free it once this
+     * returns. Neither "session.use_ort_model_bytes_directly" nor borrowing external initializers is set, which would
+     * make ORT keep pointers into it.
+     *
+     * @param model    the whole .onnx file
+     * @param siblings files the model keeps tensor data in, by plain file name; empty for most models
+     * @throws ModelRefused   if the scan refuses the model, or it is over 2 GB (protobuf's limit: bigger models keep
+     *                        their weights in sibling files)
+     * @throws RuntimeFailure if ORT can't load it
+     */
+    public static OrtSession open(Ort ort, MemorySegment model, Map<String, MemorySegment> siblings, Options options) {
+        if (model.byteSize() > Integer.MAX_VALUE) throw new ModelRefused("a model file is over 2 GB; its weights belong in sibling files");
         var sizes = new LinkedHashMap<String, Long>();
-        siblings.forEach((name, bytes) -> sizes.put(name, (long) bytes.length));
-        OnnxScan.scan(ByteBuffer.wrap(model), OnnxScan.Policy.standard().withSiblings(sizes));
+        siblings.forEach((name, bytes) -> sizes.put(name, bytes.byteSize()));
+        OnnxScan.scan(model.asByteBuffer(), OnnxScan.Policy.standard().withSiblings(sizes));
         return openUnscanned(ort, model, siblings, options);
     }
 
     /** {@link #open} without the scan: only for the test that shows what ORT itself does with a hostile model. */
     static OrtSession openUnscanned(Ort ort, byte[] model, Map<String, byte[]> siblings, Options options) {
+        try (var arena = Arena.ofConfined()) {
+            return openUnscanned(ort, copy(arena, model), copies(arena, siblings), options);
+        }
+    }
+
+    private static MemorySegment copy(Arena arena, byte[] bytes) {
+        var segment = arena.allocate(Math.max(1, bytes.length), 64).asSlice(0, bytes.length);
+        MemorySegment.copy(bytes, 0, segment, java.lang.foreign.ValueLayout.JAVA_BYTE, 0, bytes.length);
+        return segment;
+    }
+
+    private static Map<String, MemorySegment> copies(Arena arena, Map<String, byte[]> files) {
+        var out = new LinkedHashMap<String, MemorySegment>();
+        files.forEach((name, bytes) -> out.put(name, copy(arena, bytes)));
+        return out;
+    }
+
+    private static OrtSession openUnscanned(Ort ort, MemorySegment model, Map<String, MemorySegment> siblings, Options options) {
         try (var arena = Arena.ofConfined()) {
             var out = arena.allocate(ADDRESS);
             ort.check((MemorySegment) ort.status(Ort.CREATE_SESSION_OPTIONS, ADDRESS).invokeExact(out));
@@ -131,23 +166,18 @@ public final class OrtSession implements AutoCloseable {
                     int i = 0;
                     for (var e : siblings.entrySet()) {
                         names.setAtIndex(ADDRESS, i, arena.allocateFrom(e.getKey()));
-                        var data = arena.allocate(Math.max(1, e.getValue().length), 64);
-                        MemorySegment.copy(e.getValue(), 0, data, java.lang.foreign.ValueLayout.JAVA_BYTE, 0,
-                                e.getValue().length);
-                        buffers.setAtIndex(ADDRESS, i, data);
-                        lengths.setAtIndex(JAVA_LONG, i, e.getValue().length);
+                        buffers.setAtIndex(ADDRESS, i, e.getValue());
+                        lengths.setAtIndex(JAVA_LONG, i, e.getValue().byteSize());
                         i++;
                     }
                     ort.check((MemorySegment) ort.status(Ort.ADD_EXTERNAL_INITIALIZERS_FROM_FILES_IN_MEMORY,
                             ADDRESS, ADDRESS, ADDRESS, ADDRESS, SIZE_T).invokeExact(opts, names, buffers, lengths, (long) n));
                 }
-                var bytes = arena.allocate(model.length, 64);
-                MemorySegment.copy(model, 0, bytes, java.lang.foreign.ValueLayout.JAVA_BYTE, 0, model.length);
                 ort.check((MemorySegment) ort.status(Ort.CREATE_SESSION_FROM_ARRAY,
                         ADDRESS, ADDRESS, SIZE_T, ADDRESS, ADDRESS)
-                        .invokeExact(env(ort), bytes, (long) model.length, opts, out));
-                long expected = model.length;
-                for (byte[] b : siblings.values()) expected += b.length;
+                        .invokeExact(env(ort), model, model.byteSize(), opts, out));
+                long expected = model.byteSize();
+                for (var b : siblings.values()) expected += b.byteSize();
                 return new OrtSession(ort, out.get(ADDRESS, 0), expected);
             } finally {
                 ort.release(Ort.RELEASE_SESSION_OPTIONS).invokeExact(opts);
