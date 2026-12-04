@@ -20,6 +20,9 @@
   downloaded again. `ModelSet.Source` takes the hash as a fourth argument (`pinned()` says whether it has both).
 - On Windows, natives built on a machine with AMX: freeing a model no longer corrupts the heap (#202). Seen in llama.cpp;
   the other engines have the same code and the same fix.
+- A model folder's `mmproj-F16.gguf`, or another projector whose name doesn't say its model, is used only from a folder
+  named for its repo, so one model never loads another's. If you have MedGemma's loose in a model folder, move it into
+  `unsloth/medgemma-1.5-4b-it-GGUF/` there (#186).
 
 ## 0.3.3 (2026-12-04)
 
