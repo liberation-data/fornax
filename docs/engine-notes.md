@@ -240,8 +240,11 @@ class on `SingleModelEngine`. Its bindings test is `SingleModelEngine.bind("forn
   stems.cpp's parity check on Vulkan. It is linked statically and kept private like every engine's ggml.
 - **It prints its backend** (`[stems] backend: Vulkan0 ...`) on stderr when a model loads, whatever `FORNAX_VERBOSE`
   says. ggml's own logs are quiet as usual.
-- **Cancel lands between segments.** stems.cpp polls the cancel callback before each 7.8 s segment, under a second
-  apart on the 8060S. The progress callback comes at the same points.
+- **Cancel lands between segments, and within one on the CPU.** stems.cpp polls the cancel callback before each 7.8 s
+  segment, under a second apart on the 8060S, about 3 s on an M2 Max and about 12 s on a 16-core CPU. A Fornax patch
+  (0014) also hands it to the CPU backend as ggml's abort callback, which stops within a segment. No GPU backend offers
+  that callback; Metal's own commits only the first two command buffers outside capture mode, and hangs with more
+  (#314). The progress callback comes between segments.
 
 ## ComfyUI parity for LTX-2.5 (Endless Country episode 2)
 

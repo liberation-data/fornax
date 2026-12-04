@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `DemucsModel.cancel()` and `close()` stop a separation on the CPU within the segment being computed, through ggml's
+  abort callback, instead of after it (a segment takes seconds there) (#314). On a GPU it still stops between segments.
 - The OpenAI server's `GET /v1/models` says what each model does (`capabilities`: none for one every request would be
   refused for), and, from the GGUF's header without loading it, a language or embedding model's trained context
   (`context_length`) and an embedding model's width (`dimensions`), so a client can pick a model and size a vector
