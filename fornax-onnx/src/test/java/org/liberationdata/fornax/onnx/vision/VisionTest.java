@@ -37,6 +37,30 @@ class VisionTest {
         assertEquals(1, GroundingDino.nms(found, new GroundingDino.Options(0.3f, 0.5f, 1)).size());
     }
 
+    @Test
+    void crossLabelSuppressionIsOffByDefaultAndKeepsTheBestWhenOn() {
+        var roof = new Detection("roof", 0.43f, new Box(0, 0, 100, 100));
+        var shed = new Detection("shed", 0.30f, new Box(2, 2, 100, 100));      // the same roof, as a shed
+        var tree = new Detection("tree", 0.40f, new Box(150, 150, 200, 200));  // apart
+        var found = List.of(shed, roof, tree);
+        assertEquals(List.of(roof, tree, shed), GroundingDino.nms(found, GroundingDino.Options.defaults()));
+        assertEquals(List.of(roof, tree), GroundingDino.nms(found, GroundingDino.Options.defaults().withCrossLabelIou(0.7f)));
+    }
+
+    @Test
+    void optionsTheirDefaultsAndPerLabelThresholds() {
+        var d = GroundingDino.Options.defaults();
+        assertEquals(1f, d.maxBoxShare());
+        assertEquals(java.util.Map.of(), d.labelThresholds());
+        var o = d.withLabelThreshold(" Trampoline ", 0.45f).withMaxBoxShare(0.6f);
+        assertEquals(0.45f, o.threshold("trampoline"));
+        assertEquals(0.45f, o.threshold("TRAMPOLINE"));
+        assertEquals(0.3f, o.threshold("tree"));
+        assertEquals(0.6f, o.maxBoxShare());
+        assertThrows(IllegalArgumentException.class, () -> d.withMaxBoxShare(0));
+        assertThrows(IllegalArgumentException.class, () -> d.withMaxBoxShare(1.5f));
+    }
+
     static Mask rect(int w, int h, int x0, int y0, int x1, int y1) {
         var b = new BitSet(w * h);
         for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) b.set(y * w + x);

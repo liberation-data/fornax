@@ -18,7 +18,7 @@ import org.liberationdata.fornax.onnx.OrtSession;
 /**
  * Grounding DINO tiny and SAM 2.1 tiny on {@link SyntheticScene}, with hard checks: the pool is found where it was
  * drawn, twice the same, its mask matches it and its area is right; the roof is found, and the tree over its corner
- * is counted as covering it. Needs ONNX Runtime and the models at their pinned commits in the Hugging Face cache; skips
+ * is counted as covering it. ONNX Runtime runs on 4 threads, as the test declares to heavy-lock. Needs ONNX Runtime and the models at their pinned commits in the Hugging Face cache; skips
  * without them.
  */
 class VisionIT {
@@ -45,8 +45,8 @@ class VisionIT {
         assumeTrue(NativeLibrary.locate("onnxruntime").isPresent(), "no ONNX Runtime: -Pfornax.onnx.library");
         assumeTrue(Files.exists(HUB.resolve(DINO + "onnx/model.onnx")) && Files.exists(HUB.resolve(SAM + "onnx/vision_encoder.onnx")),
                 "Grounding DINO tiny or SAM 2.1 tiny isn't in the HF cache");
-        dino = GroundingDino.open(VisionWeights.GROUNDING_DINO_TINY, OrtSession.Options.defaults());
-        sam = Sam2.open(VisionWeights.SAM2_1_TINY, OrtSession.Options.defaults());
+        dino = GroundingDino.open(VisionWeights.GROUNDING_DINO_TINY, new OrtSession.Options(4));
+        sam = Sam2.open(VisionWeights.SAM2_1_TINY, new OrtSession.Options(4));
         scene = SyntheticScene.draw();
     }
 
@@ -78,16 +78,48 @@ class VisionIT {
                 java.util.Arrays.stream(p.spans()).map(s -> java.util.Arrays.stream(s).boxed().toList()).toList());
     }
 
+    /**
+     * With the defaults (Hugging Face's behaviour), a pool box lies where the pool was drawn, and the roof is found;
+     * the same twice. Not the best-scoring pool box: on this scene Grounding DINO also calls the grey roof a pool (0.52)
+     * and the whole scene one (0.43), above the real pool (0.40), which is what {@link #theFiltersLeaveThePoolAsTheBest}
+     * shows the options for.
+     */
     @Test
     void findsThePoolWhereItWasDrawnAndTheSameTwice() {
         var found = dino.detect(scene, LABELS, GroundingDino.Options.defaults());
         found.forEach(d -> System.out.println("found " + d));
-        var pool = best(found, "swimming pool");
-        assertTrue(pool != null, "no pool found");
-        assertTrue(pool.box().iou(SyntheticScene.POOL) >= 0.6, "the pool's box is off: " + pool.box());
+        assertTrue(found.stream().anyMatch(d -> d.label().equals("swimming pool") && d.box().iou(SyntheticScene.POOL) >= 0.6),
+                "no pool box where the pool was drawn");
         var roof = best(found, "roof");
         assertTrue(roof != null && roof.box().iou(SyntheticScene.ROOF) >= 0.5, "the roof's box is off: " + roof);
         assertEquals(found, dino.detect(scene, LABELS, GroundingDino.Options.defaults()), "not the same twice");
+    }
+
+    /**
+     * With cross-label suppression (the roof, at 0.77, outscores the pool label on the same box) and a cap on a box's
+     * share of the image, the best pool box is the pool, and no other pool box is left.
+     */
+    @Test
+    void theFiltersLeaveThePoolAsTheBest() {
+        var options = GroundingDino.Options.defaults().withCrossLabelIou(0.7f).withMaxBoxShare(0.6f);
+        var pools = dino.detect(scene, LABELS, options).stream().filter(d -> d.label().equals("swimming pool")).toList();
+        pools.forEach(d -> System.out.println("filtered pool " + d));
+        assertEquals(1, pools.size(), "pool boxes left: " + pools);
+        assertTrue(pools.get(0).box().iou(SyntheticScene.POOL) >= 0.6, "the pool's box is off: " + pools.get(0).box());
+    }
+
+    /**
+     * Why {@link GroundingDino#detect} runs once per label: this export scores only a prompt's first phrase. The pool's
+     * "pool" token scores well asked alone and near zero as the second phrase. If a fixed export ever passes this
+     * the other way, one run for all labels is possible again.
+     */
+    @Test
+    void thisExportScoresOnlyThePromptsFirstPhrase() {
+        float alone = dino.tokenScores(scene, "swimming pool.")[2];        // [CLS] swimming pool . [SEP]
+        float second = dino.tokenScores(scene, "roof. swimming pool.")[4]; // [CLS] roof . swimming pool . [SEP]
+        System.out.printf("'pool' alone %.3f, as the second phrase %.3f%n", alone, second);
+        assertTrue(alone >= 0.3f, "the pool alone scores " + alone);
+        assertTrue(second < alone / 3, "the pool as the second phrase scores " + second + ": has the export been fixed?");
     }
 
     @Test

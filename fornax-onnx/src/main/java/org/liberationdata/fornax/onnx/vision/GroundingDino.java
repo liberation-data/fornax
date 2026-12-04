@@ -27,10 +27,56 @@ import org.liberationdata.fornax.onnx.WordPiece;
 public final class GroundingDino implements AutoCloseable {
 
     /** How a detection is chosen. */
-    public record Options(float threshold, float nmsIou, int maxDetections) {
-        /** A score of 0.3, boxes of a label merged above 0.5 overlap, at most 100. */
+    /**
+     * How detections are chosen. The defaults do what Hugging Face's post-processing does, and nothing more: the extra
+     * filters are off until asked for, as a general caller expects.
+     *
+     * @param threshold       the lowest score kept, for a label without one of its own
+     * @param nmsIou          boxes of one label that overlap more than this are reduced to the best
+     * @param maxDetections   at most this many, best first
+     * @param labelThresholds a label's own lowest score: Grounding DINO is surer of some words than others (on aerial
+     *                        photos, "tree" and "swimming pool" are found well at 0.3, while "trampoline" and "shed"
+     *                        are mostly wrong below 0.4)
+     * @param maxBoxShare     a box covering more than this share of the image is dropped (1 keeps all): on aerial
+     *                        crops, a near-whole-image box is the model's guess, not a thing, and its area would be the
+     *                        whole crop's
+     * @param crossLabelIou   where boxes of different labels overlap more than this, only the best is kept (above 1
+     *                        never): the same roof found as "roof" and as "shed" is one thing
+     */
+    public record Options(float threshold, float nmsIou, int maxDetections, Map<String, Float> labelThresholds,
+                          float maxBoxShare, float crossLabelIou) {
+        public Options {
+            labelThresholds = Map.copyOf(labelThresholds);
+            if (!(maxBoxShare > 0 && maxBoxShare <= 1)) throw new IllegalArgumentException("maxBoxShare is a share: 0 < it <= 1");
+        }
+
+        /** Without the extra filters. */
+        public Options(float threshold, float nmsIou, int maxDetections) {
+            this(threshold, nmsIou, maxDetections, Map.of(), 1f, 2f);
+        }
+
+        /** A score of 0.3, boxes of a label merged above 0.5 overlap, at most 100; no other filter. */
         public static Options defaults() {
             return new Options(0.3f, 0.5f, 100);
+        }
+
+        public Options withLabelThreshold(String label, float min) {
+            var m = new java.util.HashMap<>(labelThresholds);
+            m.put(label.strip().toLowerCase(Locale.ROOT), min);
+            return new Options(threshold, nmsIou, maxDetections, m, maxBoxShare, crossLabelIou);
+        }
+
+        public Options withMaxBoxShare(float share) {
+            return new Options(threshold, nmsIou, maxDetections, labelThresholds, share, crossLabelIou);
+        }
+
+        public Options withCrossLabelIou(float iou) {
+            return new Options(threshold, nmsIou, maxDetections, labelThresholds, maxBoxShare, iou);
+        }
+
+        /** The lowest score kept for {@code label}. */
+        public float threshold(String label) {
+            return labelThresholds.getOrDefault(label.strip().toLowerCase(Locale.ROOT), threshold);
         }
     }
 
@@ -128,13 +174,15 @@ public final class GroundingDino implements AutoCloseable {
                     boxes = out.get("pred_boxes").floats();
                 }
                 int queries = boxes.length / 4, width = logits.length / queries;
+                float min = options.threshold(labels.get(l));
                 for (int q = 0; q < queries; q++) {
                     float s = 0;
                     for (int t : prompt.spans()[0]) s = Math.max(s, sigmoid(logits[q * width + t]));
-                    if (s < options.threshold()) continue;
+                    if (s < min) continue;
                     float cx = boxes[q * 4], cy = boxes[q * 4 + 1], w = boxes[q * 4 + 2], h = boxes[q * 4 + 3];
                     var box = new Box((cx - w / 2) * image.width(), (cy - h / 2) * image.height(),
                             (cx + w / 2) * image.width(), (cy + h / 2) * image.height()).clip(image.width(), image.height());
+                    if (box.area() > options.maxBoxShare() * image.width() * image.height()) continue;
                     found.add(new Detection(labels.get(l), s, box));
                 }
             }
@@ -142,7 +190,10 @@ public final class GroundingDino implements AutoCloseable {
         return nms(found, options);
     }
 
-    /** Per label, the best of each group of boxes that overlap more than {@code nmsIou}; best first, capped. */
+    /**
+     * Per label, the best of each group of boxes that overlap more than {@code nmsIou}; across labels, the best of those
+     * that overlap more than {@code crossLabelIou}; best first, capped.
+     */
     static List<Detection> nms(List<Detection> found, Options options) {
         var sorted = new ArrayList<>(found);
         sorted.sort(Comparator.comparingDouble(Detection::score).reversed());
@@ -150,7 +201,8 @@ public final class GroundingDino implements AutoCloseable {
         for (var d : sorted) {
             boolean overlaps = false;
             for (var k : kept) {
-                if (k.label().equals(d.label()) && k.box().iou(d.box()) > options.nmsIou()) {
+                float iou = k.box().iou(d.box());
+                if (k.label().equals(d.label()) ? iou > options.nmsIou() : iou > options.crossLabelIou()) {
                     overlaps = true;
                     break;
                 }
@@ -159,6 +211,32 @@ public final class GroundingDino implements AutoCloseable {
             if (kept.size() == options.maxDetections()) break;
         }
         return List.copyOf(kept);
+    }
+
+    /**
+     * The best sigmoid over the 900 queries, for each token of {@code text} as one prompt (with its [CLS] and [SEP]):
+     * how the model scores each word. For the test that pins which phrases this export scores.
+     */
+    float[] tokenScores(Rgb image, String text) {
+        var enc = tokenizer.encode(text);
+        long[] ids = enc.ids();
+        long[] mask = new long[SIDE * SIDE];
+        Arrays.fill(mask, 1);
+        try (var arena = Arena.ofConfined()) {
+            var out = model.run(Map.of(
+                    "pixel_values", Tensor.ofFloats(arena, image.resize(SIDE, SIDE).normalised(MEAN, STD), 1, 3, SIDE, SIDE),
+                    "pixel_mask", Tensor.ofLongs(arena, mask, 1, SIDE, SIDE),
+                    "input_ids", Tensor.ofLongs(arena, ids, 1, ids.length),
+                    "attention_mask", Tensor.ofLongs(arena, enc.attentionMask(), 1, ids.length),
+                    "token_type_ids", Tensor.ofLongs(arena, enc.typeIds(), 1, ids.length)), arena);
+            float[] logits = out.get("logits").floats();
+            int queries = (int) out.get("pred_boxes").shape()[1], width = logits.length / queries;
+            float[] best = new float[ids.length];
+            for (int t = 0; t < ids.length; t++) {
+                for (int q = 0; q < queries; q++) best[t] = Math.max(best[t], sigmoid(logits[q * width + t]));
+            }
+            return best;
+        }
     }
 
     static float sigmoid(float x) {
