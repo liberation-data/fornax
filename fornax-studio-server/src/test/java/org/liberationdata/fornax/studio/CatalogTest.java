@@ -89,6 +89,10 @@ class CatalogTest {
         bytes("Qwen/Qwen3-0.6B-GGUF", "a", "Qwen3-0.6B-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3"));
         bytes("some/bge-m3-GGUF", "a", "bge-m3-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L));
         bytes("some/Scorer-GGUF", "a", "Scorer-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 4L));
+        // a split GGUF: only its first part has the metadata, the rest their split keys
+        bytes("some/Big-Embedder-GGUF", "a", "Big-Q8_0-00001-of-00002.gguf",
+                GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 3L, "split.count", 2));
+        bytes("some/Big-Embedder-GGUF", "a", "Big-Q8_0-00002-of-00002.gguf", GgufHeaderTest.gguf("split.count", 2));
         assertEquals(List.of("chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf"),
                 new Catalog(root).chatModels().stream().map(Catalog.Model::id).toList());
     }

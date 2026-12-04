@@ -135,7 +135,7 @@ final class PooledEngines implements Engines {
         Use known = read.get(name);
         if (known != null) return known;
         Optional<Path> gguf = ModelCatalog.byName(name).isPresent() ? Optional.empty()
-                : ModelReferences.isPath(name) ? Optional.of(Path.of(name))
+                : ModelReferences.isPath(name) ? Optional.of(Path.of(name)).filter(java.nio.file.Files::isRegularFile)
                 : ModelRef.tryParse(name).flatMap(hub::cached);
         Use use = use(name, gguf);
         if (gguf.isPresent()) read.put(name, use);   // until it is downloaded, the name decides, and may be wrong

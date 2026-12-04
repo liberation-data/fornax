@@ -204,7 +204,7 @@ public final class FornaxHub {
      * so for the default revision or a commit; a branch or tag needs the Hub to say which commit it is, so is empty.
      */
     public Optional<Path> cached(ModelRef ref) {
-        // a tag that picks several files names none (cachedFiles is empty); nor does a cache that can't be read
+        // a tag that matches several models names none (cachedFiles is empty); nor does a cache that can't be read
         try { return cachedFiles(ref).values().stream().findFirst(); }
         catch (HubException | java.io.UncheckedIOException e) { return Optional.empty(); }
     }

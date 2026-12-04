@@ -77,6 +77,16 @@ class PooledEnginesTest {
         }
     }
 
+    /** A path whose file isn't there yet goes by its name until it is, as a reference does until it's downloaded. */
+    @Test void aPathIsReadOnceItsFileIsThere() throws Exception {
+        String path = dir.resolve("bge-m3-Q8_0.gguf").toString();
+        try (var e = engines(false, path)) {
+            assertEquals(Use.CHAT, e.use(path), "no file: its name says chat");
+            gguf("bge-m3-Q8_0.gguf", "general.architecture", "bert", "bert.pooling_type", 2L);
+            assertEquals(Use.EMBED, e.use(path));
+        }
+    }
+
     /**
      * A reference on a branch, whose file the cache alone can't name: warm reads the header of the file it fetched, and
      * loads it for what that says, not for its name.
