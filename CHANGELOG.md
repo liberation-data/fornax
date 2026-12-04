@@ -2,10 +2,10 @@
 
 ## Unreleased
 
-- `Options.withReasoningEffort`, and `--effort` in `fornax chat` (#158).
+- `Options.withReasoningEffort`, and `--effort` in `fornax chat` and `fornax see` (#158).
 - Larger chat and vision models in the catalogue, pinned like the rest: Qwen3.5 4B and 9B (thinking off by default in
   `fornax chat`, `fornax see` and Studio's Inspect window, as they can reason until the token limit), Gemma 4 26B-A4B
-  and Inkling-2-Mini (32 GB machines), and gpt-oss-120b (about 65 GB) (#149, #150, #151, #158).
+  (32 GB machines), Inkling-2-Mini (about 32 GB) and gpt-oss-120b (about 65 GB) (#149, #150, #151, #158).
 - Every kind of model has one name in words, `ModelSet.Kind.noun()` (and `aNoun()`), used by the CLI, the server and
   the hub's messages alike: a vision model (Qwen3-VL, MedGemma) is now "a vision-language model", and a Whisper model
   "a speech-to-text model" everywhere. `VisionWeights.kind()` names a vision model's kind: "object detector",

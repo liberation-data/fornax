@@ -214,6 +214,11 @@ class CommandsTest {
         assertEquals("low", Chat.options(Args.parse(List.of("--effort", "low"), Chat.OPTIONS, Chat.FLAGS)).reasoningEffort());
         var e = assertThrows(Args.UsageException.class, () -> Chat.options(Args.parse(List.of("--effort", "max"), Chat.OPTIONS, Chat.FLAGS)));
         assertTrue(e.getMessage().contains("low, medium or high"), e.getMessage());
+        // refused before any download, and see takes it too (chat's options), so says so
+        assertEquals(2, run("chat", "qwen3-4b", "hi", "--effort", "max"));
+        assertTrue(err.toString().contains("--effort is low, medium or high, not max"), err.toString());
+        assertTrue(See.OPTIONS.contains("effort"));
+        assertTrue(See.USAGE.contains("--effort "), See.USAGE);
     }
 
     @Test

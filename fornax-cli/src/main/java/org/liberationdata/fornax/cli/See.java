@@ -44,6 +44,8 @@ final class See {
               --think              show the model's reasoning, between <think> tags (and let Qwen3.5 reason, which
                                    it doesn't by default, as it can reason until --max-tokens runs out)
               --no-think           answer without reasoning (Qwen3.5, Qwen3's hybrids; others ignore it)
+              --effort E           low, medium or high: how long the model reasons, where its chat template takes
+                                   that (gpt-oss's does; others ignore it)
               --force              load it even if it looks too big for the memory there is""".formatted(QUESTION, TRANSCRIBE,
             Models.ids(Kind.VISION));
 

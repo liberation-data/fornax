@@ -285,16 +285,18 @@ final class Engines {
 
     /**
      * Says what it was shown a word at a time; asked for a JSON schema, it answers with the schema's shape filled with
-     * placeholders (a box of four numbers where a schema asks for one).
+     * placeholders (a box of four numbers where a schema asks for one); asked with thinking off, it says so, in its text
+     * placeholders too.
      */
     static Seer stubSeer() {
         return new Seer() {
             @Override public String look(String requestJson, List<LlamaModel.Image> images, Consumer<String> onContent) {
                 Map<String, Object> req = Json.object(requestJson);
+                boolean off = Boolean.FALSE.equals(req.get("enable_thinking"));
                 String text = req.get("json_schema") instanceof Map<?, ?> schema
-                        ? Json.write(placeholder(schema))
+                        ? Json.write(placeholder(schema)).replace("\"(stub)\"", off ? "\"(stub, thinking off)\"" : "\"(stub)\"")
                         : "(stub) An image of " + images.stream().map(i -> i.width() + "×" + i.height()).toList() + " was shown"
-                          + (Boolean.FALSE.equals(req.get("enable_thinking")) ? ", thinking off." : ".");
+                          + (off ? ", thinking off." : ".");
                 int n = 0;
                 for (String w : text.split("(?<=[ ,])")) {
                     pause(15);

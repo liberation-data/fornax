@@ -193,7 +193,7 @@ public final class ModelCatalog {
                 OCRIA.part("mmproj", "mmproj-OCRia-1-f16.gguf", "14ce448b6433c9261a749899c511ebe30b3945cbd8f6a5da27113a66bc0b1205"))
                 .withLicense(OCRIA_LICENSE).withAliases("vision:ocria-1"));
         // chat and images both, so the CLI's chat takes them as its own: Qwen3.5 (thinking off by default, see
-        // thinksTooLong), Gemma 4 26B-A4B and Inkling-2-Mini (for 32 GB machines)
+        // thinksTooLong), Gemma 4 26B-A4B (for 32 GB machines) and Inkling-2-Mini (about 32 GB)
         for (var v : List.of(
                 new ChatAndImages("qwen3.5-4b", "Qwen3.5 4B",
                         QWEN3_5_4B.part("gguf", "Qwen3.5-4B-Q4_K_M.gguf", "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"),
