@@ -6,8 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.RandomAccessFile;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import org.liberationdata.fornax.Isolation;
 import org.junit.jupiter.api.Test;
+import org.liberationdata.fornax.Isolation;
 
 /** {@link OnnxModel}'s parts that need no runtime. */
 class OnnxModelTest {

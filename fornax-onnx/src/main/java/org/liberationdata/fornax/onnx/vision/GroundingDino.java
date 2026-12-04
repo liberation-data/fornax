@@ -26,7 +26,6 @@ import org.liberationdata.fornax.onnx.WordPiece;
  */
 public final class GroundingDino implements AutoCloseable {
 
-    /** How a detection is chosen. */
     /**
      * How detections are chosen. The defaults do what Hugging Face's post-processing does, and nothing more: the extra
      * filters are off until asked for, as a general caller expects.
