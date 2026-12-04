@@ -21,6 +21,7 @@ include 'fornax-demucs'   // stems.cpp: HTDemucs stem separation (vocals and bac
 include 'fornax-onnx'     // ONNX models through ONNX Runtime: embeddings, detection, segmentation (spike, not published)
 include 'fornax-bom'      // the BOM: every published module's version, imported once
 include 'fornax-natives'  // the natives jar for the host: Maven picks it by OS profile
+include 'fornax-onnxruntime' // ONNX Runtime's natives jar for the host, for fornax-onnx: Maven picks it by OS profile
 include 'fornax-server'   // an OpenAI-compatible HTTP server for the engines, JDK only
 include 'fornax-cli'      // the fornax command: pull, list, chat, test, info, server
 include 'fornax-examples' // runnable demos (not published)
