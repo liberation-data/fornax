@@ -89,7 +89,7 @@ final class ChatJson {
         }
         Object max = req.get("max_completion_tokens") != null ? req.get("max_completion_tokens") : req.get("max_tokens");
         Object thinking = req.get("enable_thinking");   // the request's own wins, as LlamaModel.chatJson has it
-        if (thinking == null) thinking = Json.get(req.get("chat_template_kwargs"), "enable_thinking");
+        if (!(thinking instanceof Boolean)) thinking = Json.get(req.get("chat_template_kwargs"), "enable_thinking");
         if (!(thinking instanceof Boolean) && req.get("reasoning_effort") instanceof String effort && NO_THINKING.contains(effort)) thinking = false;
         return new Request(messages,
                 max == null ? Integer.MAX_VALUE : clamp(number(max, "max_tokens")),   // 0 or less: none, as llama.cpp

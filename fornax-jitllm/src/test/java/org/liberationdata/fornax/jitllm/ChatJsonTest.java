@@ -74,6 +74,11 @@ class ChatJsonTest {
         for (String effort : List.of("low", "medium", "high"))
             assertNull(ChatJson.parse(hi + "\"reasoning_effort\": \"" + effort + "\"}").thinking(), effort);
         assertNull(ChatJson.parse(hi + "\"reasoning_effort\": 0}").thinking(), "not an effort");
+        // an enable_thinking that isn't a boolean says nothing: chat_template_kwargs', then the effort, decide
+        assertEquals(true, ChatJson.parse(hi + "\"enable_thinking\": \"yes\", \"chat_template_kwargs\": {\"enable_thinking\": true}, "
+                + "\"reasoning_effort\": \"none\"}").thinking());
+        assertEquals(false, ChatJson.parse(hi + "\"enable_thinking\": \"yes\", \"reasoning_effort\": \"none\"}").thinking());
+        assertEquals(false, ChatJson.parse(hi + "\"chat_template_kwargs\": \"off\", \"reasoning_effort\": \"none\"}").thinking());
     }
 
     @Test void toolsThatMayNotBeCalledAreIgnored() {

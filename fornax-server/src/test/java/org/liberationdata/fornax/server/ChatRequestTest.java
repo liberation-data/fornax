@@ -84,6 +84,10 @@ class ChatRequestTest {
         }
         for (String effort : List.of("low", "medium", "high"))
             assertNull(get(engine("{" + MSG + ", \"reasoning_effort\": \"" + effort + "\"}"), "enable_thinking"), effort);
+        // an enable_thinking that isn't a boolean says nothing: chat_template_kwargs', then the effort, decide
+        assertEquals(true, get(engine("{" + MSG + ", \"enable_thinking\": \"yes\", \"chat_template_kwargs\": {\"enable_thinking\": true}, "
+                + "\"reasoning_effort\": \"none\"}"), "enable_thinking"));
+        assertEquals(false, get(engine("{" + MSG + ", \"enable_thinking\": \"yes\", \"reasoning_effort\": \"none\"}"), "enable_thinking"));
     }
 
     @Test void templateVariablesAndReasoningEffortGoToTheTemplate() {

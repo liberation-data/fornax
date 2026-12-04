@@ -239,7 +239,8 @@ public final class JitLlmModel implements AutoCloseable {
     /**
      * OpenAI-style chat, as {@code LlamaModel.chatJson}: the request's {@code messages}, {@code max_tokens} (or
      * {@code max_completion_tokens}), {@code temperature}, {@code top_p}, {@code seed}, {@code stop} and
-     * {@code enable_thinking} (or {@code chat_template_kwargs}' {@code enable_thinking}); the response
+     * {@code enable_thinking} (or {@code chat_template_kwargs}' {@code enable_thinking}; without either, a
+     * {@code reasoning_effort} of "none" or "minimal" turns thinking off); the response
      * <pre>
      * {"message": {"role": "assistant", "content": "...", "reasoning_content": "..."},
      *  "finish_reason": "stop|length", "usage": {"prompt_tokens": n, "completion_tokens": n}}

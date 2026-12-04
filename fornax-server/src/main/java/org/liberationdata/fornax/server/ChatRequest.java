@@ -92,7 +92,7 @@ record ChatRequest(String model, String engineJson, boolean stream, boolean incl
         Object max = body.get("max_completion_tokens") != null ? body.get("max_completion_tokens") : body.get("max_tokens");
         if (max != null) req.put("max_tokens", whole(max, body.get("max_completion_tokens") != null ? "max_completion_tokens" : "max_tokens", 1, Integer.MAX_VALUE));
         Object thinking = body.get("enable_thinking");
-        if (thinking == null) thinking = org.liberationdata.fornax.Json.get(body.get("chat_template_kwargs"), "enable_thinking");
+        if (!(thinking instanceof Boolean)) thinking = org.liberationdata.fornax.Json.get(body.get("chat_template_kwargs"), "enable_thinking");
         if (thinking instanceof Boolean b) req.put("enable_thinking", b);
         Object kwargs = body.get("chat_template_kwargs");
         if (kwargs != null) {
