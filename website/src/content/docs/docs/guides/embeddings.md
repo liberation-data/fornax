@@ -61,7 +61,8 @@ try (var emb = new LlamaModel(Weights.QWEN3_EMBEDDING_0_6B, Mode.EMBED)) {
 
 `embeddingSize()` is the vector length. `embeddings(texts, options)` returns the vectors with the tokens the texts
 took (the prefix and the tokenizer's end-of-text included), for usage accounting. `embedAsync(texts, options)` runs
-`embed` on the model's own thread, and `cancel()` stops a long `embed` between batches with a `CancellationException`.
+`embed` on the model's own thread, and `cancel()` stops a long `embed` with a `CancellationException`: on CPU within
+the batch being computed, on a GPU after it.
 
 ### EmbeddingGemma 2
 
@@ -128,7 +129,8 @@ builds each pair's prompt as `llama-server`'s `/rerank` does, from the reranker 
 Qwen3-Reranker a score is the probability, 0 to 1, that the document answers the query (a near-even one moves by a few
 hundredths depending on what else is in the batch). As in `llama-server`, the filled-in prompt is parsed for special
 tokens, so keep chat-template markers such as `<|im_end|>` out of queries and documents. `rerankAsync(query,
-documents)` runs it on the model's thread, and `cancel()` stops it between batches.
+documents)` runs it on the model's thread, and `cancel()` stops it: on CPU within the batch being computed, on a GPU
+after it.
 
 ### Qwen3-Reranker 4B
 

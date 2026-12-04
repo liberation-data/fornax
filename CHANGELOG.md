@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `LlamaModel.cancel()` and `close()` stop an embed or rerank within the batch being computed on CPU, through
+  llama.cpp's abort callback, instead of after it: one batch can be a whole call and take seconds (#308). On a GPU a
+  batch still runs to its end, which is quick. `fornax_llama_cancel` in the native shim.
 - `Options.withReasoningEffort`, and `--effort` in `fornax chat` and `fornax see` (#158).
 - Larger chat and vision models in the catalogue, pinned like the rest: Qwen3.5 4B and 9B (thinking off by default in
   `fornax chat`, `fornax see` and Studio's Inspect window, as they can reason until the token limit), Gemma 4 26B-A4B

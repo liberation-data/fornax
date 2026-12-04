@@ -141,8 +141,12 @@ class RerankIT {
         List<String> many = IntStream.range(0, 5000).mapToObj(i -> DOCS.get(i % DOCS.size()) + " (" + i + ")").toList();
         var f = model.rerankAsync(QUERY, many);
         Thread.sleep(300);
+        long t0 = System.nanoTime();
         model.cancel();
         assertThrows(CancellationException.class, f::get);  // get() throws it unwrapped
+        long cancelMs = (System.nanoTime() - t0) / 1_000_000;
+        System.out.printf("rerank stopped %d ms after cancel%n", cancelMs);
+        assertTrue(cancelMs < 3000, "the rerank went on " + cancelMs + " ms after cancel: it finished its batch (#308)");
         assertEquals(DOCS.size(), model.rerank(QUERY, DOCS).size());
     }
 

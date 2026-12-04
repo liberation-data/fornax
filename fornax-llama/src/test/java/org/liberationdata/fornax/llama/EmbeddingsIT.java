@@ -3,6 +3,7 @@ package org.liberationdata.fornax.llama;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.liberationdata.fornax.ModelThread;
 import org.liberationdata.fornax.Scored;
 import org.liberationdata.fornax.Vectors;
 import org.liberationdata.fornax.llama.LlamaModel.EmbedOptions;
@@ -257,12 +258,34 @@ class EmbeddingsIT {
         long t0 = System.nanoTime();
         model.cancel();
         assertThrows(CancellationException.class, f::get);  // get() throws it unwrapped
-        System.out.printf("embed stopped %.0f ms after cancel%n", (System.nanoTime() - t0) / 1e6);
+        long cancelMs = (System.nanoTime() - t0) / 1_000_000;
+        System.out.printf("embed stopped %d ms after cancel%n", cancelMs);
+        assertTrue(cancelMs < 3000, "the embed went on " + cancelMs + " ms after cancel: it finished its batch (#308)");
         assertEquals(1024, model.embed("after a cancel").length);
     }
 
+    /**
+     * A cancel that lands before the native call starts (after the model thread's own check) stops it within its first
+     * batch, which on CPU can be the whole call (#308): the call's start must not clear it along with an earlier one's.
+     */
     @Test
-    void closeDuringAnEmbedStopsItBetweenBatches() throws Exception {
+    void aCallCancelledJustBeforeItsEmbedStopsWithinTheFirstBatch() {
+        List<String> many = IntStream.range(0, 20_000).mapToObj(i -> "text " + i + " about kilns, glazes and clay bodies").toList();
+        try (var t = new ModelThread("cancelled-early", () -> {})) {
+            long t0 = System.nanoTime();
+            assertThrows(CancellationException.class, () -> t.run(c -> {
+                c.cancel();   // the call is running, so this marks it without stopping it
+                return model.embedOn(c, many, EmbedOptions.DEFAULT);
+            }));
+            long ms = (System.nanoTime() - t0) / 1_000_000;
+            System.out.printf("embed cancelled before it started stopped after %d ms%n", ms);
+            assertTrue(ms < 3000, "the embed ran " + ms + " ms: its start cleared the cancel (#308)");
+        }
+        assertEquals(1024, model.embed("after an early cancel").length);
+    }
+
+    @Test
+    void closeDuringAnEmbedStopsIt() throws Exception {
         var m = new LlamaModel(W, Mode.EMBED);
         List<String> many = IntStream.range(0, 20_000).mapToObj(i -> "text " + i + " about kilns, glazes and clay bodies").toList();
         var running = m.embedAsync(many, EmbedOptions.DEFAULT);
