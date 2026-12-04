@@ -77,6 +77,38 @@ class PooledEnginesTest {
         }
     }
 
+    /**
+     * A reference on a branch, whose file the cache alone can't name: warm reads the header of the file it fetched, and
+     * loads it for what that says, not for its name.
+     */
+    @Test void warmReadsTheHeaderOfTheFileItFetched() throws Exception {
+        String ref = "someone/bge-m3-GGUF@main:Q8_0";
+        String commit = "c".repeat(40);
+        Path snapshot = dir.resolve("hf/models--someone--bge-m3-GGUF/snapshots/" + commit);
+        Files.createDirectories(snapshot);
+        byte[] header = GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L);
+        Files.write(snapshot.resolve("bge-m3-Q8_0.gguf"), header);
+        // the Hub names main's commit, whose file is already here
+        var api = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        api.createContext("/", x -> {
+            byte[] body = ("{\"sha\":\"" + commit + "\",\"siblings\":[{\"rfilename\":\"bge-m3-Q8_0.gguf\",\"size\":" + header.length + "}]}")
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            x.sendResponseHeaders(200, body.length);
+            try (x) { x.getResponseBody().write(body); }
+        });
+        api.start();
+        var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(false).token(null)
+                .endpoint(java.net.URI.create("http://127.0.0.1:" + api.getAddress().getPort())).build();
+        List<String> logged = new java.util.concurrent.CopyOnWriteArrayList<>();
+        try (var e = new PooledEngines(hub, new ModelPool(1L << 30, null), List.of(ref), 0, 1, PullListener.NONE, logged::add, false)) {
+            assertEquals(Use.CHAT, e.use(ref), "before: its name says chat");
+            try { e.warm(); } catch (RuntimeException | LinkageError notAModel) { /* a header alone doesn't load */ }
+            assertTrue(logged.contains("loading " + ref + " for embeddings"), logged.toString());
+            assertEquals(Use.EMBED, e.use(ref));
+            assertEquals("embedding", listedKind(e, ref));
+        } finally { api.stop(0); }
+    }
+
     /** Neither a token nor where it is kept reaches whoever asks for a model, however the token is malformed. */
     @Test void aRefusedTokenIsNotRepeated() {
         for (String token : List.of("hf_secret\nhf_other", "\ufeffhf_secret")) unsendable(token);

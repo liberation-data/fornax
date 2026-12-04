@@ -832,8 +832,9 @@ public final class FornaxServer implements AutoCloseable {
 
         /**
          * A model to download and load at start: a catalogue alias ({@code qwen3-4b}), an {@code org/name[:TAG]}
-         * reference or a path. The first chat model answers requests that name none. A reference or path whose name
-         * says "embed" is loaded for embeddings; any other one for chat.
+         * reference or a path. The first chat model answers requests that name none. A reference or path is loaded for
+         * embeddings when its GGUF header's pooling type says it is an embedding model, and for chat when the type says
+         * otherwise; with no pooling type, for embeddings when its name says "embed", else for chat.
          */
         public Builder model(String model) { models.add(Objects.requireNonNull(model, "model").strip()); return this; }
 

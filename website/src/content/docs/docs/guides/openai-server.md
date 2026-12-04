@@ -160,8 +160,8 @@ The `-m` models are downloaded first if need be (after the port is taken, so a p
 before any download) and loaded before the server starts answering. The first chat model
 answers a request that names none. A reference or path is loaded for embeddings when its GGUF header says it is an
 embedding model (its pooling type is mean, CLS or last token, as Qwen3-Embedding's and bge-m3's are), and for chat when
-it says otherwise (a chat model's has none; a reranker's is rank). A reference not yet downloaded, or a header that
-doesn't say, goes by its name: one with "embed" in it is loaded for embeddings, any other for chat.
+it says otherwise (a chat model's has none; a reranker's is rank). A header that doesn't say (no pooling type) leaves it
+to the name: one with "embed" in it is loaded for embeddings, any other for chat.
 
 ## Options
 

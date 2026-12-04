@@ -84,6 +84,15 @@ class CatalogTest {
                 new Catalog(root).chatModels().stream().map(Catalog.Model::id).sorted().toList());
     }
 
+    /** An embedding model or reranker whose file name doesn't say so is told by its header's pooling type. */
+    @Test void embeddersAndRerankersAreNotChatModelsWhateverTheirNames() throws Exception {
+        bytes("Qwen/Qwen3-0.6B-GGUF", "a", "Qwen3-0.6B-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3"));
+        bytes("some/bge-m3-GGUF", "a", "bge-m3-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L));
+        bytes("some/Scorer-GGUF", "a", "Scorer-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 4L));
+        assertEquals(List.of("chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf"),
+                new Catalog(root).chatModels().stream().map(Catalog.Model::id).toList());
+    }
+
     private void bytes(String repo, String snapshot, String path, byte[] content) throws Exception {
         Path p = root.resolve("models--" + repo.replace("/", "--")).resolve("snapshots").resolve(pinned(repo, path, snapshot)).resolve(path);
         Files.createDirectories(p.getParent());

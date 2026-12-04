@@ -113,8 +113,14 @@ final class PooledEngines implements Engines {
             // a model this server's engine can't run fails now, before it is downloaded, not on every request
             if (use == Use.CHAT) check(find(name, use, false), false);
             Found f = find(name, use, true);
-            Use now = use(name);   // a reference downloaded just now has a header to read, which may say otherwise
-            if (now != use) f = find(name, use = now, true);
+            // a reference downloaded just now has a header to read, which may say otherwise; read from the file found,
+            // as the cache alone can't say which file a branch or tag (@main) names
+            Path gguf = f.set() == null ? f.files().get("gguf") : null;
+            if (gguf != null) {
+                Use now = use(name, Optional.of(gguf));
+                read.put(name, now);
+                if (now != use) f = find(name, use = now, true);
+            }
             long t0 = System.nanoTime();
             lease(f).close();   // loaded, and left in the pool
             log.accept(String.format(Locale.ROOT, "loaded %s in %.1fs", f.id(), (System.nanoTime() - t0) / 1e9));

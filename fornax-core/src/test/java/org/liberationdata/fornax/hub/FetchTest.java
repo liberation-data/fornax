@@ -180,6 +180,29 @@ class FetchTest {
         assertEquals(listings + 1, fake.listings.size(), "only the second fetch listed");
     }
 
+    /** A split GGUF's first part, whose header holds the metadata; none until every part is here. */
+    @Test void cachedNamesASplitGgufByItsFirstPart() throws Exception {
+        fake.add("big/Split-GGUF", "Q6_K/big-Q6_K-00001-of-00002.gguf", 1_000, true);
+        fake.add("big/Split-GGUF", "Q6_K/big-Q6_K-00002-of-00002.gguf", 1_000, true);
+        Path first = hub().fetch("big/Split-GGUF:Q6_K", PullListener.NONE).get("gguf");
+        var offline = builder().offline(true).build();
+        assertEquals(Optional.of(first), offline.cached(ModelRef.parse("big/Split-GGUF:Q6_K")));
+        Files.delete(first.resolveSibling("big-Q6_K-00002-of-00002.gguf"));
+        assertEquals(Optional.empty(), offline.cached(ModelRef.parse("big/Split-GGUF:Q6_K")), "a part is missing");
+    }
+
+    /** A cache that can't be read has nothing to offer, rather than failing whoever only wanted to look. */
+    @Test void cachedIsEmptyForACacheItCantRead() throws Exception {
+        hub().fetch(REPO + ":Q8_0", PullListener.NONE);
+        Path snapshots = cache.resolve("models--" + REPO.replace("/", "--")).resolve("snapshots");
+        var mode = Files.getPosixFilePermissions(snapshots);
+        Files.setPosixFilePermissions(snapshots, java.util.Set.of());
+        try {
+            org.junit.jupiter.api.Assumptions.assumeFalse(Files.isReadable(snapshots), "root reads anything");
+            assertEquals(Optional.empty(), builder().offline(true).build().cached(ModelRef.parse(REPO + ":Q8_0")));
+        } finally { Files.setPosixFilePermissions(snapshots, mode); }
+    }
+
     @Test void offlineWithNothingCachedSaysSo() {
         var e = assertThrows(HubException.class, () -> builder().offline(true).build().fetch(REPO + ":Q8_0", PullListener.NONE));
         assertEquals(HubException.Reason.OFFLINE, e.reason());

@@ -149,7 +149,8 @@ final class Catalog {
                 for (var e : files.entrySet()) {
                     String file = e.getKey();
                     String base = Path.of(file).getFileName().toString();
-                    if (NOT_CHAT_FILE.matcher(base).matches()) continue;
+                    // an embedder or reranker by its name, or by its header's pooling type, which no chat model has
+                    if (NOT_CHAT_FILE.matcher(base).matches() || GgufHeader.embedding(e.getValue()).isPresent()) continue;
                     var shard = SHARD.matcher(base);
                     List<Part> parts = new ArrayList<>();
                     if (shard.matches()) {
