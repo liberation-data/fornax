@@ -294,7 +294,7 @@ jobs:
               [ -f "$repo/$a/$VERSION/$f.asc" ] || { echo "::error::$f was not signed"; exit 1; }
             done
           done
-          for a in fornax-bom fornax-natives; do   # POMs only
+          for a in fornax-bom fornax-natives fornax-onnxruntime; do   # POMs only
             [ -f "$repo/$a/$VERSION/$a-$VERSION.pom" ] || { echo "::error::$a-$VERSION.pom was not built"; exit 1; }
             [ -f "$repo/$a/$VERSION/$a-$VERSION.pom.asc" ] || { echo "::error::$a-$VERSION.pom was not signed"; exit 1; }
           done
@@ -434,7 +434,8 @@ jobs:
                    fornax-onnxruntime-linux-x86_64 fornax-onnxruntime-linux-aarch64 fornax-onnxruntime-macos-aarch64; do
             files+=("$base/$a/$VERSION/$a-$VERSION.pom" "$base/$a/$VERSION/$a-$VERSION.jar")
           done
-          files+=("$base/fornax-bom/$VERSION/fornax-bom-$VERSION.pom" "$base/fornax-natives/$VERSION/fornax-natives-$VERSION.pom")
+          files+=("$base/fornax-bom/$VERSION/fornax-bom-$VERSION.pom" "$base/fornax-natives/$VERSION/fornax-natives-$VERSION.pom"
+                  "$base/fornax-onnxruntime/$VERSION/fornax-onnxruntime-$VERSION.pom")
           deadline=$(( $(date +%s) + 30 * 60 ))
           while :; do
             missing=0

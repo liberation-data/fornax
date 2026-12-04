@@ -19,7 +19,8 @@
   too; Fornax sets `ORT_DISABLE_TELEMETRY` before the library loads (`-Dfornax.onnxruntime.telemetry=true` to leave it
   on), and the libraries it ships are built from source without telemetry.
 - ONNX Runtime's natives jars, `org.fornax4j:fornax-onnxruntime-<os>-<arch>` for `linux-x86_64`, `linux-aarch64` and
-  `macos-aarch64`: add the one for your platform beside `fornax-onnx`. Each is ONNX Runtime 1.29.0 built from its
+  `macos-aarch64`. With Maven, add `org.fornax4j:fornax-onnxruntime` (type pom) beside `fornax-onnx`, and its profiles
+  pick the jar for the machine, as `fornax-natives` does; with Gradle, add the jar for your platform. Each is ONNX Runtime 1.29.0 built from its
   release commit with `--no_telemetry`, with its MIT license, third-party notices and where it was built in
   `META-INF/onnxruntime/`. One build serves every backend, so it is found whatever `fornax.backend` says;
   `NativeLibrary.find` gives the file `load` would use, natives jars included.

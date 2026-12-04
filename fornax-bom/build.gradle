@@ -8,14 +8,15 @@ dependencies {
     constraints {
         rootProject.ext.published.keySet().each { api "org.fornax4j:$it:${project.version}" }
         api "org.fornax4j:fornax-natives:${project.version}"
+        api "org.fornax4j:fornax-onnxruntime:${project.version}"
         gradle.nativePlatforms.each { runtime "org.fornax4j:fornax-natives-$it:${project.version}" }
         gradle.onnxruntime.getProperty('platforms').split(',')*.trim().each { runtime "org.fornax4j:fornax-onnxruntime-$it:${project.version}" }
     }
 }
 
-// fornax-natives is a POM, and Maven matches a managed version by type too: without <type>pom</type> here a
+// fornax-natives and fornax-onnxruntime are POMs, and Maven matches a managed version by type too: without <type>pom</type> here a
 // <type>pom</type> dependency on it would get no version from this BOM.
 ext.markNativesPom = { Node project ->
-    project.dependencyManagement.dependencies.dependency.findAll { it.artifactId.text() == 'fornax-natives' }
+    project.dependencyManagement.dependencies.dependency.findAll { it.artifactId.text() in ['fornax-natives', 'fornax-onnxruntime'] }
             .each { it.appendNode('type', 'pom') }
 }
