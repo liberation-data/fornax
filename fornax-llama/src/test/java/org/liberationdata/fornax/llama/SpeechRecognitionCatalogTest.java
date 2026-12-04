@@ -36,7 +36,8 @@ class SpeechRecognitionCatalogTest {
 
     @Test void anAliasBringsItsMmprojAndAWhisperAliasIsRefused() throws Exception {
         Weights w = Weights.QWEN3_ASR_0_6B;
-        Path snapshot = dir.resolve("models--" + w.repo.replace("/", "--")).resolve("snapshots").resolve("abc");
+        Path snapshot = dir.resolve("models--" + w.repo.replace("/", "--")).resolve("snapshots")
+                .resolve(ModelCatalog.require("qwen3-asr-0.6b").part("gguf").orElseThrow().primary().revision());   // the commit it's pinned to
         Files.createDirectories(snapshot);
         Files.writeString(snapshot.resolve(w.modelFile), "gguf");
         Files.writeString(snapshot.resolve(w.mmprojFile), "mmproj");

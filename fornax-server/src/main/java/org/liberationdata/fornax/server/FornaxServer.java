@@ -403,6 +403,11 @@ public final class FornaxServer implements AutoCloseable {
     /** The most inputs {@code /v1/embeddings} embeds in one request, as OpenAI's. */
     static final int MAX_EMBEDDING_INPUTS = 2048;
 
+    /** Engines take C strings, which a NUL ends: refused, rather than answered for the part before it. */
+    private static void noNul(String text, String param) {
+        if (text != null && text.indexOf('\0') >= 0) throw ApiError.badRequest(param + " has a NUL character in it", param);
+    }
+
     private void embeddings(HttpExchange ex) throws IOException {
         Map<String, Object> body = Json.object(body(ex));
         String model = ChatRequest.model(body, engines.defaultModel(Use.EMBED));
@@ -424,6 +429,7 @@ public final class FornaxServer implements AutoCloseable {
         Object dims = body.get("dimensions");
         int dimensions = dims == null ? 0 : (int) Math.min(Integer.MAX_VALUE, ChatRequest.whole(dims, "dimensions", 1));
 
+        for (String t : texts) noNul(t, "input");
         var embedded = engines.embed(model, texts);
         float[][] vectors = embedded.vectors();
         List<Object> data = new ArrayList<>();
@@ -478,6 +484,7 @@ public final class FornaxServer implements AutoCloseable {
      */
     static ImageJob imageJob(Map<String, Object> body) {
         if (!(body.get("prompt") instanceof String prompt) || prompt.isBlank()) throw ApiError.badRequest("prompt is required", "prompt");
+        noNul(prompt, "prompt");
         Object format = body.get("response_format");
         if (format != null && !"b64_json".equals(format))
             throw ApiError.badRequest("response_format must be b64_json: the server keeps no files to link to", "response_format");
@@ -532,6 +539,8 @@ public final class FornaxServer implements AutoCloseable {
         Object speed = body.get("speed");
         if (speed != null && !(speed instanceof Number s && s.doubleValue() >= 0.25 && s.doubleValue() <= 4))
             throw ApiError.badRequest("speed must be from 0.25 to 4", "speed");
+        noNul(input, "input");
+        noNul((String) voice, "voice");
         Audio audio = engines.speak(model, input, (String) voice, speed == null ? 0 : ((Number) speed).floatValue());
         send(ex, 200, "audio/wav", audio.wav());
     }
@@ -567,6 +576,8 @@ public final class FornaxServer implements AutoCloseable {
             if (audio.sampleRate() < MIN_SAMPLE_RATE || audio.sampleRate() > MAX_SAMPLE_RATE)
                 throw ApiError.badRequest("file's sample rate must be from " + MIN_SAMPLE_RATE + " to " + MAX_SAMPLE_RATE + " Hz, not "
                         + audio.sampleRate(), "file");
+            noNul(language, "language");
+            noNul(prompt, "prompt");
             t = engines.transcribe(model, audio, language, prompt);
         } finally { transcribing.release(); }
         String text = t.text().strip();
@@ -617,11 +628,9 @@ public final class FornaxServer implements AutoCloseable {
             if (declared > maxBody) throw tooLarge();
         }
         InputStream in = ex.getRequestBody();   // left open when refused, for error() to read what is left of it
-        if (declared >= 0) {   // the room for it all, before a byte is read
-            hold(ex, declared);
-            try (in) { return in.readNBytes((int) declared); }
-        }
-        var out = new ByteArrayOutputStream();   // chunked: the room for each piece as it comes
+        // The room for each piece as it comes, however much is declared: one that declares a body and sends none of it
+        // would otherwise keep everyone else's out.
+        var out = new ByteArrayOutputStream();
         byte[] buf = new byte[64 << 10];
         for (int n; (n = in.read(buf)) != -1; ) {
             if (out.size() + (long) n > maxBody) throw tooLarge();

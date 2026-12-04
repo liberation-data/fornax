@@ -17,7 +17,7 @@
     {
       "id": "chat",
       "title": "Chat: Qwen3 4B Instruct 2507, Q4_K_M",
-      "note": "A 553-token prompt, then 128 tokens generated after it, all layers on the GPU, llama.cpp's default batch sizes and flash attention. llama-bench's generation test runs at the same depth (-d 553); its time to the first token is the prompt's pass, as Fornax's is (Fornax hands over the first token from that pass, before any one-token decode). Run 2026-11-29, after #170 corrected llama-bench's time to the first token.",
+      "note": "A 553-token prompt, then 128 tokens generated after it, all layers on the GPU, llama.cpp's default batch sizes and flash attention. llama-bench's generation test runs at the same depth (-d 553); its time to the first token is the prompt's pass, as Fornax4j's is (Fornax4j hands over the first token from that pass, before any one-token decode). Run 2026-11-29, after #170 corrected llama-bench's time to the first token.",
       "columns": [
         "Time to first token",
         "Generation",
@@ -25,7 +25,7 @@
       ],
       "rows": [
         {
-          "runner": "Fornax",
+          "runner": "Fornax4j",
           "engine": "LlamaModel (llama.cpp 22b99122e1)",
           "values": [
             "0.31 s",
@@ -59,7 +59,7 @@
       ],
       "rows": [
         {
-          "runner": "Fornax --parallel 4",
+          "runner": "Fornax4j --parallel 4",
           "engine": "fornax server (llama.cpp 22b99122e1)",
           "values": [
             "1",
@@ -71,7 +71,7 @@
           "command": "./gradlew :fornax-bench:benchmarks --args='out/benchmarks serving' -Pllama.server=<llama-server>"
         },
         {
-          "runner": "Fornax --parallel 4",
+          "runner": "Fornax4j --parallel 4",
           "engine": "fornax server (llama.cpp 22b99122e1)",
           "values": [
             "2",
@@ -83,7 +83,7 @@
           "command": "./gradlew :fornax-bench:benchmarks --args='out/benchmarks serving' -Pllama.server=<llama-server>"
         },
         {
-          "runner": "Fornax --parallel 4",
+          "runner": "Fornax4j --parallel 4",
           "engine": "fornax server (llama.cpp 22b99122e1)",
           "values": [
             "4",
@@ -95,7 +95,7 @@
           "command": "./gradlew :fornax-bench:benchmarks --args='out/benchmarks serving' -Pllama.server=<llama-server>"
         },
         {
-          "runner": "Fornax --parallel 4",
+          "runner": "Fornax4j --parallel 4",
           "engine": "fornax server (llama.cpp 22b99122e1)",
           "values": [
             "8",
@@ -107,7 +107,7 @@
           "command": "./gradlew :fornax-bench:benchmarks --args='out/benchmarks serving' -Pllama.server=<llama-server>"
         },
         {
-          "runner": "Fornax --parallel 4, isolated",
+          "runner": "Fornax4j --parallel 4, isolated",
           "engine": "fornax server (llama.cpp 22b99122e1)",
           "values": [
             "1",
@@ -119,7 +119,7 @@
           "command": "./gradlew :fornax-bench:benchmarks --args='out/benchmarks serving' -Pllama.server=<llama-server>"
         },
         {
-          "runner": "Fornax --parallel 4, isolated",
+          "runner": "Fornax4j --parallel 4, isolated",
           "engine": "fornax server (llama.cpp 22b99122e1)",
           "values": [
             "2",
@@ -131,7 +131,7 @@
           "command": "./gradlew :fornax-bench:benchmarks --args='out/benchmarks serving' -Pllama.server=<llama-server>"
         },
         {
-          "runner": "Fornax --parallel 4, isolated",
+          "runner": "Fornax4j --parallel 4, isolated",
           "engine": "fornax server (llama.cpp 22b99122e1)",
           "values": [
             "4",
@@ -143,7 +143,7 @@
           "command": "./gradlew :fornax-bench:benchmarks --args='out/benchmarks serving' -Pllama.server=<llama-server>"
         },
         {
-          "runner": "Fornax --parallel 4, isolated",
+          "runner": "Fornax4j --parallel 4, isolated",
           "engine": "fornax server (llama.cpp 22b99122e1)",
           "values": [
             "8",
@@ -155,7 +155,7 @@
           "command": "./gradlew :fornax-bench:benchmarks --args='out/benchmarks serving' -Pllama.server=<llama-server>"
         },
         {
-          "runner": "Fornax --parallel 1",
+          "runner": "Fornax4j --parallel 1",
           "engine": "fornax server (llama.cpp 22b99122e1)",
           "values": [
             "1",
@@ -167,7 +167,7 @@
           "command": "./gradlew :fornax-bench:benchmarks --args='out/benchmarks serving' -Pllama.server=<llama-server>"
         },
         {
-          "runner": "Fornax --parallel 1",
+          "runner": "Fornax4j --parallel 1",
           "engine": "fornax server (llama.cpp 22b99122e1)",
           "values": [
             "2",
@@ -179,7 +179,7 @@
           "command": "./gradlew :fornax-bench:benchmarks --args='out/benchmarks serving' -Pllama.server=<llama-server>"
         },
         {
-          "runner": "Fornax --parallel 1",
+          "runner": "Fornax4j --parallel 1",
           "engine": "fornax server (llama.cpp 22b99122e1)",
           "values": [
             "4",
@@ -191,7 +191,7 @@
           "command": "./gradlew :fornax-bench:benchmarks --args='out/benchmarks serving' -Pllama.server=<llama-server>"
         },
         {
-          "runner": "Fornax --parallel 1",
+          "runner": "Fornax4j --parallel 1",
           "engine": "fornax server (llama.cpp 22b99122e1)",
           "values": [
             "8",
@@ -255,7 +255,7 @@
     {
       "id": "image",
       "title": "Image: FLUX.2 [klein] base 4B, 768×768, 12 steps",
-      "note": "The same three files and settings on both sides; the two images are identical, pixel for pixel. Cold includes loading the weights; Fornax's warm run is a second image with them loaded.",
+      "note": "The same three files and settings on both sides; the two images are identical, pixel for pixel. Cold includes loading the weights; Fornax4j's warm run is a second image with them loaded.",
       "columns": [
         "Cold",
         "Warm",
@@ -273,7 +273,7 @@
           "command": "sd-cli --diffusion-model <flux-2-klein-base-4b-fp8.safetensors> --vae <flux2-vae.safetensors> --llm <qwen_3_4b.safetensors> -p 'a brick kiln at dusk, warm light, a potter loading bowls' -W 768 -H 768 --steps 12 --cfg-scale 4.0 -s 7"
         },
         {
-          "runner": "Fornax",
+          "runner": "Fornax4j",
           "engine": "DiffusionModel (stable-diffusion.cpp 3b12781fac)",
           "values": [
             "137.3 s",
@@ -286,8 +286,8 @@
     },
     {
       "id": "songs",
-      "title": "Songs: Fornax against ComfyUI",
-      "note": "The same request on each side, with the weights each runs: Fornax the GGUF Q8_0 conversions on Vulkan, ComfyUI its safetensors on ROCm PyTorch. So these set what you get from each today against each other, not two builds of one engine. Cold includes loading the weights; warm is a second song (seed + 1) with them loaded.",
+      "title": "Songs: Fornax4j against ComfyUI",
+      "note": "The same request on each side, with the weights each runs: Fornax4j the GGUF Q8_0 conversions on Vulkan, ComfyUI its safetensors on ROCm PyTorch. So these set what you get from each today against each other, not two builds of one engine. Cold includes loading the weights; warm is a second song (seed + 1) with them loaded.",
       "columns": [
         "Weights",
         "Cold",
@@ -305,7 +305,7 @@
           "command": "./gradlew :fornax-bench:bench --args='out/bench acestep'   # ComfyUI on 127.0.0.1:8188"
         },
         {
-          "runner": "Fornax",
+          "runner": "Fornax4j",
           "engine": "ACE-Step 1.5 turbo + 4B LM, 60 s song",
           "values": [
             "GGUF Q8_0",
@@ -325,7 +325,7 @@
           "command": "./gradlew :fornax-bench:bench --args='out/bench yue2'   # ComfyUI on 127.0.0.1:8188"
         },
         {
-          "runner": "Fornax",
+          "runner": "Fornax4j",
           "engine": "YuE2 3B with ABC plan, 60 s song",
           "values": [
             "GGUF Q8_0",

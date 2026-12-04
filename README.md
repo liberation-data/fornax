@@ -1,13 +1,13 @@
-<a href="https://fornax4j.org/"><img src="https://raw.githubusercontent.com/liberation-data/fornax/main/website/public/images/splash.jpg" alt="fornax4j: open generative models for the JVM"></a>
+<a href="https://fornax4j.org/"><img src="https://raw.githubusercontent.com/liberation-data/fornax4j/main/website/public/images/splash.jpg" alt="fornax4j: open generative models for the JVM"></a>
 
-# Fornax
+# Fornax4j
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://www.apache.org/licenses/LICENSE-2.0)
-[![GitHub stars](https://img.shields.io/github/stars/liberation-data/fornax?style=social)](https://github.com/liberation-data/fornax/stargazers)
+[![GitHub stars](https://img.shields.io/github/stars/liberation-data/fornax4j?style=social)](https://github.com/liberation-data/fornax4j/stargazers)
 
 <p align="center">
   <a href="https://fornax4j.org/#video" target="_blank">
-    <img src="https://raw.githubusercontent.com/liberation-data/fornax/main/website/public/video/explainer-poster.jpg" alt="Watch: Fornax in two minutes (2:31)" width="700">
+    <img src="https://raw.githubusercontent.com/liberation-data/fornax4j/main/website/public/video/explainer-poster.jpg" alt="Watch: Fornax in two minutes (2:31)" width="700">
   </a>
   <br>
   <a href="https://fornax4j.org/#video" target="_blank">▶ Watch Fornax in two minutes</a> (2:31, with captions)
@@ -15,7 +15,9 @@
 
 **Call open-weight models (language, vision, speech, images, songs, video) as plain Java methods, running on your GPU, inside your JVM.**
 
-Try it with one line, with nothing installed but [JBang](https://www.jbang.dev) (from Fornax 0.3.0; JBang fetches a Java
+> **Fornax is alpha.** Please don't use it in production without talking to us first: [Liberation Data](https://liberation-data.com).
+
+Try it with one line, with nothing installed but [JBang](https://www.jbang.dev) (JBang fetches a Java
 22 or newer if you have none):
 
 ```sh
@@ -48,7 +50,7 @@ try (var llm = new LlamaModel("unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M")) {  
   There is no Python, no model server, no HTTP, no JSON round trip and no second process. Weights stay resident
   between calls, and tokens stream back to a Java callback as they are produced.
 
-Fornax binds native inference engines with Java's Foreign Function & Memory API (Java 22+; Kiln 0.1.0 itself needs 25):
+Fornax binds native inference engines with Java's Foreign Function & Memory API (Java 22 or newer):
 
 | Module | Engine | Models |
 |---|---|---|
@@ -129,7 +131,7 @@ The natives jars:
 | `fornax-natives-macos-aarch64-metal` | macOS 13.3+ on Apple silicon | Metal |
 
 No Windows natives jar yet: `native/build.sh` builds the engines in MSYS2's UCRT64 shell, experimentally
-([#121](https://github.com/liberation-data/fornax/issues/121)).
+([#121](https://github.com/liberation-data/fornax4j/issues/121)).
 
 On Linux, the GPU's Vulkan driver must be installed (it usually is; if not, see
 [Installing GPU drivers](https://fornax4j.org/docs/gpu-drivers/)). With no GPU, Fornax stops rather than run on the CPU
@@ -144,7 +146,7 @@ that builds (Maven activates its profiles by OS and arch):
         <dependency>
             <groupId>org.fornax4j</groupId>
             <artifactId>fornax-bom</artifactId>
-            <version>0.2.0</version>
+            <version>0.3.4</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -172,7 +174,7 @@ val fornaxNatives =
     if (System.getProperty("os.name").startsWith("Mac")) "macos-aarch64-metal" else "linux-x86_64-vulkan"
 
 dependencies {
-    implementation(platform("org.fornax4j:fornax-bom:0.2.0"))
+    implementation(platform("org.fornax4j:fornax-bom:0.3.4"))
     implementation("org.fornax4j:fornax-llama")
     runtimeOnly("org.fornax4j:fornax-natives-$fornaxNatives")
 }
@@ -189,6 +191,15 @@ classpath, `-Dfornax.backend=vulkan` (or `FORNAX_BACKEND`) picks one; otherwise 
 Vulkan. For ROCm (HIP), CUDA or anything else, build the libraries yourself (see [Building](#building)) and point
 `-Dfornax.library.path` at them, which always wins over a natives jar
 ([Set up on your platform](https://fornax4j.org/docs/platforms/) has the steps).
+
+**ONNX models (`fornax-onnx`).** ONNX Runtime comes in natives jars of its own, `fornax-onnxruntime-<os>-<arch>`, for
+`linux-x86_64`, `linux-aarch64` and `macos-aarch64`: ONNX Runtime 1.29.0 built from its release commit without
+telemetry. With Maven, add `org.fornax4j:fornax-onnxruntime` (type `pom`, scope `runtime`) beside `fornax-onnx`, and its
+profiles pick the jar for the machine, as `fornax-natives` does; with Gradle, add the jar for your platform. On Windows
+there's no such jar yet: point `-Dfornax.onnxruntime.lib` at Microsoft's `onnxruntime.dll` (in its Maven Central jar,
+`com.microsoft.onnxruntime:onnxruntime:1.29.0`, under `ai/onnxruntime/native/win-x64/`). Microsoft's builds send
+telemetry by default; Fornax turns it off before loading the library (`ORT_DISABLE_TELEMETRY`, and
+`DisableTelemetryEvents` for Windows' trace events). Windows isn't tested yet ([#291](https://github.com/liberation-data/fornax4j/issues/291)).
 
 ## Quick start (from source)
 
@@ -335,8 +346,8 @@ over SSH against Metal: it copies the working tree there, builds the Metal libra
 the reports back to `build/mac-test/` (Gradle arguments go after the host, or in
 `-Pfornax.macTestArgs='--tests *LlamaModelIT'`). The Mac needs Xcode's command-line tools, JDK 25, CMake and Ninja.
 
-To use your own build in an application, put the libraries on `-Dfornax.library.path=<dir>` (or `FORNAX_LIBRARY_PATH`,
-or the platform loader path) and run with `--enable-native-access=ALL-UNNAMED`; an explicit path wins over a
+To use your own build in an application, put the libraries on `-Dfornax.library.path=<dir>` (or `FORNAX_LIBRARY_PATH`;
+a full path, as a relative one is refused) and run with `--enable-native-access=ALL-UNNAMED`; an explicit path wins over a
 natives jar. Set `FORNAX_VERBOSE=1` to see the
 engines' own logs.
 
@@ -348,7 +359,7 @@ compute timeout and lose the device. Fornax decodes ACE-Step audio in 512-frame 
 
 Fetch a model with `fornax pull <alias>`. To get the `fornax` command, install Fornax Studio and choose
 **Install fornax command** from its menu (coming in the next Fornax Studio release), run
-`jbang fornax@fornax4j` or [install.sh](https://fornax4j.org/install.sh) (from 0.3.0), or build it from source (see
+`jbang fornax@fornax4j` or [install.sh](https://fornax4j.org/install.sh), or build it from source (see
 [The fornax command](#the-fornax-command)).
 
 ```sh
@@ -360,7 +371,8 @@ fornax list                 # every alias, what is downloaded, and other GGUF mo
 The aliases are Fornax's model catalogue (`ModelCatalog`): `qwen3-0.6b`, `qwen3-4b`, `qwen3-vl-4b`, `paddleocr-vl`,
 `medgemma-4b`, `ocria-1`, `qwen3.5-4b`, `qwen3.5-9b`, `gemma4-26b`, `inkling-2-mini`, `gpt-oss-120b`, `kokoro`, `zonos3-mini`, `voxcpm2`, `whisper-large-v3-turbo`, `whisper-base.en`,
 `qwen3-asr-0.6b`, `qwen3-asr-1.7b`, `flux2-klein`, `qwen-image`, `qwen-image-edit`, `z-image-turbo`, `ernie-image-turbo`,
-`ace-step-turbo`, `ace-step`, `ace-step-xl-turbo`, `ace-step-xl`, `yue2`, `ltx-2.5-distilled` and `ltx-2.5-dev`.
+`ace-step-turbo`, `ace-step`, `ace-step-xl-turbo`, `ace-step-xl`, `yue2`, `ltx-2.5-distilled`, `ltx-2.5-dev`,
+`grounding-dino-tiny`, `sam2.1-tiny` and `sam2.1-small`.
 `fornax pull` also takes a repo (`fornax pull unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M`, or file names and globs).
 
 Files go to the Hugging Face cache (`HF_HUB_CACHE`, `HF_HOME/hub` or `~/.cache/huggingface/hub`), in the layout
@@ -390,6 +402,9 @@ hf download Comfy-Org/flux2-dev split_files/vae/flux2-vae.safetensors
 hf download Comfy-Org/z_image_turbo split_files/text_encoders/qwen_3_4b.safetensors
 ```
 
+Fornax loads a catalogue model's file at the commit the catalogue pins. `hf download` fetches `main`: if the repo has
+changed the file since, add the `--revision` that `HfCache.require`'s error names, or use `fornax pull`.
+
 ## The fornax command
 
 `fornax` fetches models and tries them without writing any code:
@@ -399,7 +414,7 @@ fornax pull qwen3-4b                              # an alias: every file the mod
 fornax pull unsloth/Qwen3-4B-Instruct-2507-GGUF   # lists the repo's GGUF models and asks which
 fornax pull bartowski/google_gemma-3-4b-it-GGUF:Q4_K_M
 fornax list                                       # the catalogue, what is downloaded, sizes
-fornax rm flux2-klein                             # delete a model's files from the cache
+fornax rm flux2-klein                             # delete a model's files from the cache; --dry-run lists them
 fornax chat qwen3-4b "Write a haiku about a fornax"
 fornax chat qwen3-4b                              # interactive; /reset, /exit
 fornax image flux2-klein "a brick kiln at dusk"   # -> image.png; --width --height --steps --cfg --seed --out
@@ -418,23 +433,26 @@ and `speak` write to `--out` (else `image.png`, `song.wav` or `speech.wav` here,
 A reasoning model's reasoning (Qwen3's `<think>` blocks, gpt-oss's analysis) is kept out of the answer in `fornax
 chat`; `--think` shows it, `--no-think` skips the reasoning where the model's template allows. A gated repo
 (LTX-2.5) needs its terms accepted on huggingface.co and `HF_TOKEN` (or `hf auth login`); the error says so.
+Before a command loads a model it checks the model's size against free memory: a language model whose GPU layers can't
+fit is refused (`--force` loads it anyway), and one that may not fit loads with a notice; see
+[When a model may not fit](https://fornax4j.org/docs/guides/cli/#when-a-model-may-not-fit).
 
 **Installing it.** Fornax Studio installs `fornax` onto your `PATH` from its menu, **Install fornax command**, using
 Studio's own Java and engines (coming in the next Fornax Studio release). On a machine without a desktop, such as a
-server, `curl -fsSL https://fornax4j.org/install.sh | sh` (from 0.3.0; read it first with `curl -fsSLO` and `less`)
+server, `curl -fsSL https://fornax4j.org/install.sh | sh` (or read it first with `curl -fsSLO` and `less`, where `q` quits)
 installs the release's `fornax-cli` zip for Linux x86_64 or an Apple-silicon Mac into `~/.local`, checked against its
 `SHA256SUMS`, on a Java 22 or newer you already have; see [The fornax command](https://fornax4j.org/docs/guides/cli/).
 Or build it from source: it needs JDK 25 to build and Java 22 or newer to run (`JAVA_HOME`, or `java` on
 `PATH`).
 
 ```sh
-native/build.sh vulkan                          # the engines (or -Pfornax.cli.nativesVersion=0.2.0, below)
+native/build.sh vulkan                          # the engines (or -Pfornax.cli.nativesVersion=0.3.4, below)
 ./gradlew :fornax-cli:installDist                 # -> fornax-cli/build/install/fornax-cli/{bin,lib}
 export PATH="$PWD/fornax-cli/build/install/fornax-cli/bin:$PATH"
 ```
 
 The distribution's `lib/` holds the natives jar of each platform built in `build/native/`; with
-`-Pfornax.cli.nativesVersion=0.2.0` it takes this platform's from Maven Central instead. `FORNAX_LIBRARY_PATH` points it
+`-Pfornax.cli.nativesVersion=0.3.4` it takes this platform's from Maven Central instead. `FORNAX_LIBRARY_PATH` points it
 at other native libraries. The launcher, `bin/fornax`, takes its Java, its jars and its natives from `FORNAX_JAVA`,
 `FORNAX_CLI_LIB` and `FORNAX_LIBRARY_PATH`, or from placeholders an installer fills in; see
 [The fornax command](https://fornax4j.org/docs/guides/cli/).
@@ -443,9 +461,20 @@ Check each model's license before you use what it makes. Some are non-commercial
 CC BY-NC 4.0, for example. OCRia-1's license isn't open source: past US$2M in revenue or funding, only personal or
 research use.
 
-## The OpenAI-compatible server
+## Skills for Claude Code
 
-*On `main`, shipping in 0.3.0; not in 0.2.0.*
+A plugin that lets [Claude Code](https://claude.com/claude-code) run open models on your own machine: try models on your
+own prompts and tools, make images, speech and songs, transcribe audio and read images.
+
+```sh
+claude plugin marketplace add liberation-data/fornax4j --sparse .claude-plugin plugins
+claude plugin install fornax4j@fornax4j
+```
+
+It needs either `fornax` (0.3.1 or newer) on your `PATH` or JBang, and has been tested on Linux. See
+[Skills for Claude Code](https://fornax4j.org/docs/guides/claude-code/).
+
+## The OpenAI-compatible server
 
 `fornax server` (or `FornaxServer`, in the `fornax-server` module, JDK only) serves Fornax's models over an
 OpenAI-compatible HTTP API, so any OpenAI client, agent framework or tool can use them with no Java code:
@@ -502,7 +531,9 @@ trying models: a JDK-only HTTP server on localhost (`com.sun.net.httpserver`, re
 that lists what in the Hugging Face cache Fornax can run, downloads Fornax's model sets into it (`FornaxHub`), keeps
 models in a `ModelPool`, and serves chat (with a tool-calling demo through `chatJson`), images, songs (ACE-Step and
 YuE2), video clips with sound (LTX-2.5, whose .mp4 needs ffmpeg) and questions about an image for a vision model
-(Qwen3-VL, PaddleOCR-VL, MedGemma, OCRia-1), as text or held to a JSON schema. The app starts it; to run it on its own:
+(Qwen3-VL, PaddleOCR-VL, MedGemma, OCRia-1), as text or held to a JSON schema. It transcribes a WAV too, with Whisper
+large-v3-turbo by default (each word's times on request) or base.en, or with Qwen3-ASR 0.6B or 1.7B, faster but text
+alone, as `fornax transcribe` does. The app starts it; to run it on its own:
 
 ```sh
 ./gradlew studioServer                    # http://127.0.0.1:5191; -Pport=, -Pbudget=<GB>, -Pstub=image,song,video

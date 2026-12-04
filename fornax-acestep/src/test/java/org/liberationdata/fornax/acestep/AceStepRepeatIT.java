@@ -32,6 +32,25 @@ class AceStepRepeatIT {
         return m.group(1);
     }
 
+    /**
+     * Lyrics that fill the LM's 8192-token context fail the call. Longer ones than it holds were sampled from logits
+     * nothing had computed; ones it just holds ended the process when the codes filled the rest.
+     */
+    @Test
+    void lyricsThatFillTheContextFailTheCall() {
+        AceStepReferencesIT.assumeLibrary();
+        assumeTrue(FornaxHub.standard().status(ModelCatalog.require("ace-step")).available(),
+                "ace-step not downloaded: fornax pull ace-step");
+        try (var model = new AceStepModel("ace-step")) {
+            String first = codes(model.generate(REQUEST));
+            for (int words : new int[]{12000, 7900}) {
+                var e = assertThrows(IllegalStateException.class, () -> model.generate(REQUEST.replace("[Verse 1]", "la ".repeat(words))));
+                System.out.println(words + " words: " + e.getMessage());
+            }
+            assertEquals(first, codes(model.generate(REQUEST)), "the song after the refused ones");
+        }
+    }
+
     @Test
     void theSameRequestTwiceGivesTheSameCodes() {
         AceStepReferencesIT.assumeLibrary();

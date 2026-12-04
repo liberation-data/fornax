@@ -3,7 +3,7 @@ title: Isolation
 description: Run a model in a worker process so that a native crash fails the call instead of killing your JVM, what it costs, and how it works with ModelPool.
 ---
 
-Fornax calls its engines in-process, through FFM. That is the default and the fast path: no copies, direct GPU access,
+Fornax4j calls its engines in-process, through FFM. That is the default and the fast path: no copies, direct GPU access,
 the engines' own builds. The catch is that a native crash, such as a failed `GGML_ASSERT`, a segfault, or a malformed
 or hostile GGUF, kills the whole JVM, and Java code can't catch it.
 
@@ -66,9 +66,11 @@ Choose isolation when a crash would cost more than the overhead:
 - **New or experimental engine builds**, before you trust them.
 
 Stay in-process for desktop apps, CLIs, tests and single-user tools, where a model is an object in your JVM and a
-crash costs a restart anyway. Pinned, checksummed weights remove most of the risk from hostile files.
+crash costs a restart anyway. For files you trust, pin them to a commit
+([trusting a model file](/docs/guides/models/#trusting-a-model-file)).
 
-What isolation can't fix: a GPU driver hang or reset. That sits below both processes.
+What isolation can't fix: a GPU driver hang or reset, which sits below both processes. And a worker runs as your user,
+with your files and network: it contains a crash, and it isn't a sandbox.
 
 ## What it costs
 
@@ -103,26 +105,39 @@ Measured on a Ryzen AI Max+ 395 (Radeon 8060S, Vulkan), with the GPU shared with
 
 ## How it works
 
-- **The worker** is `java` from your JVM's `java.home`, with the same class path, every `-Dfornax.*` property, the same
-  environment (so every `FORNAX_*` variable) and `--enable-native-access=ALL-UNNAMED`. It finds the same natives your JVM
+- **The worker** is `java` from your JVM's `java.home`, with the same class path, every `-Dfornax.*` property and
+  `--enable-native-access=ALL-UNNAMED`. It finds the same natives your JVM
   would. Your JVM doesn't load the engine library at all for an isolated model. Workers start when the model loads.
+- **Its environment** is only what a worker needs: the system's variables (`PATH`, `HOME`, the locale, `LD_LIBRARY_PATH`,
+  ...), the settings of the GPU drivers and engines (`VK_*`, `GGML_*`, `HSA_*`, `HIP_*`, `CUDA_*`, `MESA_*`, ...), where
+  models are (`HF_HOME`, `HF_HUB_CACHE`), and Fornax's `FORNAX_ACESTEP_VAE_CHUNK`, `FORNAX_ALLOW_CPU`, `FORNAX_BACKEND`,
+  `FORNAX_CACHE_DIR`, `FORNAX_LIBRARY_PATH`, `FORNAX_MODEL_DIRS` and `FORNAX_VERBOSE`. Tokens, keys and the rest of your
+  app's environment aren't passed, and neither is `JAVA_TOOL_OPTIONS` (use `withJvmArgs`). Pass a service of your own what
+  else it needs: `Worker.Options.DEFAULT.withEnvironment(Map.of("MY_SETTING", value))`. Don't pass a secret as a `-Dfornax.*` property
+  or a JVM option: those are on the worker's command line, which other users of the machine can see.
+- **Interrupts.** Interrupting a thread that waits for a model's call stops that call, where the engine can stop. A load, a
+  close, a ping, or an `Instance.invoke` without a `Call` goes on to its end. The thread's interrupt status is kept, and the
+  worker's other calls aren't touched.
 - **Calls** go over a Unix domain socket in a private temporary directory: the call, each streamed token, the result
   or the exception, and cancels. The worker's exceptions arrive as the same class where they can be rebuilt
   (`IllegalStateException`, `CancellationException`, ...), with the worker's stack trace.
 - **Large payloads** (over 64 KB: images, audio) go through shared memory: files on `/dev/shm`, each mapped once by
   both sides and reused, so a payload is copied in and out once and never pushed through the socket. Where there is
   no `/dev/shm` (macOS), the files go in the worker's private temporary directory instead.
-- **Health.** The worker is pinged every 2 seconds. One that answers nothing for 30 seconds is killed and treated as
+- **Health.** The worker is pinged every 2 seconds. One that answers nothing for 30 seconds (not counting what your JVM takes to copy the calls it sends) is killed and treated as
   crashed. The worker's own reader answers pings while a model loads or generates, so only a wedged process times out.
 - **Crashes.** When the worker dies, every call in flight fails with a `WorkerCrashedException`. It names the exit code
   or signal (`SIGABRT` for an abort), the fatal signal the JVM's crash handler reported (`SIGSEGV` for a segfault in
-  native code), and the worker's last lines of output, which include the path of its `hs_err` crash report. Workers run
-  with core dumps off, because the core of a process holding a model's weights runs to gigabytes.
+  native code), and the worker's last lines of output, which include the path of its `hs_err` crash report. On Linux and macOS a worker
+  turns its core dumps off as it starts, since a core would hold your prompts and the model: no file, and on Linux no
+  program that handles them either, unless the limit you started your JVM under is already 0 (the program may then still
+  be run, with nothing to store). On Windows, what Windows Error
+  Reporting keeps is up to its settings.
 - **Reaping.** The worker exits as soon as its standard input or its socket closes. That happens when you close the
   model or the worker, and when your JVM dies, however it dies: the OS closes a dead process's pipes. A worker never
   outlives its parent.
 
-`Worker.Options` sets the JVM options, class path, heartbeat, start timeout, shared-memory threshold and backoff, and
+`Worker.Options` sets the JVM options, class path, environment, heartbeat, start timeout, shared-memory threshold and backoff, and
 whether the worker's output (the engines' logs) is copied to your standard error. It is on by default.
 
 The class path is your JVM's `java.class.path`. An app that loads its classes some other way (a Spring Boot fat jar,

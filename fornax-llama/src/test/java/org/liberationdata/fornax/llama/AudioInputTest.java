@@ -123,7 +123,18 @@ class AudioInputTest {
             assertEquals(asr, w.audio(), w.name());
             assertEquals(!asr && w.mmprojFile != null, w.vision(), w.name());
         }
-        assertEquals("hf download ggml-org/Qwen3-ASR-0.6B-GGUF Qwen3-ASR-0.6B-Q8_0.gguf mmproj-Qwen3-ASR-0.6B-Q8_0.gguf",
+        assertEquals("hf download ggml-org/Qwen3-ASR-0.6B-GGUF Qwen3-ASR-0.6B-Q8_0.gguf mmproj-Qwen3-ASR-0.6B-Q8_0.gguf --revision "
+                        + org.liberationdata.fornax.hub.ModelCatalog.source(Weights.QWEN3_ASR_0_6B.repo, Weights.QWEN3_ASR_0_6B.modelFile).orElseThrow().revision(),
                 Weights.QWEN3_ASR_0_6B.downloadCommand());
+    }
+
+    /** Checked as they are handed to the engine, after the resampling, which can itself overflow: no engine is called. */
+    @Test void samplesThatAreNoSoundDontReachTheEngine() {
+        for (float bad : new float[] {Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY, 1e38f}) {
+            float[] x = new float[1600];
+            x[800] = bad;
+            for (int rate : new int[] {16000, 44100, 8000})
+                assertThrows(IllegalArgumentException.class, () -> LlamaModel.pcm(org.liberationdata.fornax.Audio.ofMono(x, rate), 16000), bad + " at " + rate);
+        }
     }
 }

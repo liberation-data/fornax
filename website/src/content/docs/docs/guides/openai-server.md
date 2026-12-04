@@ -1,15 +1,13 @@
 ---
 title: OpenAI-compatible server
-description: Serve Fornax's models over an OpenAI-compatible HTTP API with fornax server or FornaxServer, so any OpenAI client, agent framework or tool can use them with no Java code.
+description: Serve Fornax4j's models over an OpenAI-compatible HTTP API with fornax server or FornaxServer, so any OpenAI client, agent framework or tool can use them with no Java code.
 ---
 
-:::note[Coming in 0.3.0]
-`fornax server` and the `fornax-server` module are on `main` and ship in the next release, 0.3.0. They aren't in
-0.2.0 on Maven Central. Until then, build Fornax from source (`./gradlew :fornax-cli:installDist` for the command,
-`./gradlew publishToMavenLocal` for the module).
+:::caution[Alpha]
+Fornax4j is alpha. Please don't use it in production without talking to us first: [Liberation Data](https://liberation-data.com).
 :::
 
-`fornax server` puts Fornax's engines behind an HTTP API in OpenAI's shape. Anything that talks to OpenAI (the
+`fornax server` puts Fornax4j's engines behind an HTTP API in OpenAI's shape. Anything that talks to OpenAI (the
 official Python and JavaScript clients, LangChain, an agent framework, a chat UI, `curl`) can then use local models
 by pointing its base URL at the server:
 
@@ -115,6 +113,7 @@ server keeps no files, so `response_format: "url"` is refused.
 
 `/v1/audio/speech` speaks `input` (up to 4096 characters, as OpenAI's) with `kokoro` unless `model` names another speech alias. `voice` is one of the
 model's voices (`fornax speak --list-voices`); OpenAI's voice names (`alloy`, `nova`, ...) get the model's default.
+Any other voice is refused, and so is a file (`@clip.wav`).
 `voxcpm2` has no voices: describe one in parentheses at the start of `input` (`"(A warm Australian woman)G'day."`).
 The reply is a WAV, so ask for `response_format: "wav"` (an OpenAI client asking for MP3 gets an error).
 
@@ -130,8 +129,10 @@ give text without word times, are refused (`fornax transcribe --model qwen3-asr-
 A request's `model` is one of the `-m` models, or a [catalogue model](/docs/guides/models/#the-catalogue) that is
 already downloaded (`fornax pull`), as is `qwen3-embedding-0.6b`. Any other is refused with a 404 (`model_not_found`, whose message says how to
 allow it), so that whoever can call the server can't make it download many gigabytes. `--allow-downloads`
-(`.allowDownloads(true)`) lets a request name anything Fornax loads: a catalogue alias, an `org/name[:TAG]` reference
-or a path to a GGUF, downloaded the first time it's asked for.
+(`.allowDownloads(true)`) lets a request name anything Fornax4j loads: a catalogue alias, an `org/name[:TAG]` reference
+or a path to a GGUF, downloaded the first time it's asked for. A model file is trusted as a native library is
+([trusting a model file](/docs/guides/models/#trusting-a-model-file)): with `--allow-downloads` and callers you don't
+trust, run the server with `FORNAX_ISOLATION=process`.
 
 An alias in any case (`QWEN3-4B`) is the same model as its catalogue id (`qwen3-4b`), loaded once; an
 `org/name:TAG` reference or a path is taken as given, as the Hub and the filesystem may care about its case.

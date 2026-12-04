@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.hub;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -16,7 +17,8 @@ import java.util.Optional;
  * @param title   a name for people, such as {@code "FLUX.2 [klein] base 4B"}
  * @param engine  the native engine that runs it, such as {@code "stable-diffusion.cpp"}
  * @param parts   its files, in the order the engine is given them
- * @param license the weights' license, where it limits what may be done with them or what they make; null otherwise
+ * @param license the weights' license, where it limits what may be done with them or what they make, or where the repo
+ *                they come from states none of its own (a conversion); null otherwise
  * @param gated   whether a repo it comes from asks you to accept its terms first, so pulling it needs a token
  * @param aliases other names it is known by (Fornax Studio's ids, such as {@code "image:flux2-klein"})
  */
@@ -24,24 +26,46 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
                        boolean gated, List<String> aliases) {
 
     /** What a model makes. */
-    public enum Kind { CHAT, VISION, SPEECH, TRANSCRIPTION, IMAGE, SONG, VIDEO }
+    public enum Kind { CHAT, VISION, SPEECH, TRANSCRIPTION, IMAGE, SONG, VIDEO, DETECTION, SEGMENTATION }
 
     /**
      * Where a file comes from: a path in a Hugging Face repo at a revision (a branch, tag or commit; usually
-     * {@code "main"}). A 40-character commit pins the file; a branch follows the repo.
+     * {@code "main"}). A 40-character commit pins the file; a branch follows the repo. With the file's sha256 as well,
+     * a download is checked against it rather than against the hash the Hub gives at the time, and the blob of that
+     * hash, already in the cache from another commit of the repo, is the file too ({@link ModelCatalog}'s are all so).
+     *
+     * @param sha256 the file's sha256 at {@code revision}, which must then be a commit, in lower-case hex; null to take
+     *               the Hub's. Only for an LFS file (weights): the Hub names a small file in git by its git sha1, so a pull
+     *               of one with a sha256 is refused
      */
-    public record Source(String repo, String file, String revision) {
+    public record Source(String repo, String file, String revision, String sha256) {
         public Source {
             Objects.requireNonNull(repo, "repo");
             Objects.requireNonNull(file, "file");
             if (revision == null || revision.isBlank()) revision = "main";
-            if (!repo.matches("[\\w.-]+/[\\w.-]+")) throw new IllegalArgumentException("not an org/name repo: " + repo);
+            if (!repo.matches("(?!\\.{1,2}/)[\\w.-]+/(?!\\.{1,2}$)[\\w.-]+"))   // it names folders, so no . or ..
+                throw new IllegalArgumentException("not an org/name repo: " + repo);
             if (file.startsWith("/") || file.contains("..")) throw new IllegalArgumentException("not a path in a repo: " + file);
             if (revision.startsWith("/") || revision.contains("..") || revision.contains("\\"))   // it names refs/<revision>
                 throw new IllegalArgumentException("not a revision: " + revision);
+            if (sha256 != null && !CacheLayout.isSha256(sha256)) throw new IllegalArgumentException("not a sha256: " + sha256);
+            if (sha256 != null && !CacheLayout.isCommit(revision))   // a branch's file changes: no one hash is it
+                throw new IllegalArgumentException("a sha256 needs a commit, not " + revision + ": " + repo + " " + file);
         }
 
+        public Source(String repo, String file, String revision) { this(repo, file, revision, null); }
+
         public Source(String repo, String file) { this(repo, file, "main"); }
+
+        /** Whether this is one file for good: at a commit, with the sha256 it has there. */
+        public boolean pinned() { return CacheLayout.isCommit(revision) && sha256 != null; }
+
+        /**
+         * This file in the Hugging Face cache at {@code cacheRoot}, as {@link FornaxHub#status} finds it there: at a
+         * commit, that snapshot's, or another's that links to the blob of its sha256; at a branch, the snapshot the
+         * branch's ref names, then {@code main}'s, then any. Empty when it isn't there. Model folders aren't searched.
+         */
+        public Optional<Path> in(Path cacheRoot) { return new CacheLayout(cacheRoot).find(this); }
 
         /** The last segment of {@link #file}: {@code "flux2-vae.safetensors"} of {@code "split_files/vae/flux2-vae.safetensors"}. */
         public String fileName() { return file.substring(file.lastIndexOf('/') + 1); }

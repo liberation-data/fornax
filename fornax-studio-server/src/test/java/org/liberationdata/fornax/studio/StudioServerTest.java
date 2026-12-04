@@ -4,6 +4,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.llama.LlamaModel;
 
 import java.net.URI;
@@ -13,9 +14,12 @@ import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -33,6 +37,11 @@ class StudioServerTest {
         put(cache, "black-forest-labs/FLUX.2-klein-base-4b-fp8", "flux-2-klein-base-4b-fp8.safetensors");
         put(cache, "Comfy-Org/flux2-dev", "split_files/vae/flux2-vae.safetensors");
         put(cache, "Comfy-Org/z_image_turbo", "split_files/text_encoders/qwen_3_4b.safetensors");
+        put(cache, "Comfy-Org/z_image_turbo", "split_files/diffusion_models/z_image_turbo_bf16.safetensors");
+        put(cache, "Comfy-Org/z_image_turbo", "split_files/vae/ae.safetensors");
+        put(cache, "Comfy-Org/Qwen-Image-Edit_ComfyUI", "split_files/diffusion_models/qwen_image_edit_2511_bf16.safetensors");
+        put(cache, "Comfy-Org/Qwen-Image_ComfyUI", "split_files/vae/qwen_image_vae.safetensors");
+        put(cache, "Comfy-Org/Qwen-Image_ComfyUI", "split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors");
         for (String f : List.of("Qwen3-Embedding-0.6B-Q8_0.gguf", "acestep-v15-turbo-Q8_0.gguf", "vae-BF16.gguf")) {
             put(cache, "Serveurperso/ACE-Step-1.5-GGUF", f);
         }
@@ -47,6 +56,9 @@ class StudioServerTest {
             put(cache, w.repo, w.modelFile);
             put(cache, w.repo, w.mmprojFile);
         }
+        put(cache, "ggerganov/whisper.cpp", "ggml-large-v3-turbo-q5_0.bin");
+        put(cache, LlamaModel.Weights.QWEN3_ASR_0_6B.repo, LlamaModel.Weights.QWEN3_ASR_0_6B.modelFile);
+        put(cache, LlamaModel.Weights.QWEN3_ASR_0_6B.repo, LlamaModel.Weights.QWEN3_ASR_0_6B.mmprojFile);
         studio = new Studio(new Catalog(cache), 1L << 30, null, EnumSet.allOf(Catalog.Kind.class), dir.resolve("outputs"));
         server = new StudioServer(studio, 0);
         server.start();
@@ -58,7 +70,7 @@ class StudioServerTest {
     }
 
     private static void put(Path cache, String repo, String file) throws Exception {
-        Path p = cache.resolve("models--" + repo.replace("/", "--")).resolve("snapshots/abc").resolve(file);
+        Path p = cache.resolve("models--" + repo.replace("/", "--")).resolve("snapshots").resolve(CatalogTest.pinned(repo, file, "abc")).resolve(file);
         Files.createDirectories(p.getParent());
         Files.write(p, new byte[100]);
     }
@@ -84,6 +96,81 @@ class StudioServerTest {
         }
         assertNotNull(found, "no " + name + " event in:\n" + stream);
         return found;
+    }
+
+    @Test void healthSaysWhichGpuRuntimeTheLibrariesAreBuiltFor(@TempDir Path dir) throws Exception {
+        assertTrue(Json.object(call("GET", "/api/health", null).body()).keySet().containsAll(List.of("fornaxVersion", "gpuBackend")));
+        String before = System.getProperty("fornax.library.path");
+        try {
+            Files.writeString(dir.resolve(System.mapLibraryName("fornax_llama")), "\0libvulkan.so.1\0");
+            System.setProperty("fornax.library.path", dir.toString());
+            assertEquals("Vulkan", StudioServer.gpuBackend(List.of("fornax_llama", "stable-diffusion")));
+            Files.writeString(dir.resolve(System.mapLibraryName("stable-diffusion")), "\0libamdhip64.so.7\0");
+            assertEquals("HIP (ROCm), Vulkan", StudioServer.gpuBackend(List.of("fornax_llama", "stable-diffusion")));
+            // what isn't a full path, or a path at all, is refused when an engine loads; health answers all the same
+            System.setProperty("fornax.library.path", "natives");
+            assertNull(StudioServer.gpuBackend(List.of("fornax_llama")));
+            System.setProperty("fornax.library.path", "\0");
+            assertNull(StudioServer.gpuBackend(List.of("fornax_llama")));
+            assertEquals(200, call("GET", "/api/health", null).statusCode());
+            System.setProperty("fornax.library.path", dir.toString());
+            var fresh = new StudioServer(studio, 0);
+            fresh.start();
+            try {
+                Object backend = null;
+                for (long end = System.nanoTime() + 20_000_000_000L; backend == null && System.nanoTime() < end; Thread.sleep(10))
+                    backend = Json.object(health(client, fresh).body()).get("gpuBackend");
+                assertEquals("HIP (ROCm), Vulkan", backend);
+            } finally {
+                fresh.stop();
+            }
+        } finally {
+            if (before == null) System.clearProperty("fornax.library.path");
+            else System.setProperty("fornax.library.path", before);
+        }
+    }
+
+    private static HttpResponse<String> health(HttpClient client, StudioServer s) throws Exception {
+        return client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + s.port() + "/api/health"))
+                .timeout(Duration.ofSeconds(5)).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    @Test void healthAnswersWhenReadingTheLibrariesFails() throws Exception {
+        var read = new CountDownLatch(1);
+        var failed = new StudioServer(studio, 0);
+        try {
+            failed.start(() -> {
+                read.countDown();
+                throw new ExceptionInInitializerError("no linker");
+            });
+            assertTrue(read.await(20, TimeUnit.SECONDS));
+            for (int i = 0; i < 5; i++, Thread.sleep(20)) {   // the failure is recorded just after it is thrown
+                var r = health(client, failed);
+                assertEquals(200, r.statusCode(), r.body());
+                assertNull(Json.object(r.body()).get("gpuBackend"));
+            }
+        } finally {
+            failed.stop();
+        }
+    }
+
+    @Test void healthAnswersAndTheServerStopsWhileTheLibrariesAreRead() throws Exception {
+        var go = new CountDownLatch(1);
+        var slow = new StudioServer(studio, 0);
+        try {
+            // the wait ends by itself, so that no failure here leaves a thread behind or the build waiting
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> slow.start(() -> {
+                try { return go.await(60, TimeUnit.SECONDS) ? "Vulkan" : "never read"; }
+                catch (InterruptedException e) { return "interrupted"; }
+            }));
+            var answer = Json.object(health(client, slow).body());
+            assertTrue(answer.containsKey("gpuBackend"));
+            assertNull(answer.get("gpuBackend"));
+            assertTimeoutPreemptively(Duration.ofSeconds(10), slow::stop);
+        } finally {
+            go.countDown();
+            slow.stop();
+        }
     }
 
     @Test void healthAndCatalogue() throws Exception {
@@ -127,12 +214,15 @@ class StudioServerTest {
         String body = "{\"model\": \"" + QWEN + "\", \"messages\": [{\"role\": \"user\", \"content\": \""
                 + "word ".repeat(500) + "\"}]}";
         try (var socket = new java.net.Socket("127.0.0.1", server.port())) {
+            socket.setSoTimeout(5000);
             byte[] b = body.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-            socket.getOutputStream().write(("POST /api/chat HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
+            socket.getOutputStream().write(("POST /api/chat HTTP/1.1\r\nHost: 127.0.0.1:" + server.port() + "\r\nContent-Type: application/json\r\n"
                     + "Content-Length: " + b.length + "\r\n\r\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
             socket.getOutputStream().write(b);
             var in = new java.io.BufferedReader(new java.io.InputStreamReader(socket.getInputStream(), java.nio.charset.StandardCharsets.UTF_8));
-            for (String line; (line = in.readLine()) != null && !line.equals("event: token"); ) {}
+            String line;
+            while ((line = in.readLine()) != null && !line.equals("event: token")) {}
+            assertNotNull(line, "no token: the generation never started");
         }
         // The model is free again within moments, not when the abandoned reply would have ended.
         long t0 = System.nanoTime();
@@ -186,6 +276,150 @@ class StudioServerTest {
         assertEquals((byte) 0x89, png.body()[0]);
     }
 
+    /** Reference images go to the engine as OpenAI's images-edit request has them: one, or a list, beside the prompt. */
+    @Test void referenceImagesReachTheEngine() throws Exception {
+        String one = call("POST", "/api/image", "{\"model\": \"image:qwen-image-edit\", \"prompt\": \"make it night\", \"steps\": 1,"
+                + "\"width\": 256, \"height\": 256, \"image\": \"" + pngDataUrl(300, 200) + "\"}").body();
+        assertEquals(1L, event(one, "done").get("refImages"), one);
+        String two = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"both together\", \"steps\": 1,"
+                + "\"width\": 256, \"height\": 256, \"image\": [\"" + pngDataUrl(64, 64) + "\", \"" + pngDataUrl(80, 40) + "\"]}").body();
+        assertEquals(2L, event(two, "done").get("refImages"), two);
+        String none = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"alone\", \"steps\": 1,"
+                + "\"width\": 256, \"height\": 256}").body();
+        assertEquals(0L, event(none, "done").get("refImages"), "klein's are optional: " + none);
+    }
+
+    @Test void aModelThatEditsNeedsAReferenceAndOneThatDrawsTakesNone() throws Exception {
+        var missing = call("POST", "/api/image", "{\"model\": \"image:qwen-image-edit\", \"prompt\": \"make it night\"}");
+        assertEquals(400, missing.statusCode());
+        assertTrue(missing.body().contains("Qwen-Image-Edit 2511 edits an image: add a reference image"), missing.body());
+        var unwanted = call("POST", "/api/image", "{\"model\": \"image:z-image-turbo\", \"prompt\": \"a cat\", \"image\": \""
+                + pngDataUrl(64, 64) + "\"}");
+        assertEquals(400, unwanted.statusCode());
+        assertTrue(unwanted.body().contains("takes no reference image"), unwanted.body());
+        String five = String.join(",", java.util.Collections.nCopies(5, "\"" + pngDataUrl(32, 32) + "\""));
+        var many = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"image\": [" + five + "]}");
+        assertEquals(400, many.statusCode());
+        assertTrue(many.body().contains("at most 4 reference images"), many.body());
+        var emptyItem = call("POST", "/api/image", "{\"model\": \"image:qwen-image-edit\", \"prompt\": \"a cat\", \"image\": [\"\"]}");
+        assertEquals(400, emptyItem.statusCode());
+        assertTrue(emptyItem.body().contains("add a reference image"), "an empty item is none: " + emptyItem.body());
+    }
+
+    /** "" alone or in a list is no reference image, as a blank first frame is none. */
+    @Test void anEmptyReferenceInAListIsNone() throws Exception {
+        var done = event(call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"steps\": 1,"
+                + "\"width\": 256, \"height\": 256, \"image\": [\"\", \"" + pngDataUrl(32, 32) + "\"]}").body(), "done");
+        assertEquals(1L, done.get("refImages"));
+        var none = event(call("POST", "/api/image", "{\"model\": \"image:z-image-turbo\", \"prompt\": \"a cat\", \"steps\": 1,"
+                + "\"width\": 256, \"height\": 256, \"image\": [\"\"]}").body(), "done");
+        assertEquals(0L, none.get("refImages"));
+    }
+
+    /** Without a width and height, an edit is the first reference's size: down to a multiple of 16, from 256 to 2048. */
+    @Test void withoutASizeAnEditIsTheFirstReferencesSize() throws Exception {
+        var done = event(call("POST", "/api/image", "{\"model\": \"image:qwen-image-edit\", \"prompt\": \"night\", \"steps\": 1,"
+                + "\"image\": [\"" + pngDataUrl(1000, 600) + "\", \"" + pngDataUrl(64, 64) + "\"]}").body(), "done");
+        assertEquals(992L, done.get("width"));
+        assertEquals(592L, done.get("height"));
+        var small = event(call("POST", "/api/image", "{\"model\": \"image:qwen-image-edit\", \"prompt\": \"night\", \"steps\": 1,"
+                + "\"image\": \"" + pngDataUrl(300, 200) + "\"}").body(), "done");
+        assertEquals(288L, small.get("width"));
+        assertEquals(256L, small.get("height"), "at least 256");
+        var given = event(call("POST", "/api/image", "{\"model\": \"image:qwen-image-edit\", \"prompt\": \"night\", \"steps\": 1,"
+                + "\"width\": 512, \"height\": 256, \"image\": \"" + pngDataUrl(1000, 600) + "\"}").body(), "done");
+        assertEquals(512L, given.get("width"), "a size given is kept");
+        assertEquals(2048, StudioServer.refSide(5000));
+        assertEquals(256, StudioServer.refSide(17));
+        var drawn = event(call("POST", "/api/image", "{\"model\": \"image:z-image-turbo\", \"prompt\": \"a cat\", \"steps\": 1}").body(), "done");
+        assertEquals(1024L, drawn.get("width"), "without refs, the preset's");
+    }
+
+    /** One that can't be read is the request's fault: a 400 in fixed words, for a reference and for inspect alike. */
+    @Test void aCutShortOrDamagedImageIsA400() throws Exception {
+        var out = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(64, 64, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", out);
+        byte[] cut = java.util.Arrays.copyOf(out.toByteArray(), 8 + 25);   // the signature and IHDR, and nothing after
+        String url = "data:image/png;base64," + Base64.getEncoder().encodeToString(cut);
+        var ref = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"image\": \"" + url + "\"}");
+        assertEquals(400, ref.statusCode(), ref.body());
+        assertTrue(ref.body().contains("the image could not be read"), ref.body());
+        var inspect = call("POST", "/api/inspect", "{\"model\": \"vision:qwen3-vl-4b\", \"prompt\": \"x\", \"image\": \"" + url + "\"}");
+        assertEquals(400, inspect.statusCode(), inspect.body());
+        assertTrue(inspect.body().contains("the image could not be read"), inspect.body());
+        byte[] garbage = out.toByteArray().clone();
+        for (int i = 41; i < garbage.length; i++) garbage[i] = (byte) 0xA5;   // a valid signature and IHDR, then noise
+        var noise = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"image\": \"data:image/png;base64,"
+                + Base64.getEncoder().encodeToString(garbage) + "\"}");
+        assertEquals(400, noise.statusCode(), noise.body());
+    }
+
+    /** Only PNG and JPEG, of 8 bits a channel: a GIF or TIFF, or a 16-bit PNG, would be decoded to a larger raster. */
+    @Test void onlyAnEightBitPngOrJpegIsTaken() throws Exception {
+        for (String format : List.of("gif", "tiff", "bmp")) {
+            var out = new java.io.ByteArrayOutputStream();
+            assertTrue(javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(32, 32, java.awt.image.BufferedImage.TYPE_INT_RGB), format, out), format);
+            var r = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"image\": \"data:image/"
+                    + format + ";base64," + Base64.getEncoder().encodeToString(out.toByteArray()) + "\"}");
+            assertEquals(400, r.statusCode(), format);
+            assertTrue(r.body().contains("not a PNG or JPEG"), format + ": " + r.body());
+        }
+        var deep = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"image\": \""
+                + dataUrl(new java.awt.image.BufferedImage(32, 32, java.awt.image.BufferedImage.TYPE_USHORT_GRAY)) + "\"}");
+        assertEquals(400, deep.statusCode());
+        assertTrue(deep.body().contains("more than 8 bits a channel"), deep.body());
+        var jpeg = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(32, 32, java.awt.image.BufferedImage.TYPE_INT_RGB), "jpeg", jpeg);
+        var gray = new java.awt.image.BufferedImage(32, 32, java.awt.image.BufferedImage.TYPE_BYTE_GRAY);
+        var done = event(call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"steps\": 1,"
+                + "\"width\": 256, \"height\": 256, \"image\": [\"data:image/jpeg;base64," + Base64.getEncoder().encodeToString(jpeg.toByteArray())
+                + "\", \"" + dataUrl(gray) + "\"]}").body(), "done");
+        assertEquals(2L, done.get("refImages"), "a JPEG and an 8-bit grey PNG are taken");
+    }
+
+    /** The painter gets the pictures themselves: the stub draws them along the bottom, a transparent one laid on white. */
+    @Test void referenceImagesArePaintedFromAndTransparencyIsLaidOnWhite() throws Exception {
+        var red = new java.awt.image.BufferedImage(40, 40, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        for (int y = 0; y < 40; y++) for (int x = 0; x < 40; x++) red.setRGB(x, y, 0xff0000);
+        var clear = new java.awt.image.BufferedImage(40, 40, java.awt.image.BufferedImage.TYPE_INT_ARGB);   // all transparent
+        var done = event(call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"x\", \"steps\": 1,"
+                + "\"width\": 256, \"height\": 256, \"image\": [\"" + dataUrl(red) + "\", \"" + dataUrl(clear) + "\"]}").body(), "done");
+        var out = javax.imageio.ImageIO.read(Path.of(done.get("file").toString()).toFile());
+        // 256 / 5 = 51 a side, from x = 16 and y = 256 - 51 - 16; the second 8 px after the first
+        assertEquals(0xff0000, out.getRGB(16 + 25, 189 + 25) & 0xffffff);
+        assertEquals(0xffffff, out.getRGB(16 + 51 + 8 + 25, 189 + 25) & 0xffffff);
+    }
+
+    @Test void aReferenceThatIsNoImageOrTooLargeIsRefusedAndABlankOneIsNone() throws Exception {
+        var text = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"image\": \"data:text/plain;base64,"
+                + Base64.getEncoder().encodeToString("hello".getBytes()) + "\"}");
+        assertEquals(400, text.statusCode());
+        assertTrue(text.body().contains("not a PNG or JPEG"), text.body());
+        // a header that claims 100 megapixels: refused before it is decoded
+        var ihdr = java.nio.ByteBuffer.allocate(17).put("IHDR".getBytes()).putInt(10_000).putInt(10_000)
+                .put(new byte[] {8, 2, 0, 0, 0}).array();
+        var crc = new java.util.zip.CRC32();
+        crc.update(ihdr);
+        var png = java.nio.ByteBuffer.allocate(8 + 4 + 17 + 4).put(new byte[] {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10})
+                .putInt(13).put(ihdr).putInt((int) crc.getValue()).array();
+        var huge = call("POST", "/api/image", "{\"model\": \"image:qwen-image-edit\", \"prompt\": \"a cat\", \"image\": \"data:image/png;base64,"
+                + Base64.getEncoder().encodeToString(png) + "\"}");
+        assertEquals(400, huge.statusCode());
+        assertTrue(huge.body().contains("too large"), huge.body());
+        var object = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"image\": {\"url\": \"x\"}}");
+        assertEquals(400, object.statusCode());
+        assertTrue(object.body().contains("a data: URL or a list"), object.body());
+        var blank = event(call("POST", "/api/image", "{\"model\": \"image:z-image-turbo\", \"prompt\": \"a cat\", \"steps\": 1,"
+                + "\"width\": 256, \"height\": 256, \"image\": \"\"}").body(), "done");
+        assertEquals(0L, blank.get("refImages"));
+    }
+
+    private static String dataUrl(java.awt.image.BufferedImage img) throws Exception {
+        var out = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(img, "png", out);
+        return "data:image/png;base64," + Base64.getEncoder().encodeToString(out.toByteArray());
+    }
+
     @Test void songServesTheWavWithRanges() throws Exception {
         String s = call("POST", "/api/song", "{\"model\": \"song:acestep-turbo\", \"caption\": \"country\", \"lyrics\": \"la\","
                 + "\"duration\": 2, \"seed\": 5}").body();
@@ -197,6 +431,62 @@ class StudioServerTest {
         assertEquals(206, part.statusCode());
         assertEquals(44, part.body().length);
         assertEquals("RIFF", new String(part.body(), 0, 4));
+    }
+
+    @Test void aSongRequestSentAsItIsMayOnlySetTheMusic() throws Exception {
+        String ok = call("POST", "/api/song", "{\"model\": \"song:acestep-turbo\", \"request\": {\"caption\": \"country\", \"duration\": 2}}").body();
+        assertEquals("country", ((Map<?, ?>) event(ok, "done").get("request")).get("caption"));
+        for (String field : List.of("adapter", "adapter_scale", "synth_model", "lm_model", "vae", "lm_batch_size", "synth_batch_size", "style", "nonsense")) {
+            var r = call("POST", "/api/song", "{\"model\": \"song:acestep-turbo\", \"request\": {\"caption\": \"c\", \"" + field + "\": \"x\"}}");
+            assertEquals(400, r.statusCode(), field + ": " + r.body());
+            assertTrue(r.body().contains("can't set " + field), r.body());
+        }
+        for (String value : List.of("2", "0", "1.5", "\"1\"", "[1]", "null"))
+            assertEquals(400, call("POST", "/api/song", "{\"model\": \"song:yue2-3b\", \"request\": {\"style\": \"s\", \"synth_batch_size\": " + value + "}}").statusCode(), value);
+        assertEquals(400, call("POST", "/api/song", "{\"model\": \"song:yue2-3b\", \"request\": {\"style\": \"s\", \"adapters\": [{\"name\": \"a\"}]}}").statusCode());
+        assertEquals(200, call("POST", "/api/song", "{\"model\": \"song:acestep-turbo\", \"request\": {\"caption\": \"c\", \"adapter\": \"\", \"adapter_scale\": 1.0,"
+                + "\"synth_model\": \"\", \"lm_model\": \"\", \"vae\": \"\", \"lm_batch_size\": 1, \"synth_batch_size\": 1}}").statusCode());
+        // what the engine's own request, sent back, holds
+        assertEquals(200, call("POST", "/api/song", "{\"model\": \"song:yue2-3b\", \"request\": {\"style\": \"s\", \"lm_batch_size\": 1,"
+                + "\"synth_batch_size\": 1, \"adapters\": [], \"mp3_bitrate\": 128, \"abc_sampling\": {\"top_k\": 5}, \"semantic_sampling\": {\"temperature\": 1}}}").statusCode());
+        for (String field : List.of("adapters", "lm_batch_size", "synth_batch_size", "caption"))
+            assertEquals(400, call("POST", "/api/song", "{\"model\": \"song:yue2-3b\", \"request\": {\"style\": \"s\", \"" + field + "\": 2}}").statusCode(), field);
+    }
+
+    /** The requests the examples send are ones Studio would take. */
+    @Test void theExamplesSongRequestsSetNothingElse() throws Exception {
+        Path root = Path.of(System.getProperty("user.dir"));
+        while (!Files.exists(root.resolve("settings.gradle"))) root = root.getParent();
+        Path requests = root.resolve("fornax-examples/src/main/resources/requests");
+        assertTrue(StudioServer.ACE_FIELDS.containsAll(Json.object(Files.readString(requests.resolve("acestep-rusty.json"))).keySet()));
+        assertTrue(StudioServer.YUE2_FIELDS.containsAll(Json.object(Files.readString(requests.resolve("yue2-rusty.json"))).keySet()));
+    }
+
+    /** On both sides of the limit, declared and in chunks. Over it, nothing but the limit (and one byte) is read. */
+    @Test void aBodyOverTheLimitIsRefused() throws Exception {
+        for (boolean chunked : new boolean[] {false, true})
+            for (int over : new int[] {0, 1}) {
+                byte[] json = "{\"id\": \"nothing\"}".getBytes();
+                long length = StudioServer.MAX_BODY_BYTES + over;
+                var body = HttpRequest.BodyPublishers.ofInputStream(() -> new java.io.SequenceInputStream(new java.io.ByteArrayInputStream(json),
+                        new java.io.InputStream() {   // then spaces, made as they are read
+                            long left = length - json.length;
+                            @Override public int read() { return left-- > 0 ? ' ' : -1; }
+                        }));
+                var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/api/models/pull/cancel"))
+                        .POST(chunked ? body : HttpRequest.BodyPublishers.fromPublisher(body, length)).build();
+                // one declared too long is refused unread, so past the drain a client still sending it can lose the 413 to the reset
+                int tries = over == 1 && !chunked ? 10 : 1;
+                HttpResponse<String> r = null;
+                while (r == null) {
+                    tries--;
+                    try { r = client.send(request, HttpResponse.BodyHandlers.ofString()); }
+                    catch (java.io.IOException reset) { if (tries == 0) throw reset; }
+                }
+                String what = "chunked " + chunked + ", over by " + over + ": " + r.body();
+                assertEquals(over == 0 ? 400 : 413, r.statusCode(), what);
+                assertTrue(r.body().contains(over == 0 ? "no model set named nothing" : "larger than 64 MB"), what);
+            }
     }
 
     @Test void yue2SongTakesItsOwnRequestAndKeepsTheScore() throws Exception {
@@ -241,6 +531,127 @@ class StudioServerTest {
         }
     }
 
+    @Test void aFirstFrameOfAnySizeIsMadeTheClips() throws Exception {
+        var square = new java.awt.image.BufferedImage(1024, 1024, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        var one = server.keyframe(square, 672, 448, false);
+        assertEquals("672x448", one.getWidth() + "x" + one.getHeight());
+        var two = server.keyframe(square, 672, 448, true);
+        assertEquals("1344x896", two.getWidth() + "x" + two.getHeight(), "the refine's, which is twice the draft's");
+        // LTX's sizes are multiples of 32: the engine rounds others, halves up, and would scale a frame that isn't.
+        var odd = server.keyframe(square, 144, 272, false);
+        assertEquals("160x288", odd.getWidth() + "x" + odd.getHeight());
+        odd = server.keyframe(square, 144, 272, true);
+        assertEquals("320x576", odd.getWidth() + "x" + odd.getHeight());
+        var out = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(500, 60, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", out);
+        var r = call("POST", "/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"x\", \"image\": \""
+                + java.util.Base64.getEncoder().encodeToString(out.toByteArray()) + "\"}");
+        assertEquals(400, r.statusCode());
+        assertTrue(r.body().contains("too small"), r.body());
+    }
+
+    /** The stub, as the engine would not, fails on a first frame of another size. */
+    @Test void theEngineHasTheFirstFrameAtItsOwnSize() throws Exception {
+        assumeTrue(hasFfmpeg(), "no ffmpeg on the PATH");
+        for (boolean twoStage : new boolean[]{false, true}) {
+            String s = call("POST", "/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"x\", \"width\": 144,"
+                    + "\"height\": 128, \"frames\": 9, \"fps\": 8, \"steps\": 1, \"twoStage\": " + twoStage
+                    + ", \"image\": \"" + pngDataUrl(300, 200) + "\"}").body();
+            assertEquals(9L, event(s, "done").get("frames"), s);
+        }
+    }
+
+    /** Two-stage's goes through H.264, as LTX was trained; one pass's doesn't. */
+    @Test void twoStagesFirstFrameIsCompressed() throws Exception {
+        assumeTrue(hasFfmpeg(), "no ffmpeg on the PATH");
+        var noise = new java.awt.image.BufferedImage(256, 256, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        var random = new java.util.Random(1);
+        for (int y = 0; y < 256; y++) for (int x = 0; x < 256; x++) noise.setRGB(x, y, random.nextInt(1 << 24));
+        assertEquals(noise.getRGB(100, 100), server.keyframe(noise, 256, 256, false).getRGB(100, 100));
+        var two = server.keyframe(noise, 128, 128, true);
+        int same = 0;
+        for (int x = 0; x < 256; x++) if (two.getRGB(x, 100) == noise.getRGB(x, 100)) same++;
+        assertTrue(same < 128, same + " of 256 pixels are as they were");
+    }
+
+    /** A phone's picture is turned before its size is looked at: 500x60 stored, 60x500 as it is seen. */
+    @Test void aPicturesExifOrientationIsApplied() throws Exception {
+        var out = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(500, 60, java.awt.image.BufferedImage.TYPE_INT_RGB), "jpg", out);
+        byte[] plain = out.toByteArray(), exif = KeyframeTest.jpeg(false, 6);
+        var turned = new java.io.ByteArrayOutputStream();
+        turned.write(plain, 0, 2);
+        turned.write(exif, 8, exif.length - 8);   // its EXIF segment alone
+        turned.write(plain, 2, plain.length - 2);
+        var r = call("POST", "/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"x\", \"image\": \""
+                + Base64.getEncoder().encodeToString(turned.toByteArray()) + "\"}");
+        assertEquals(400, r.statusCode());
+        assertTrue(r.body().contains("60x500"), r.body());
+    }
+
+    /** The dev model too, beside the distilled one. */
+    private void withDev() throws Exception {
+        put(dir.resolve("hub"), "Lightricks/LTX-2.5", "diffusion_models/ltx-2.5-22b-dev-transformer-comfy-int8-convrot.safetensors");
+    }
+
+    private HttpResponse<String> videoRefused(String model, String rest) throws Exception {
+        return call("POST", "/api/video", "{\"model\": \"video:ltx-2.5-" + model + "\", \"prompt\": \"x\", \"width\": 160, \"height\": 128,"
+                + " \"frames\": 9" + rest + "}");
+    }
+
+    @Test void devHasNoTwoStageRecipe() throws Exception {
+        withDev();
+        var r = videoRefused("dev", ", \"twoStage\": true");
+        assertEquals(400, r.statusCode());
+        assertTrue(r.body().contains("no two-stage recipe"), r.body());
+        assertEquals(false, ((Map<?, ?>) model("video:ltx-2.5-dev").get("defaults")).get("twoStage"));
+        assertEquals(true, ((Map<?, ?>) model("video:ltx-2.5-distilled").get("defaults")).get("twoStage"));
+    }
+
+    @Test void devIsOnePassByDefault() throws Exception {
+        assumeTrue(hasFfmpeg(), "no ffmpeg on the PATH");
+        withDev();
+        String s = videoRefused("dev", ", \"seed\": 3").body();
+        assertEquals(20L, event(s, "progress").get("steps"));   // what reached the engine
+        assertEquals(1L, event(s, "progress").get("stages"));
+        var done = event(s, "done");
+        assertEquals(false, done.get("twoStage"));
+        assertEquals(160L, done.get("width"));   // not refined to twice it
+        assertEquals(20L, done.get("steps"));
+        assertEquals(3.0, done.get("cfg"));
+    }
+
+    @Test void theDistilledModelsGuidanceIsOne() throws Exception {
+        for (String cfg : List.of("3", "1.5", "0")) {
+            var r = videoRefused("distilled", ", \"cfg\": " + cfg);
+            assertEquals(400, r.statusCode(), cfg);
+            assertTrue(r.body().contains("guidance"), r.body());
+        }
+        assumeTrue(hasFfmpeg(), "no ffmpeg on the PATH");
+        var done = event(videoRefused("distilled", ", \"cfg\": 1, \"twoStage\": false").body(), "done");
+        assertEquals(1.0, done.get("cfg"));
+        assertEquals(160L, done.get("width"));
+    }
+
+    /** What Studio's window sends for each model, and the one it sent for dev before it knew. */
+    @Test void theWindowsRequestsForEachRecipe() throws Exception {
+        withDev();
+        for (String audio : List.of("true", "false")) {
+            var old = videoRefused("dev", ", \"cfg\": 3, \"twoStage\": true, \"audio\": " + audio);
+            assertEquals(400, old.statusCode());
+            assertTrue(old.body().contains("distilled model"), old.body());   // what to use instead
+            assertEquals(400, videoRefused("distilled", ", \"cfg\": 3, \"twoStage\": false, \"audio\": " + audio).statusCode());
+        }
+        assumeTrue(hasFfmpeg(), "no ffmpeg on the PATH");
+        var two = event(videoRefused("distilled", ", \"cfg\": 1, \"twoStage\": true").body(), "done");
+        assertEquals(true, two.get("twoStage"));
+        assertEquals(320L, two.get("width"));
+        String s = videoRefused("dev", ", \"cfg\": 2.5, \"steps\": 4, \"twoStage\": false, \"audio\": false").body();
+        assertEquals(4L, event(s, "progress").get("steps"));
+        assertEquals(2.5, event(s, "done").get("cfg"));   // only the distilled model's guidance is fixed
+        assertEquals(false, event(s, "done").get("audio"));
+    }
+
     @Test void videoWithoutAudioIsAModelOfItsOwn() throws Exception {
         assumeTrue(hasFfmpeg(), "no ffmpeg on the PATH");
         String s = call("POST", "/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"rain\", \"width\": 128,"
@@ -272,17 +683,205 @@ class StudioServerTest {
     }
 
     private Path stillPng() throws Exception {
-        var img = new java.awt.image.BufferedImage(64, 48, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        var img = new java.awt.image.BufferedImage(96, 64, java.awt.image.BufferedImage.TYPE_INT_RGB);
         Path p = dir.resolve("still.png");
         javax.imageio.ImageIO.write(img, "png", p.toFile());
         return p;
     }
 
     private static String pngDataUrl(int w, int h) throws Exception {
-        var img = new java.awt.image.BufferedImage(w, h, java.awt.image.BufferedImage.TYPE_INT_RGB);
-        var out = new java.io.ByteArrayOutputStream();
-        javax.imageio.ImageIO.write(img, "png", out);
-        return "data:image/png;base64," + java.util.Base64.getEncoder().encodeToString(out.toByteArray());
+        return dataUrl(new java.awt.image.BufferedImage(w, h, java.awt.image.BufferedImage.TYPE_INT_RGB));
+    }
+
+    /** seconds of silence at 16 kHz, mono, as a WAV data: URL. */
+    private static String wavDataUrl(double seconds) {
+        byte[] wav = Audio.ofMono(new float[(int) (seconds * 16000)], 16000).wav();
+        return "data:audio/wav;base64," + Base64.getEncoder().encodeToString(wav);
+    }
+
+    @Test void whisperTranscribesWithWordTimesWhenAsked() throws Exception {
+        var whisper = model("transcription:whisper-large-v3-turbo");
+        assertEquals("transcription", whisper.get("kind"));
+        assertEquals("whisper.cpp", whisper.get("engine"));
+        assertEquals(true, whisper.get("available"));
+        assertEquals(Map.of("words", true, "fast", false), whisper.get("defaults"));
+        String s = call("POST", "/api/transcribe", "{\"model\": \"transcription:whisper-large-v3-turbo\", \"audio\": \""
+                + wavDataUrl(2) + "\", \"language\": \"de\", \"words\": true}").body();
+        assertEquals("generating", event(s, "status").get("state"));
+        assertEquals(100L, event(s, "progress").get("percent"));
+        var done = event(s, "done");
+        assertEquals("(stub) 2.0 seconds of audio.", done.get("text"));
+        assertEquals("de", done.get("language"));
+        assertEquals(2.0, done.get("audioSeconds"));
+        assertEquals(true, done.get("stub"));
+        assertTrue(Json.dbl(done, "realtime", 0) > 0, done.toString());
+        @SuppressWarnings("unchecked") var first = (Map<String, Object>) Json.list(done, "words").getFirst();
+        assertEquals("(stub)", first.get("text"));   // stripped of whisper's leading space
+        assertEquals(0.0, first.get("start"));
+        assertEquals(1.0, first.get("end"));
+        // without words asked for, none are sent, and the language is detected
+        var plain = event(call("POST", "/api/transcribe", "{\"model\": \"transcription:whisper-large-v3-turbo\", \"audio\": \""
+                + wavDataUrl(1) + "\", \"language\": \"auto\"}").body(), "done");
+        assertNull(plain.get("words"));
+        assertEquals("en", plain.get("language"));
+    }
+
+    @Test void qwen3AsrIsFastAndTextOnlyAndRefusesWordsAndALanguage() throws Exception {
+        var asr = model("transcription:qwen3-asr-0.6b");
+        assertEquals(Map.of("words", false, "fast", true), asr.get("defaults"));
+        assertEquals("llama.cpp", asr.get("engine"));
+        assertEquals(false, model("transcription:qwen3-asr-1.7b").get("available"));
+        String audio = "\"audio\": \"" + wavDataUrl(1) + "\"";
+        var words = call("POST", "/api/transcribe", "{\"model\": \"transcription:qwen3-asr-0.6b\", " + audio + ", \"words\": true}");
+        assertEquals(400, words.statusCode());
+        assertTrue(words.body().contains("Qwen3-ASR 0.6B gives text only, with no word times: choose a Whisper model for them"), words.body());
+        var language = call("POST", "/api/transcribe", "{\"model\": \"transcription:qwen3-asr-0.6b\", " + audio + ", \"language\": \"de\"}");
+        assertEquals(400, language.statusCode());
+        assertTrue(language.body().contains("detects the language itself"), language.body());
+        assertEquals(false, model("transcription:qwen3-asr-0.6b").get("loaded"));   // refused before it loads
+        var done = event(call("POST", "/api/transcribe", "{\"model\": \"transcription:qwen3-asr-0.6b\", " + audio
+                + ", \"language\": \"auto\", \"words\": false}").body(), "done");
+        assertEquals("(stub) 1.0 seconds of audio.", done.get("text"));
+        assertNull(done.get("language"));
+        assertNull(done.get("words"));
+    }
+
+    @Test void longAudioIsHeardInPiecesByQwen3Asr() throws Exception {
+        String s = call("POST", "/api/transcribe", "{\"model\": \"transcription:qwen3-asr-0.6b\", \"audio\": \""
+                + wavDataUrl(500) + "\"}").body();   // over two 240 s pieces: cut twice
+        var percents = java.util.Arrays.stream(s.split("\n\n")).filter(b -> b.startsWith("event: progress\n"))
+                .map(b -> Json.object(b.substring(b.indexOf("data: ") + 6)).get("percent")).toList();
+        assertEquals(List.of(33L, 66L, 100L), percents);
+        String text = (String) event(s, "done").get("text");
+        assertEquals(3, text.split("\\(stub\\)").length - 1, text);
+        assertEquals(false, event(s, "done").get("cutShort"));
+    }
+
+    @Test void cutShortIsWhenAnyPieceOfQwen3AsrsMayBe() throws Exception {
+        // 500 s is three pieces; the stub's takes every token when it starts at full scale: the first piece does, alone.
+        float[] pcm = new float[16000 * 500];
+        pcm[0] = 1;
+        String audio = "\"audio\": \"" + Base64.getEncoder().encodeToString(Audio.ofMono(pcm, 16000).wav()) + "\"}";
+        assertEquals(true, event(call("POST", "/api/transcribe", "{\"model\": \"transcription:qwen3-asr-0.6b\", " + audio).body(), "done")
+                .get("cutShort"));
+        // Whisper never, of audio that Qwen3-ASR's is
+        audio = "\"audio\": \"" + Base64.getEncoder().encodeToString(Audio.ofMono(new float[]{1, 0, 0, 0}, 16000).wav()) + "\"}";
+        assertEquals(false, event(call("POST", "/api/transcribe", "{\"model\": \"transcription:whisper-large-v3-turbo\", " + audio).body(), "done")
+                .get("cutShort"));
+    }
+
+    @Test void audioTooShortToHearIsTheEmptyTextFromQwen3AsrWithoutLoadingIt() throws Exception {
+        String s = call("POST", "/api/transcribe", "{\"model\": \"transcription:qwen3-asr-0.6b\", \"audio\": \""
+                + wavDataUrl(0.05) + "\"}").body();
+        var done = event(s, "done");
+        assertEquals("", done.get("text"));
+        assertNull(done.get("realtime"));
+        assertEquals(false, done.get("cutShort"));
+        assertFalse(s.contains("\"loading\""), s);
+        assertEquals(false, model("transcription:qwen3-asr-0.6b").get("loaded"));
+        // Whisper pads it, and is asked
+        assertEquals("(stub) 0.1 seconds of audio.", event(call("POST", "/api/transcribe",
+                "{\"model\": \"transcription:whisper-large-v3-turbo\", \"audio\": \"" + wavDataUrl(0.06) + "\"}").body(), "done").get("text"));
+    }
+
+    @Test void transcribeRefusesWhatIsntAWavOrNotATranscriptionModel() throws Exception {
+        var notWav = call("POST", "/api/transcribe", "{\"model\": \"transcription:whisper-large-v3-turbo\", \"audio\": \"aGVsbG8=\"}");
+        assertEquals(400, notWav.statusCode());
+        assertTrue(notWav.body().contains("ffmpeg"), notWav.body());
+        var none = call("POST", "/api/transcribe", "{\"model\": \"transcription:whisper-large-v3-turbo\"}");
+        assertEquals(400, none.statusCode());
+        assertTrue(none.body().contains("no audio"), none.body());
+        var slow = Audio.ofMono(new float[10], 1000).wav();
+        var rate = call("POST", "/api/transcribe", "{\"model\": \"transcription:whisper-large-v3-turbo\", \"audio\": \""
+                + Base64.getEncoder().encodeToString(slow) + "\"}");
+        assertEquals(400, rate.statusCode());
+        assertTrue(rate.body().contains("sample rate must be from 8000"), rate.body());
+        var fast = call("POST", "/api/transcribe", "{\"model\": \"transcription:whisper-large-v3-turbo\", \"audio\": \""
+                + Base64.getEncoder().encodeToString(Audio.ofMono(new float[10], 384_001).wav()) + "\"}");
+        assertEquals(400, fast.statusCode());
+        assertTrue(fast.body().contains("not 384001"), fast.body());
+        var notBase64 = call("POST", "/api/transcribe", "{\"model\": \"transcription:whisper-large-v3-turbo\", \"audio\": \"A\"}");
+        assertEquals(400, notBase64.statusCode());
+        assertTrue(notBase64.body().contains("the audio is not base64"), notBase64.body());
+        var chat = call("POST", "/api/transcribe", "{\"model\": \"chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf\", \"audio\": \""
+                + wavDataUrl(1) + "\"}");
+        assertEquals(400, chat.statusCode());
+        assertTrue(chat.body().contains("not a transcription model"), chat.body());
+    }
+
+    @Test void aTranscriptionThatFailsIsAnErrorEvent() throws Exception {
+        studio.close();   // its pool then refuses to load anything
+        var r = call("POST", "/api/transcribe", "{\"model\": \"transcription:whisper-large-v3-turbo\", \"audio\": \"" + wavDataUrl(0.2) + "\"}");
+        assertEquals(200, r.statusCode());
+        assertNotNull(event(r.body(), "error").get("message"));
+        assertFalse(r.body().contains("event: done"), r.body());
+    }
+
+    @Test void aTranscribeRequestOverItsLimitIsA413() throws Exception {
+        server.maxTranscribeBytes = 1 << 10;
+        String whisper = "{\"model\": \"transcription:whisper-large-v3-turbo\", \"audio\": \"" + wavDataUrl(0.2) + "\"}";
+        var declared = call("POST", "/api/transcribe", whisper);
+        assertEquals(413, declared.statusCode(), declared.body());
+        // with no length declared, as it is read
+        var chunked = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/api/transcribe"))
+                .timeout(Duration.ofSeconds(20)).POST(HttpRequest.BodyPublishers.ofInputStream(
+                        () -> new java.io.ByteArrayInputStream(whisper.getBytes()))).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(413, chunked.statusCode(), chunked.body());
+        assertEquals(false, model("transcription:whisper-large-v3-turbo").get("loaded"));
+        server.maxTranscribeBytes = whisper.length();   // at the limit, taken
+        assertEquals(200, call("POST", "/api/transcribe", whisper).statusCode());
+    }
+
+    /** Past the drain the 413 closes the connection (a caller still sending may see a reset), and the server goes on. */
+    @Test void aTranscribeRequestFarOverItsLimitLeavesTheServerFit() throws Exception {
+        server.maxTranscribeBytes = 1 << 10;
+        int length = StudioServer.DRAIN_BYTES * 4;
+        for (boolean chunked : new boolean[]{false, true}) {
+            int refused = 0;
+            for (int i = 0; i < 10; i++) {
+                var reply = new java.io.ByteArrayOutputStream();   // kept when a reset follows it
+                try (var socket = new java.net.Socket("127.0.0.1", server.port())) {
+                    socket.setSoTimeout(5000);
+                    var out = socket.getOutputStream();
+                    out.write(("POST /api/transcribe HTTP/1.1\r\nHost: 127.0.0.1:" + server.port() + "\r\n"
+                            + (chunked ? "Transfer-Encoding: chunked\r\n\r\n" + Integer.toHexString(length) + "\r\n"
+                            : "Content-Length: " + length + "\r\n\r\n")).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    out.write(new byte[length]);
+                    if (chunked) out.write("\r\n0\r\n\r\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    for (int c; (c = socket.getInputStream().read()) != -1; ) reply.write(c);   // to its close: not kept open
+                } catch (java.net.SocketException reset) { /* accepted past the drain; a timeout is not */ }
+                String r = reply.toString(java.nio.charset.StandardCharsets.UTF_8);
+                if (r.isEmpty()) continue;   // the reset came first
+                assertTrue(r.startsWith("HTTP/1.1 413"), r);
+                assertTrue(r.toLowerCase(java.util.Locale.ROOT).contains("\r\nconnection: close"), r);
+                refused++;
+            }
+            assertTrue(refused > 0, "the 413 arrived at least once in 10, chunked " + chunked);
+        }
+        server.maxTranscribeBytes = StudioServer.MAX_TRANSCRIBE_BYTES;
+        assertEquals(200, call("POST", "/api/transcribe", "{\"model\": \"transcription:whisper-large-v3-turbo\", \"audio\": \""
+                + wavDataUrl(0.2) + "\"}").statusCode());
+    }
+
+    @Test void aPageThatLeavesStopsTheTranscription() throws Exception {
+        // The stub hears 100 s of audio in ten steps of a second each, unless the page going stops it.
+        String body = "{\"model\": \"transcription:whisper-large-v3-turbo\", \"audio\": \"" + wavDataUrl(100) + "\"}";
+        try (var socket = new java.net.Socket("127.0.0.1", server.port())) {
+            byte[] b = body.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            socket.getOutputStream().write(("POST /api/transcribe HTTP/1.1\r\nHost: 127.0.0.1:" + server.port() + "\r\nContent-Type: application/json\r\n"
+                    + "Content-Length: " + b.length + "\r\n\r\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            socket.getOutputStream().write(b);
+            var in = new java.io.BufferedReader(new java.io.InputStreamReader(socket.getInputStream(), java.nio.charset.StandardCharsets.UTF_8));
+            String line;
+            while ((line = in.readLine()) != null && !line.equals("event: progress")) {}
+            assertNotNull(line, "no progress: the transcription never started");
+        }
+        // The model is free again within moments, not when the abandoned transcription would have ended.
+        long t0 = System.nanoTime();
+        var done = event(call("POST", "/api/transcribe", "{\"model\": \"transcription:whisper-large-v3-turbo\", \"audio\": \""
+                + wavDataUrl(1) + "\"}").body(), "done");
+        assertEquals("(stub) 1.0 seconds of audio.", done.get("text"));
+        assertTrue(System.nanoTime() - t0 < 5_000_000_000L, "waited " + (System.nanoTime() - t0) / 1e9 + " s for the abandoned transcription");
     }
 
     @Test void inspectStreamsAReplyAboutTheImage() throws Exception {
@@ -356,7 +955,8 @@ class StudioServerTest {
 
     @Test void anOcrModelWithASchemaAndNothingToFillItIsRefused() throws Exception {
         var qwen = LlamaModel.Weights.QWEN3_VL_4B;
-        Files.delete(dir.resolve("hub").resolve("models--" + qwen.repo.replace("/", "--")).resolve("snapshots/abc").resolve(qwen.modelFile));
+        Files.delete(dir.resolve("hub").resolve("models--" + qwen.repo.replace("/", "--")).resolve("snapshots")
+                .resolve(CatalogTest.pinned(qwen.repo, qwen.modelFile, "abc")).resolve(qwen.modelFile));
         var r = call("POST", "/api/inspect", "{\"model\": \"vision:paddleocr-vl\", \"prompt\": \"OCR:\","
                 + "\"schema\": {\"type\": \"object\"}, \"image\": \"" + pngDataUrl(8, 8) + "\"}");
         assertEquals(400, r.statusCode());

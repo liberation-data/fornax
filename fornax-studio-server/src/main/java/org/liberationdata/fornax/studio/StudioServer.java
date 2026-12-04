@@ -2,8 +2,11 @@ package org.liberationdata.fornax.studio;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.NativeLibrary;
 import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.llama.LlamaModel;
+import org.liberationdata.fornax.llama.SpeechRecognition;
 import org.liberationdata.fornax.sd.DiffusionModel;
 
 import javax.imageio.ImageIO;
@@ -15,33 +18,38 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeSet;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
  * The backend Fornax Studio (the desktop app) starts: Fornax's engines behind a small HTTP API on localhost, JDK only.
  *
  * <pre>
- * GET  /api/health                 {"ok": true, ...}
+ * GET  /api/health                 {"ok": true, "fornaxVersion", "gpuBackend", ...}; those two null when not known (yet)
  * GET  /api/models                 the catalogue, what is loaded, and the memory in use
  * POST /api/models/load   {id}     loads a model into the pool
  * POST /api/models/unload {id}     unloads it ({"id": "*"} unloads every model not in use)
  * POST /api/chat                   streams a reply (server-sent events: status, token, done | error)
  * POST /api/chat/tools             the tool-calling demo through chatJson (status, token, assistant, tool, done | error)
- * POST /api/image                  generates an image (status, progress, done | error)
+ * POST /api/image                  generates an image, from reference images too (status, progress, done | error)
  * POST /api/song                   generates a song, with ACE-Step or YuE2 (status, done | error)
  * POST /api/video                  generates a video clip with sound, with LTX-2.5 (status, progress, done | error)
  * POST /api/inspect                asks a vision model about an image, free text or to a JSON schema (status, token, done | error)
+ * POST /api/transcribe             speech to text from a WAV, with Whisper or Qwen3-ASR (status, progress, done | error)
  * GET  /api/outputs/{file}         an image, song or video made, from the studio's home
  * GET  /api/catalogue              Fornax's model sets: what of each is on disk, licence, gated, downloading
  * POST /api/models/plan  {id, token?}   what getting one would download, and the free disk ({@link Pulls#plan}); 403 (reason, termsUrl) for a gated repo, 502 for another answer from the Hub
@@ -77,6 +85,12 @@ public final class StudioServer {
     private final HttpServer http;
     private final String ffmpeg;
     private final Pulls pulls;
+    /**
+     * What health says the engines are built for. Read in the background, and null until then: the app waits for health
+     * at its start, and reading a hundred megabytes of libraries can take more than a second.
+     * If that fails, health answers all the same, with null.
+     */
+    private final CompletableFuture<String> gpuBackend = new CompletableFuture<>();
     /** The secret every request but health must carry, or null for none ({@code FORNAX_STUDIO_SECRET}). */
     private final byte[] secret;
     static final String SECRET_HEADER = "X-Fornax-Studio-Secret";
@@ -118,6 +132,7 @@ public final class StudioServer {
         route("/api/song", "POST", this::song);
         route("/api/video", "POST", this::video);
         route("/api/inspect", "POST", this::inspect);
+        route("/api/transcribe", "POST", this::transcribe);
         http.createContext("/api/outputs/", ex -> handle(ex, "GET", this::output));
         route("/api/catalogue", "GET", ex -> json(ex, 200, Json.obj("models", pulls.catalogue())));
         route("/api/models/plan", "POST", ex -> {
@@ -141,7 +156,13 @@ public final class StudioServer {
 
     int port() { return http.getAddress().getPort(); }
 
-    void start() { http.start(); }
+    void start() { start(() -> gpuBackend(List.of("fornax_llama", "stable-diffusion"))); }
+
+    /** backend: what reads the {@code gpuBackend} health gives (a test's own). */
+    void start(Supplier<String> backend) {
+        gpuBackend.completeAsync(backend);
+        http.start();
+    }
 
     void stop() {
         http.stop(0);
@@ -194,7 +215,24 @@ public final class StudioServer {
         json(ex, 200, Json.obj("ok", true, "name", "fornax-studio-server", "java", Runtime.version().toString(),
                 "fornaxLibraryPath", System.getProperty("fornax.library.path", System.getenv("FORNAX_LIBRARY_PATH")),
                 "cacheRoot", studio.catalog().root().toString(), "stubs", studio.stubs().stream().map(Enum::name).sorted().toList(),
-                "ffmpeg", ffmpeg));
+                "ffmpeg", ffmpeg, "fornaxVersion", StudioServer.class.getPackage().getImplementationVersion(),
+                "gpuBackend", gpuBackend.exceptionally(e -> null).getNow(null)));
+    }
+
+    /**
+     * The GPU runtimes these libraries are built for ("Vulkan", or "HIP (ROCm), Vulkan"), or null when none is found: CPU
+     * builds, or libraries that can't be read, or that come from a natives jar ({@link NativeLibrary#locate}).
+     */
+    static String gpuBackend(List<String> libraries) {
+        var found = new TreeSet<String>();
+        for (String name : libraries) {
+            try {
+                NativeLibrary.locate(name).flatMap(NativeLibrary::gpuRuntime).ifPresent(found::add);
+            } catch (UnsatisfiedLinkError | InvalidPathException e) {
+                // A relative path, or no path at all, which loading refuses too: what it is built for isn't known.
+            }
+        }
+        return found.isEmpty() ? null : String.join(", ", found);
     }
 
     private void load(HttpExchange ex) throws IOException {
@@ -323,14 +361,24 @@ public final class StudioServer {
         }
     }
 
-    /** {"model", "prompt", "width", "height", "steps", "cfg", "seed"}: the preset's defaults for those left out. */
+    /**
+     * {"model", "prompt", "width", "height", "steps", "cfg", "seed", "image"}: the preset's defaults for those left out.
+     * {@code image} is the reference images, as OpenAI's images-edit request has them beside its prompt: one data: URL, or
+     * a list of up to {@link #MAX_REF_IMAGES}. A model that edits a picture needs one, and one that takes none refuses them
+     * (the preset's "refImages" default says which). An empty string, alone or in the list, is none. Without a width and
+     * height, an edit is the first reference's size ({@link #refSide}).
+     */
     private void image(HttpExchange ex) throws IOException {
         Map<String, Object> req = body(ex);
         var m = studio.model(Json.str(req, "model", ""), Catalog.Kind.image);
         var d = m.defaults();
         String prompt = Json.str(req, "prompt", "").trim();
         if (prompt.isEmpty()) throw new IllegalArgumentException("no prompt");
-        int width = (int) Json.num(req, "width", Json.num(d, "width", 768)), height = (int) Json.num(req, "height", Json.num(d, "height", 768));
+        List<BufferedImage> refs = refImages(req, m);
+        // without a size, an edit is the first reference's, as fornax image --ref has it
+        BufferedImage first = refs.isEmpty() || req.containsKey("width") || req.containsKey("height") ? null : refs.get(0);
+        int width = first != null ? refSide(first.getWidth()) : (int) Json.num(req, "width", Json.num(d, "width", 768));
+        int height = first != null ? refSide(first.getHeight()) : (int) Json.num(req, "height", Json.num(d, "height", 768));
         int steps = (int) Json.num(req, "steps", Json.num(d, "steps", 20));
         double cfg = Json.dbl(req, "cfg", Json.dbl(d, "cfg", 4.0));
         long seed = Json.num(req, "seed", -1);
@@ -338,7 +386,7 @@ public final class StudioServer {
         if (width % 16 != 0 || height % 16 != 0 || width < 256 || height < 256 || width > 2048 || height > 2048) {
             throw new IllegalArgumentException("width and height are multiples of 16, from 256 to 2048");
         }
-        var request = new DiffusionModel.Request(prompt, width, height, steps, cfg, seed);
+        var request = new DiffusionModel.Request(prompt, width, height, steps, cfg, seed).withRefImages(refs);
 
         try (var sse = new Sse(ex)) {
             try (var lease = leaseSaying(sse, m, Engines.Painter.class)) {
@@ -349,11 +397,67 @@ public final class StudioServer {
                 ImageIO.write(img, "png", studio.outputs().resolve(name).toFile());
                 sse.send("done", Json.obj("url", "/api/outputs/" + name, "file", studio.outputs().resolve(name).toString(),
                         "width", width, "height", height, "steps", steps, "cfg", cfg, "seed", seed, "seconds", seconds,
-                        "secondsPerStep", seconds / Math.max(1, steps), "stub", studio.stubbed(Catalog.Kind.image)));
+                        "secondsPerStep", seconds / Math.max(1, steps), "refImages", refs.size(), "stub", studio.stubbed(Catalog.Kind.image)));
             } catch (RuntimeException | LinkageError e) {
                 sse.send("error", Json.obj("message", message(e)));
             }
         }
+    }
+
+    /** The most reference images an image request may send. */
+    static final int MAX_REF_IMAGES = 4;
+    /** A reference image's longest side as the engine gets it: a larger one is scaled down, keeping its shape. */
+    static final int REF_IMAGE_MAX_SIDE = 2048;
+
+    /** A side of an image sized from a reference: rounded down to a multiple of 16, from 256 to 2048. */
+    static int refSide(int side) { return Math.clamp(side / 16 * 16, 256, 2048); }
+
+    /**
+     * An image request's reference images ({@code image}), checked against what the model takes, before any is decoded. An
+     * empty string is none, alone or in a list.
+     */
+    private static List<BufferedImage> refImages(Map<String, Object> req, Catalog.Model m) throws IOException {
+        Object sent = req.get("image");   // "" is none, as the video request's first frame
+        if (sent != null && !(sent instanceof String) && !(sent instanceof List))
+            throw new IllegalArgumentException("image is a data: URL or a list of them");
+        List<Object> given = (sent instanceof String one ? List.<Object>of(one) : Json.list(req, "image")).stream()
+                .filter(o -> !(o instanceof String s && s.isBlank())).toList();
+        String takes = Json.str(m.defaults(), "refImages", "");
+        if (given.isEmpty() && takes.equals("required"))
+            throw new IllegalArgumentException(m.name() + " edits an image: add a reference image");
+        if (!given.isEmpty() && takes.isEmpty()) throw new IllegalArgumentException(m.name() + " takes no reference image");
+        if (given.size() > MAX_REF_IMAGES) throw new IllegalArgumentException("at most " + MAX_REF_IMAGES + " reference images");
+        List<BufferedImage> refs = new ArrayList<>();
+        for (Object data : given) {
+            BufferedImage img = data instanceof String s ? image(s) : null;
+            if (img == null) throw new IllegalArgumentException("a reference image is empty or not a data: URL");
+            refs.add(fit(img, REF_IMAGE_MAX_SIDE));
+        }
+        return refs;
+    }
+
+    /**
+     * What a song request sent as it is may set: what the music is and how it is sampled. Not what the engine runs or
+     * how much of it (its models, adapters and batch sizes above 1), which are the server's to choose. An engine's own
+     * request, which Studio shows for copying, sets nothing else.
+     */
+    static final Set<String> ACE_FIELDS = Set.of("caption", "lyrics", "bpm", "duration", "keyscale", "timesignature", "vocal_language",
+            "seed", "lm_seed", "inference_steps", "guidance_scale", "shift", "solver", "stork_substeps", "lm_mode", "lm_cfg_scale",
+            "lm_negative_prompt", "lm_temperature", "lm_top_k", "lm_top_p", "task_type", "track", "audio_codes", "audio_cover_strength",
+            "cover_noise_strength", "repainting_start", "repainting_end", "custom_timesteps", "use_cot_caption", "dcw_mode", "dcw_scaler",
+            "dcw_high_scaler", "latent_rescale", "latent_shift", "peak_clip", "mp3_bitrate", "output_format");
+    /** {@link #ACE_FIELDS}, for YuE2. */
+    static final Set<String> YUE2_FIELDS = Set.of("style", "lyrics", "duration", "seed", "lm_seed", "steps", "cfg_scale", "cot", "abc",
+            "semantic_tokens", "source_tokens", "source_start", "source_end", "abc_sampling", "semantic_sampling", "peak_clip", "mp3_bitrate", "output_format");
+
+    /** A field not for a request to set, at the value an engine's own request has for it when nobody did. */
+    private static boolean setsNothing(String field, Object value) {
+        return switch (field) {
+            case "adapter", "synth_model", "lm_model", "vae" -> "".equals(value);
+            case "adapters" -> List.of().equals(value);
+            case "adapter_scale", "lm_batch_size", "synth_batch_size" -> value instanceof Number n && n.doubleValue() == 1;
+            default -> false;
+        };
     }
 
     /**
@@ -362,7 +466,7 @@ public final class StudioServer {
      * caption is its style (genre, voice, instruments, and the tempo and key in words), and only the lyrics, duration,
      * seed and steps go with it.
      */
-    @SuppressWarnings("unchecked")
+    @SuppressWarnings("unchecked")   // see ACE_FIELDS
     private void song(HttpExchange ex) throws IOException {
         Map<String, Object> req = body(ex);
         var m = studio.model(Json.str(req, "model", ""), Catalog.Kind.song);
@@ -371,6 +475,9 @@ public final class StudioServer {
         Map<String, Object> ace;
         if (req.get("request") instanceof Map<?, ?> given) {
             ace = (Map<String, Object>) given;
+            Set<String> fields = yue2 ? YUE2_FIELDS : ACE_FIELDS;
+            for (String f : ace.keySet())
+                if (!fields.contains(f) && !setsNothing(f, ace.get(f))) throw new IllegalArgumentException("the request can't set " + f + "; it can set: " + String.join(", ", new TreeSet<>(fields)));
         } else if (yue2) {
             String style = Json.str(req, "caption", "").trim();
             if (style.isEmpty()) throw new IllegalArgumentException("no style: describe the music");
@@ -425,8 +532,9 @@ public final class StudioServer {
     private static final float[] REFINE_SIGMAS = {0.85f, 0.725f, 0.4219f, 0.0f};
 
     /**
-     * {"model", "prompt", "image" (the first frame: a data: URL or base64 of a PNG or JPEG), "width", "height", "frames",
-     * "fps", "steps", "cfg", "seed", "audio" (true), "twoStage" (true), "strength"}: the preset's defaults for those left
+     * {"model", "prompt", "image" (the first frame: a data: URL or base64 of a PNG or JPEG, of any size: it is cropped about
+     * its centre to the clip's shape. Not one with a side under 64, or over 2.4 times the other), "width", "height",
+     * "frames", "fps", "steps", "cfg", "seed", "audio" (true), "twoStage" (the model's own), "strength"}: the preset's defaults for those left
      * out. Two-stage drafts at width x height with manual sigmas, upscales the latent x2 with the learned upscaler and
      * refines, so the clip is twice the size; otherwise one pass at width x height in steps. Without audio, the model is
      * loaded without its audio VAE.
@@ -441,7 +549,11 @@ public final class StudioServer {
         int frames = (int) Json.num(req, "frames", Json.num(d, "frames", 49)), fps = (int) Json.num(req, "fps", Json.num(d, "fps", 24));
         int steps = (int) Json.num(req, "steps", Json.num(d, "steps", 8));
         double cfg = Json.dbl(req, "cfg", Json.dbl(d, "cfg", 1.0));
-        boolean twoStage = Json.bool(req, "twoStage", true), audio = Json.bool(req, "audio", true);
+        boolean canTwoStage = Json.bool(d, "twoStage", true);
+        boolean twoStage = Json.bool(req, "twoStage", canTwoStage), audio = Json.bool(req, "audio", true);
+        if (twoStage && !canTwoStage) throw new IllegalArgumentException(m.name() + " has no two-stage recipe: the steps of two-stage are"
+                + " the distilled model's, and can leave this one unfinished. Use one pass (\"twoStage\": false), or the distilled model");
+        if (Json.bool(d, "cfgFixed", false) && cfg != 1) throw new IllegalArgumentException(m.name() + " is made for a guidance (cfg) of 1, and this is " + cfg);
         long seed = Json.num(req, "seed", -1);
         if (seed < 0) seed = (long) (Math.random() * Integer.MAX_VALUE);
         if (width % 16 != 0 || height % 16 != 0 || width < 128 || height < 128 || width > 1536 || height > 1536) {
@@ -465,8 +577,7 @@ public final class StudioServer {
             extra.put("vae_tiling.enabled", true);
         }
         var request = new DiffusionModel.VideoRequest(prompt, width, height, frames, fps, steps, cfg, seed).withExtra(extra);
-        // LTX was trained on compressed frames: the keyframe goes through H.264 at CRF 18 first, as LTXVPreprocess does.
-        if (first != null) request = request.withInitImage(twoStage ? Mp4.preprocess(first, 18, ffmpeg) : first);
+        if (first != null) request = request.withInitImage(keyframe(first, width, height, twoStage));
         var model = audio ? m : studio.silent(m);
 
         try (var sse = new Sse(ex)) {
@@ -599,6 +710,94 @@ public final class StudioServer {
         }
     }
 
+    /** The sample rates a WAV to transcribe may have, as FornaxServer takes: telephone audio's to studio audio's. */
+    static final int MIN_SAMPLE_RATE = 8000, MAX_SAMPLE_RATE = 384_000;
+
+    /**
+     * The largest transcribe request, refused with a 413: 128 MB, 96 MB of WAV once out of base64, which is about 50
+     * minutes of 16 kHz mono 16-bit (what the models hear) or 8 of 48 kHz stereo. It is held whole, then as floats.
+     */
+    static final long MAX_TRANSCRIBE_BYTES = 128L << 20;
+    /** {@link #MAX_TRANSCRIBE_BYTES}; a test lowers it. */
+    long maxTranscribeBytes = MAX_TRANSCRIBE_BYTES;
+
+    /**
+     * {"model", "audio" (a data: URL or base64 of a WAV, at any rate, mono or stereo), "language" (the one spoken, for
+     * Whisper; default, or "auto", detected), "words" (true: each word's start and end, for Whisper)}. A model whose
+     * "words" default is false (Qwen3-ASR) gives text alone, and a request for words or a language is refused before it
+     * loads, as fornax transcribe refuses them: it detects the language itself, and times nothing. It hears long audio
+     * in pieces cut at pauses ({@link SpeechRecognition}), and audio too short to hear anything in is the empty text,
+     * without loading it. Streams status, progress ({"percent"}), then done: "text", "language" (null from Qwen3-ASR),
+     * "words" (null unless asked for: [{"start", "end", "text", "probability"}], in seconds), "seconds" (transcribing,
+     * not loading), "audioSeconds", "realtime" (audio seconds per second taken; null when nothing was transcribed),
+     * "cutShort" (true when a piece Qwen3-ASR heard may be cut short; always false from Whisper) and "stub". A page
+     * that leaves stops it at its next progress (Whisper's, or Qwen3-ASR's next token). A request over
+     * {@link #MAX_TRANSCRIBE_BYTES} is a 413.
+     */
+    private void transcribe(HttpExchange ex) throws IOException {
+        Map<String, Object> req = body(ex, maxTranscribeBytes);
+        var m = studio.model(Json.str(req, "model", ""), Catalog.Kind.transcription);
+        boolean timed = Json.bool(m.defaults(), "words", true), words = Json.bool(req, "words", false);
+        String language = Json.str(req, "language", "").strip();
+        if (language.isEmpty() || language.equalsIgnoreCase("auto")) language = null;
+        if (words && !timed)
+            throw new IllegalArgumentException(m.name() + " gives text only, with no word times: choose a Whisper model for them");
+        if (language != null && !timed)
+            throw new IllegalArgumentException(m.name() + " detects the language itself: a language is for a Whisper model");
+        Audio audio = audio(Json.str(req, "audio", ""));
+        req.remove("audio");   // not held while it is transcribed
+        if (audio == null) throw new IllegalArgumentException("no audio");
+        String spoken = language;
+
+        try (var sse = new Sse(ex)) {
+            try {
+                Engines.Heard heard;
+                double seconds;
+                if (!timed && SpeechRecognition.tooShort(audio)) {
+                    heard = new Engines.Heard("", null, null, false);
+                    seconds = 0;
+                } else {
+                    try (var lease = leaseSaying(sse, m, Engines.Scribe.class)) {
+                        sse.send("status", Json.obj("state", "generating"));
+                        long t0 = System.nanoTime();
+                        heard = lease.model().transcribe(audio, spoken, percent -> sse.stream("progress", Json.obj("percent", (long) percent)));
+                        seconds = (System.nanoTime() - t0) / 1e9;
+                    }
+                }
+                List<Object> timings = null;
+                if (words && heard.words() != null) {
+                    timings = new ArrayList<>();
+                    for (var w : heard.words())
+                        timings.add(Json.obj("start", w.start(), "end", w.end(), "text", w.text().strip(), "probability", (double) w.probability()));
+                }
+                sse.send("done", Json.obj("text", heard.text(), "language", heard.language(), "words", timings, "seconds", seconds,
+                        "audioSeconds", audio.seconds(), "realtime", seconds > 0 ? audio.seconds() / seconds : null,
+                        "cutShort", heard.cutShort(), "stub", studio.stubbed(Catalog.Kind.transcription)));
+            } catch (RuntimeException | LinkageError e) {
+                sse.send("error", Json.obj("message", message(e)));
+            }
+        }
+    }
+
+    /** A WAV sent in a request, as a data: URL or bare base64 (null for none), at a rate from telephone's to studio's. */
+    private static Audio audio(String data) {
+        if (data.isBlank()) return null;
+        String b64 = data.startsWith("data:") ? data.substring(data.indexOf(',') + 1) : data;
+        byte[] bytes;
+        try { bytes = java.util.Base64.getMimeDecoder().decode(b64); }
+        catch (IllegalArgumentException e) { throw new IllegalArgumentException("the audio is not base64"); }
+        Audio audio;
+        try { audio = Audio.readWav(bytes); }
+        catch (IOException | RuntimeException e) {
+            throw new IllegalArgumentException("the audio is not a WAV (" + e.getMessage() + "); convert other formats first, e.g. ffmpeg -i in.mp3 in.wav");
+        }
+        // it is resampled to the model's 16 kHz, so a header's rate sizes the work: 1 Hz would be 16000 times the samples
+        if (audio.sampleRate() < MIN_SAMPLE_RATE || audio.sampleRate() > MAX_SAMPLE_RATE)
+            throw new IllegalArgumentException("the audio's sample rate must be from " + MIN_SAMPLE_RATE + " to " + MAX_SAMPLE_RATE
+                    + " Hz, not " + audio.sampleRate());
+        return audio;
+    }
+
     @SuppressWarnings("unchecked")
     private static String content(Map<String, Object> reply) {
         var message = reply.get("message") instanceof Map<?, ?> msg ? (Map<String, Object>) msg : Map.<String, Object>of();
@@ -630,27 +829,52 @@ public final class StudioServer {
     /** The most pixels an image sent in a request may have (a 64 MP photo is 8000 × 8000). */
     static final long MAX_IMAGE_PIXELS = 64_000_000L;
 
-    /** An image sent in a request, as a data: URL or bare base64 (null for none). */
+    /**
+     * The first frame as the engine gets it: at the clip's size, so that the engine scales nothing. Two-stage's is the
+     * refine's size, which the engine halves for the draft. LTX's sizes are multiples of 32, and the engine rounds others
+     * to them (halves up), so this does too.
+     */
+    BufferedImage keyframe(BufferedImage first, int width, int height, boolean twoStage) throws IOException {
+        width = (width + 16) / 32 * 32;
+        height = (height + 16) / 32 * 32;
+        if (!twoStage) return Keyframe.cover(first, width, height);
+        // LTX was trained on compressed frames: the keyframe goes through H.264 at CRF 18 first, as LTXVPreprocess does.
+        return Mp4.preprocess(Keyframe.cover(first, width * 2, height * 2), 18, ffmpeg);
+    }
+
+    /**
+     * An image sent in a request, as a data: URL or bare base64 (null for none): a PNG or JPEG of 8 bits a channel, at most
+     * {@link #MAX_IMAGE_PIXELS}. Its header is checked before it is decoded, so that a small file can't claim a raster large
+     * enough to exhaust the heap that holds the models; one that can't be read (cut short, damaged, or a kind of JPEG Java
+     * doesn't decode) is the request's fault, and refused in fixed words.
+     */
     private static BufferedImage image(String data) throws IOException {
         if (data.isBlank()) return null;
         String b64 = data.startsWith("data:") ? data.substring(data.indexOf(',') + 1) : data;
         byte[] bytes;
         try { bytes = java.util.Base64.getMimeDecoder().decode(b64); }
         catch (IllegalArgumentException e) { throw new IllegalArgumentException("the image is not base64"); }
-        // Its size from its header first: a small file can claim enough pixels to exhaust the heap when decoded.
+        BufferedImage img;
         try (var in = ImageIO.createImageInputStream(new java.io.ByteArrayInputStream(bytes))) {
             var readers = ImageIO.getImageReaders(in);
             if (!readers.hasNext()) throw new IllegalArgumentException("the image is not a PNG or JPEG");
             var reader = readers.next();
             try {
-                reader.setInput(in);
+                String format = reader.getFormatName().toLowerCase(java.util.Locale.ROOT);
+                if (!format.equals("png") && !format.equals("jpeg")) throw new IllegalArgumentException("the image is not a PNG or JPEG");
+                reader.setInput(in, true, true);
                 if ((long) reader.getWidth(0) * reader.getHeight(0) > MAX_IMAGE_PIXELS)
                     throw new IllegalArgumentException("the image is too large: at most " + MAX_IMAGE_PIXELS / 1_000_000 + " megapixels");
+                // a 16-bit PNG decodes to a raster twice the size, and the engines take 8 bits a channel anyway
+                var raw = reader.getRawImageType(0);
+                if (raw != null && raw.getSampleModel().getDataType() != java.awt.image.DataBuffer.TYPE_BYTE)
+                    throw new IllegalArgumentException("the image has more than 8 bits a channel: send an 8-bit PNG or a JPEG");
+                img = reader.read(0);
             } finally { reader.dispose(); }
+        } catch (IOException e) {   // in memory, so a decoder's: IIOException, or an EOFException from one
+            throw new IllegalArgumentException("the image could not be read: it is cut short or damaged, or a kind of PNG or JPEG not supported");
         }
-        BufferedImage img = ImageIO.read(new java.io.ByteArrayInputStream(bytes));
-        if (img == null) throw new IllegalArgumentException("the image is not a PNG or JPEG");
-        return img;
+        return Keyframe.upright(img, Keyframe.orientation(bytes));
     }
 
     private void output(HttpExchange ex) throws IOException {
@@ -800,6 +1024,8 @@ public final class StudioServer {
             h.handle(ex);
         } catch (IllegalArgumentException e) {
             tryJson(ex, 400, e);
+        } catch (TooLarge e) {
+            tryJson(ex, 413, e);
         } catch (RuntimeException | IOException | Error e) {
             System.err.println("[fornax-studio] " + ex.getRequestMethod() + " " + ex.getRequestURI() + ": " + e);
             tryJson(ex, 500, e);
@@ -843,9 +1069,28 @@ public final class StudioServer {
         }
     }
 
-    private static Map<String, Object> body(HttpExchange ex) throws IOException {
-        String s = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+    /** The largest request body read, as FornaxServer's: parsing one takes several times its size in heap. */
+    static final int MAX_BODY_BYTES = 64 << 20;
+
+    private static Map<String, Object> body(HttpExchange ex) throws IOException { return body(ex, MAX_BODY_BYTES); }
+
+    /** A request body of at most max bytes, refused (413) before it is read when it says it is larger. */
+    private static Map<String, Object> body(HttpExchange ex, long max) throws IOException {
+        String length = ex.getRequestHeaders().getFirst("Content-Length");
+        try {
+            if (length != null && Long.parseLong(length.strip()) > max) throw new TooLarge(max);
+        } catch (NumberFormatException e) { throw new IllegalArgumentException("a bad Content-Length"); }
+        byte[] read = ex.getRequestBody().readNBytes((int) Math.min(max + 1, Integer.MAX_VALUE - 8));   // one sent in chunks declares no length
+        if (read.length > max) throw new TooLarge(max);
+        String s = new String(read, StandardCharsets.UTF_8);
         return s.isBlank() ? new java.util.LinkedHashMap<>() : Json.object(s);
+    }
+
+    /** A request larger than its route takes: a 413. */
+    static final class TooLarge extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        TooLarge(long max) { super("the request is larger than " + (max >> 20) + " MB"); }
     }
 
     private static void json(HttpExchange ex, int status, Object body) throws IOException {

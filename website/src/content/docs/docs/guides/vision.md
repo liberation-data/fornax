@@ -55,9 +55,11 @@ Image b = Image.decode(bytes);                      // encoded bytes, from an up
 Image c = Image.of(bufferedImage);                  // any Java2D image
 ```
 
-## The models Fornax knows by name
+<a id="the-models-fornax-knows-by-name"></a>
 
-`LlamaModel.Weights` names the models Fornax has been tried with. `new LlamaModel(Weights)` loads the model and, for a
+## The models Fornax4j knows by name
+
+`LlamaModel.Weights` names the models Fornax4j has been tried with. `new LlamaModel(Weights)` loads the model and, for a
 vision model, its mmproj, from the Hugging Face cache. If they're missing it fails with the `hf download` command,
 which `downloadCommand()` also gives you.
 

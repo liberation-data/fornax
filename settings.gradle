@@ -18,8 +18,10 @@ include 'fornax-acestep'  // acestep.cpp: ACE-Step 1.5 songs
 include 'fornax-yue2'     // yue2.cpp: YuE2 songs
 include 'fornax-whisper'  // whisper.cpp: speech to text with word timings
 include 'fornax-demucs'   // stems.cpp: HTDemucs stem separation (vocals and backing)
+include 'fornax-onnx'     // ONNX models through ONNX Runtime: embeddings, detection, segmentation (spike, not published)
 include 'fornax-bom'      // the BOM: every published module's version, imported once
 include 'fornax-natives'  // the natives jar for the host: Maven picks it by OS profile
+include 'fornax-onnxruntime' // ONNX Runtime's natives jar for the host, for fornax-onnx: Maven picks it by OS profile
 include 'fornax-server'   // an OpenAI-compatible HTTP server for the engines, JDK only
 include 'fornax-cli'      // the fornax command: pull, list, chat, test, info, server
 include 'fornax-examples' // runnable demos (not published)
@@ -45,6 +47,30 @@ nativePlatforms.each { platform ->
     def name = "fornax-natives-$platform"
     include name
     def dir = file("build/fornax-natives/$platform")  // a project needs a directory; this one has nothing in it
+    dir.mkdirs()
+    project(":$name").projectDir = dir
+}
+
+// ONNX Runtime's natives jars, org.fornax4j:fornax-onnxruntime-<os>-<arch>: one build per platform, for every backend,
+// so under org/fornax4j/natives/<os>-<arch>/ with no backend. Where they come from: native/onnxruntime/onnxruntime.properties.
+def ort = new Properties()
+file('native/onnxruntime/onnxruntime.properties').withInputStream { ort.load(it) }
+def ortSource = providers.gradleProperty('fornax.onnxruntime.source').getOrElse('build')
+if (!(ortSource in ['build', 'microsoft'])) throw new GradleException("fornax.onnxruntime.source is 'build' or 'microsoft', not '$ortSource'")
+gradle.ext.onnxruntime = ort
+gradle.ext.onnxruntimeSource = ortSource
+gradle.ext.onnxruntimeDirs = [:]  // platform -> build/onnxruntime/<platform>, for source=build
+ort.getProperty('platforms').split(',')*.trim().each { platform ->
+    def built = file("build/onnxruntime/$platform")
+    if (ortSource == 'build' && !built.isDirectory()) {
+        // a release ships every platform's: one missing is a failed build, not a missing jar
+        if (requireNatives) throw new GradleException("No ONNX Runtime library for $platform in $built (the onnxruntime workflow builds it)")
+        return
+    }
+    if (ortSource == 'build') gradle.ext.onnxruntimeDirs[platform] = built
+    def name = "fornax-onnxruntime-$platform"
+    include name
+    def dir = file("build/fornax-onnxruntime/$platform")  // a project needs a directory; this one has nothing in it
     dir.mkdirs()
     project(":$name").projectDir = dir
 }

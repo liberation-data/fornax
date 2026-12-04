@@ -5,7 +5,7 @@
 #
 #   .github/metal-smoke/check.sh <classpath> [native library dir]     (Qwen3 0.6B must be in the Hugging Face cache)
 set -euo pipefail
-cp=$1; libs=${2:-}
+cp=$1; libs=${2:+$(cd "$2" && pwd)}   # a full path, as Fornax takes no other
 model=$(ls ~/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B-GGUF/snapshots/*/Qwen3-0.6B-Q8_0.gguf | head -1)
 # FORNAX_VERBOSE: llama.cpp's full log, which says where the layers went (Fornax shows only errors otherwise)
 FORNAX_VERBOSE=1 java --enable-native-access=ALL-UNNAMED ${libs:+"-Dfornax.library.path=$libs"} -cp "$cp" \

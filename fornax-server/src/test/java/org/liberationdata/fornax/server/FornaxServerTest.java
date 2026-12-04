@@ -258,6 +258,9 @@ class FornaxServerTest {
         assertEquals("model.gguf", ApiError.withoutPaths("/a/b/model.gguf"));
         assertEquals("open model.gguf failed", ApiError.withoutPaths("open C:\\Users\\x\\model.gguf failed"));
         assertEquals("'mmproj.gguf' (No such file)", ApiError.withoutPaths("'/tmp/m/mmproj.gguf' (No such file)"));
+        // a refused token's file, as the hub quotes it
+        assertEquals("The token from 'token' was sent. Check that you accepted o/m's terms on https://huggingface.co/o/m",
+                ApiError.withoutPaths("The token from '/home/u/.cache/huggingface/token' was sent. Check that you accepted o/m's terms on https://huggingface.co/o/m"));
         for (String keep : List.of("see https://fornax4j.org/docs/guides/x", "models/not-there.gguf", "a / b", "rc=1: n/a",
                 "unsloth/Qwen3-4B-GGUF:Q4_K_M", "no such model qwen3-4b"))
             assertEquals(keep, ApiError.withoutPaths(keep));
@@ -596,14 +599,14 @@ class FornaxServerTest {
         }
     }
 
-    /** A request whose headers say a body of {@code length} is coming, and half of it, so the server holds room for it all. */
+    /** A request whose headers say a body of {@code length} is coming, and all but a byte of it, so the server holds room for it all. */
     static Socket holding(int port, String path, int length) throws Exception {
         Socket s = new Socket(InetAddress.getLoopbackAddress(), port);
         s.setSoTimeout(5000);
         OutputStream out = s.getOutputStream();
         out.write(("POST " + path + " HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\nContent-Length: " + length + "\r\n\r\n")
                 .getBytes(StandardCharsets.UTF_8));
-        out.write(new byte[length / 2]);
+        out.write(new byte[length - 1]);
         out.flush();
         return s;
     }
@@ -646,7 +649,7 @@ class FornaxServerTest {
             a.close();   // a client gone mid-body: its room comes back
             assertEquals(200, statusOnceItIs(port, 200));
             OutputStream out = b.getOutputStream();   // a body that ends, but isn't JSON: a 400, and its room back
-            out.write(new byte[mb - mb / 2]);
+            out.write(new byte[1]);
             out.flush();
             assertTrue(response(new java.io.BufferedInputStream(b.getInputStream()))[0].contains(" 400 "));
             b.close();
@@ -677,6 +680,29 @@ class FornaxServerTest {
             }
             assertThrows(IllegalArgumentException.class, () -> FornaxServer.builder().port(0).engines(engines).maxBodyBytes(2L * mb)
                     .maxBufferedBytes(mb).build(), "a body the limit allows must fit");
+        }
+    }
+
+    /** A body declared and not sent takes no room: however many do that, everyone else is answered. */
+    @Test void aBodyDeclaredAndNotSentHoldsNoRoom() throws Exception {
+        int mb = 1 << 20;
+        try (var small = FornaxServer.builder().port(0).engines(engines).log(s -> {}).maxBodyBytes(mb).maxBufferedBytes(2L * mb).build().start()) {
+            List<Socket> idle = new java.util.ArrayList<>();
+            try {
+                for (int i = 0; i < 6; i++) {
+                    Socket s = new Socket(InetAddress.getLoopbackAddress(), small.port());
+                    idle.add(s);
+                    s.getOutputStream().write(("POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:" + small.port() + "\r\nContent-Length: " + mb + "\r\n\r\n{")
+                            .getBytes(StandardCharsets.UTF_8));
+                }
+                awaitBuffered(small, 6);   // a KB each, for the byte they sent
+                for (int i = 0; i < 3; i++)
+                    assertEquals(200, http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + small.port() + "/v1/chat/completions"))
+                            .POST(HttpRequest.BodyPublishers.ofString("{\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}")).build(),
+                            HttpResponse.BodyHandlers.ofString()).statusCode());
+            } finally {
+                for (Socket s : idle) s.close();
+            }
         }
     }
 
@@ -772,5 +798,16 @@ class FornaxServerTest {
         assertEquals("myanmar", FornaxServer.languageName("my"));
         assertEquals("xx", FornaxServer.languageName("xx"));   // unknown: the code itself
         assertNull(FornaxServer.languageName(null));
+    }
+
+    @Test void aNulInATextIsRefused() throws Exception {
+        for (String[] c : new String[][] {{"/v1/embeddings", "{\"input\": \"a\\u0000b\"}", "input"}, {"/v1/embeddings", "{\"input\": [\"a\", \"\\u0000\"]}", "input"},
+                {"/v1/audio/speech", "{\"input\": \"a\\u0000b\"}", "input"}, {"/v1/audio/speech", "{\"input\": \"a\", \"voice\": \"af\\u0000\"}", "voice"},
+                {"/v1/images/generations", "{\"model\": \"m\", \"prompt\": \"a\\u0000b\"}", "prompt"}}) {
+            var r = post(c[0], c[1]);
+            assertEquals(400, r.statusCode(), c[1]);
+            assertEquals(c[2], get(json(r), "error", "param"), r.body());
+        }
+        assertEquals(List.of(), engines.requests, "no engine was asked");
     }
 }

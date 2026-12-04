@@ -37,13 +37,22 @@ class NativeLibraryTunablesTest {
         p.setProperty("fornax.gpu.graphs", "true");
         Map<String, String> set = new HashMap<>();
         NativeLibrary.Tunables.apply(p, set::put);
-        assertEquals(Map.of(), set);
+        assertEquals(Map.of("ORT_DISABLE_TELEMETRY", "1"), set);
     }
 
     @Test
-    void turnsGpuGraphsOffByDefault() {
+    void turnsGpuGraphsAndOnnxRuntimeTelemetryOffByDefault() {
         Map<String, String> set = new HashMap<>();
         NativeLibrary.Tunables.apply(new Properties(), set::put);
+        assertEquals(Map.of("GGML_CUDA_DISABLE_GRAPHS", "1", "ORT_DISABLE_TELEMETRY", "1"), set);
+    }
+
+    @Test
+    void leavesOnnxRuntimeTelemetryOnWhenAsked() {
+        Properties p = new Properties();
+        p.setProperty("fornax.onnxruntime.telemetry", "true");
+        Map<String, String> set = new HashMap<>();
+        NativeLibrary.Tunables.apply(p, set::put);
         assertEquals(Map.of("GGML_CUDA_DISABLE_GRAPHS", "1"), set);
     }
 
@@ -52,5 +61,16 @@ class NativeLibraryTunablesTest {
         NativeLibrary.Tunables.setDefault("FORNAX_TEST_KEPT", "first");
         NativeLibrary.Tunables.setDefault("FORNAX_TEST_KEPT", "second");
         assertEquals("first", NativeLibrary.Tunables.nativeEnv("FORNAX_TEST_KEPT"));
+    }
+
+    /** C ends a string at a NUL: the engine would be given less than was asked for. */
+    @Test
+    void aTextWithANulIsNoCString() {
+        try (var a = java.lang.foreign.Arena.ofConfined()) {
+            for (String t : new String[] {"\0", "a\0", "\0a", "a\0b"})
+                org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> NativeLibrary.cString(a, t));
+            for (String t : new String[] {"", "a", "\u2400", "é\u0001"})
+                org.junit.jupiter.api.Assertions.assertEquals(t, NativeLibrary.string(NativeLibrary.cString(a, t)));
+        }
     }
 }

@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Model folders outside the Hugging Face cache, searched after it: a machine that has run ComfyUI already has many of
@@ -27,6 +28,11 @@ import java.util.Set;
  *       {@code diffusion_models/}, {@code unet/} or {@code checkpoints/} for a diffusion model, ...), then the others.</li>
  * </ol>
  * A folder that has a {@code models/} directory (ComfyUI's own root) is searched there too.
+ *
+ * <p>Before those, {@code D/<org>/<repo>/<file>} and {@code D/<repo>/<file>}, which say whose file it is
+ * (and before them {@code D/<file>}, when D is itself the {@code <repo>} folder). A projector
+ * whose name doesn't say which model it is for ({@code mmproj-F16.gguf}, which several repos have) is looked for only
+ * there: by its name alone, one model would get another's.
  */
 public final class ModelFolders {
     /** The system property, then environment variable, that list model folders, separated by {@link File#pathSeparator}. */
@@ -50,6 +56,10 @@ public final class ModelFolders {
             Map.entry("lora", List.of("loras")));
     private static final List<String> ALL_FOLDERS = List.of("diffusion_models", "unet", "checkpoints", "text_encoders", "clip",
             "clip_vision", "vae", "loras", "latent_upscale_models", "upscale_models", "LLM");
+
+    /** A projector's name with nothing of its model in it: mmproj.gguf, mmproj-F16.gguf, mmproj-model-Q8_0.gguf. */
+    private static final Pattern NAMELESS_PROJECTOR =
+            Pattern.compile("mmproj([-_.](model|bf16|fp?16|fp?32|q\\d+(_(\\d+|x{0,2}[a-z]))*))*\\.gguf", Pattern.CASE_INSENSITIVE);
 
     private final List<Path> dirs;
 
@@ -76,22 +86,44 @@ public final class ModelFolders {
     /** The first file in these folders that is one of the part's sources, by the search order above. */
     public Optional<Path> find(Part part) {
         for (Source s : part.sources()) {
-            Optional<Path> p = find(part.role(), s.file());
+            Optional<Path> p = find(part.role(), s.repo(), s.file());
             if (p.isPresent()) return p;
         }
         return Optional.empty();
     }
 
-    /** The file {@code file} (a path in a repo) for a part in {@code role}, by the search order above. */
-    public Optional<Path> find(String role, String file) {
-        String name = file.substring(file.lastIndexOf('/') + 1);
+    /** Whether file's name doesn't say which model it is for, so only a folder named for its repo can. */
+    public static boolean nameless(String file) {
+        return NAMELESS_PROJECTOR.matcher(file.substring(file.lastIndexOf('/') + 1)).matches();
+    }
+
+    /** For a message that s is missing: where to put it in these folders, when its name alone doesn't find it; else "". */
+    String whereToPut(Source s) {
+        return dirs.isEmpty() || !nameless(s.file()) ? "" : " In a model folder, put it at " + s.repo() + "/" + s.file()
+                + ": other models' projectors have its name, so that alone doesn't find it.";
+    }
+
+    /** The file {@code file} (a path in a repo) for a part in {@code role}, by the search order above, its repo unknown. */
+    public Optional<Path> find(String role, String file) { return find(role, null, file); }
+
+    /** The file {@code file} of {@code repo} (null when unknown) for a part in {@code role}, by the search order above. */
+    private Optional<Path> find(String role, String repo, String file) {
         List<String> candidates = new ArrayList<>();
-        candidates.add(file);
-        if (file.startsWith("split_files/")) candidates.add(file.substring("split_files/".length()));
-        LinkedHashSet<String> folders = new LinkedHashSet<>(BY_ROLE.getOrDefault(role, List.of()));
-        folders.addAll(ALL_FOLDERS);
-        for (String f : folders) candidates.add(f + "/" + name);
+        if (repo != null) {
+            candidates.add(repo + "/" + file);
+            candidates.add(name(repo) + "/" + file);
+        }
+        if (!nameless(file)) {
+            String name = file.substring(file.lastIndexOf('/') + 1);
+            candidates.add(file);
+            if (file.startsWith("split_files/")) candidates.add(file.substring("split_files/".length()));
+            LinkedHashSet<String> folders = new LinkedHashSet<>(BY_ROLE.getOrDefault(role, List.of()));
+            folders.addAll(ALL_FOLDERS);
+            for (String f : folders) candidates.add(f + "/" + name);
+        }
         for (Path d : dirs) {
+            boolean itself = repo != null && d.toAbsolutePath().normalize().endsWith(name(repo));   // d may be "."
+            if (itself && Files.isRegularFile(d.resolve(file))) return Optional.of(d.resolve(file));
             for (Path base : Files.isDirectory(d.resolve("models")) ? List.of(d, d.resolve("models")) : List.of(d)) {
                 for (String c : candidates) {
                     Path p = base.resolve(c);
@@ -101,4 +133,6 @@ public final class ModelFolders {
         }
         return Optional.empty();
     }
+
+    private static String name(String repo) { return repo.substring(repo.lastIndexOf('/') + 1); }
 }

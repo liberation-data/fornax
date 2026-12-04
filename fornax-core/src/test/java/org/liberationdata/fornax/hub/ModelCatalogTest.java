@@ -3,15 +3,37 @@ package org.liberationdata.fornax.hub;
 import org.junit.jupiter.api.Test;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
 import org.liberationdata.fornax.hub.ModelSet.Part;
+import org.liberationdata.fornax.hub.ModelSet.Source;
 
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class ModelCatalogTest {
+    /** A catalogue model is the same files on every pull: each at a commit, with the sha256 its download must have. */
+    @Test void everyFileIsPinnedToACommitAndItsHash() {
+        for (ModelSet m : ModelCatalog.all())
+            for (Part p : m.parts())
+                for (Source s : p.sources())
+                    assertTrue(s.pinned(), m.id() + ": " + s.repo() + " " + s.file() + " follows " + s.revision()
+                            + (s.sha256() == null ? ", with no sha256" : ""));
+    }
+
+    @Test void aRepoIsAtOneCommitAndAFileHasOneHash() {
+        Map<String, String> commits = new HashMap<>(), hashes = new HashMap<>();
+        for (ModelSet m : ModelCatalog.all())
+            for (Part p : m.parts())
+                for (Source s : p.sources()) {
+                    assertEquals(commits.computeIfAbsent(s.repo(), r -> s.revision()), s.revision(), s.repo());
+                    assertEquals(hashes.computeIfAbsent(s.repo() + " " + s.file(), f -> s.sha256()), s.sha256(), s.file());
+                }
+    }
+
     @Test void namesAreUnique() {
         Set<String> seen = new HashSet<>();
         for (ModelSet m : ModelCatalog.all()) {
@@ -99,6 +121,9 @@ class ModelCatalogTest {
             assertEquals(List.of("gguf", "mmproj"), roles(id));
         }
         assertEquals(List.of("model"), roles("whisper-base.en"));
+        // Fornax Studio's ids find them too, as its other kinds' do
+        for (var s : ModelCatalog.of(Kind.TRANSCRIPTION))
+            assertEquals(s, ModelCatalog.require("transcription:" + s.id()), s.id());
     }
 
     @Test void everyKindHasASet() {
@@ -120,4 +145,17 @@ class ModelCatalogTest {
     }
 
     private static List<String> roles(String name) { return ModelCatalog.require(name).parts().stream().map(Part::role).toList(); }
+
+    @Test void qwenImageEditNeedsAReferenceImageAndKleinMayHaveSome() {
+        for (ModelSet m : ModelCatalog.of(Kind.IMAGE)) {
+            assertEquals(m.id().equals("qwen-image-edit"), ModelCatalog.needsRefImage(m), m.id());
+            assertEquals(m.id().equals("qwen-image-edit") || m.id().equals("flux2-klein"), ModelCatalog.takesRefImages(m), m.id());
+        }
+    }
+
+    /** The kinds the server has no endpoint for: these run from Java, so the server neither lists nor loads them. */
+    @Test void songsVideoDetectionAndSegmentationHaveNoServerEndpoint() {
+        assertEquals(Set.of(Kind.SONG, Kind.VIDEO, Kind.DETECTION, Kind.SEGMENTATION),
+                Set.copyOf(java.util.Arrays.stream(Kind.values()).filter(k -> !ModelCatalog.hasServerEndpoint(k)).toList()));
+    }
 }

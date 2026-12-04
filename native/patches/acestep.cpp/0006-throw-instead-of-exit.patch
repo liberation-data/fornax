@@ -1,0 +1,320 @@
+acestep.cpp: a file that isn't a model, or a song that doesn't fit, fails the call.
+
+acestep.cpp is written as a command-line tool. A tensor missing from a model file ended the process with exit(1) or a null
+dereference, one of another type or size was read past its end, and so did a KV cache the song filled (long lyrics are
+enough). A prompt longer than that cache was worse: the forward printed a line and returned without computing, and the
+caller sampled logits nothing had written. These throw now: engine_failed where a file is read, lm_context_full before
+the LM computes. Nothing is being computed at either, and nothing is freed. Fornax's shim catches those two and fails
+the call. The exits for a graph or a buffer that doesn't fit, and anything thrown from inside a compute, still end the
+process: after one, the GPU may still be working on the buffers.
+
+diff --git a/src/bpe.h b/src/bpe.h
+--- a/src/bpe.h
++++ b/src/bpe.h
+@@ -392,7 +392,10 @@
+ 
+     int64_t tok_key = gguf_find_key(ctx, "tokenizer.ggml.tokens");
+     int64_t mrg_key = gguf_find_key(ctx, "tokenizer.ggml.merges");
+-    if (tok_key < 0 || mrg_key < 0) {
++    auto is_strings = [ctx](int64_t key) {
++        return gguf_get_kv_type(ctx, key) == GGUF_TYPE_ARRAY && gguf_get_arr_type(ctx, key) == GGUF_TYPE_STRING;
++    };
++    if (tok_key < 0 || mrg_key < 0 || !is_strings(tok_key) || !is_strings(mrg_key)) {
+         fprintf(stderr, "[BPE] Tokenizer not found in %s\n", gguf_path);
+         gguf_free(ctx);
+         return false;
+diff --git a/src/dit.h b/src/dit.h
+--- a/src/dit.h
++++ b/src/dit.h
+@@ -148,12 +148,12 @@
+     int64_t idx = gguf_find_tensor(gf.gguf, name.c_str());
+     if (idx < 0) {
+         fprintf(stderr, "[GGUF] FATAL: tensor '%s' not found\n", name.c_str());
+-        exit(1);
++        throw engine_failed("the model file isn't what it should be (stderr says how)");
+     }
+     struct ggml_tensor * src = ggml_get_tensor(gf.meta, name.c_str());
+     if (!src) {
+         fprintf(stderr, "[GGUF] FATAL: meta tensor '%s' not found\n", name.c_str());
+-        exit(1);
++        throw engine_failed("the model file isn't what it should be (stderr says how)");
+     }
+     size_t       offset = gguf_get_tensor_offset(gf.gguf, idx);
+     const void * raw    = gf.mapping + gf.data_offset + offset;
+@@ -187,7 +187,7 @@
+         cvt([&](int i) { return s[i]; });
+     } else {
+         fprintf(stderr, "[GGUF] FATAL: unsupported type %d for '%s' in proj_in pre-permute\n", src->type, name.c_str());
+-        exit(1);
++        throw engine_failed("the model file isn't what it should be (stderr says how)");
+     }
+     wctx->pending.push_back({ dst, data, n * sizeof(float), 0 });
+     wctx->staging.push_back(std::move(buf));
+@@ -205,12 +205,12 @@
+     int64_t idx = gguf_find_tensor(gf.gguf, name.c_str());
+     if (idx < 0) {
+         fprintf(stderr, "[GGUF] FATAL: tensor '%s' not found\n", name.c_str());
+-        exit(1);
++        throw engine_failed("the model file isn't what it should be (stderr says how)");
+     }
+     struct ggml_tensor * src = ggml_get_tensor(gf.meta, name.c_str());
+     if (!src) {
+         fprintf(stderr, "[GGUF] FATAL: meta tensor '%s' not found\n", name.c_str());
+-        exit(1);
++        throw engine_failed("the model file isn't what it should be (stderr says how)");
+     }
+     size_t       offset = gguf_get_tensor_offset(gf.gguf, idx);
+     const void * raw    = gf.mapping + gf.data_offset + offset;
+@@ -245,7 +245,7 @@
+     } else {
+         fprintf(stderr, "[GGUF] FATAL: unsupported type %d for '%s' in proj_out pre-permute\n", src->type,
+                 name.c_str());
+-        exit(1);
++        throw engine_failed("the model file isn't what it should be (stderr says how)");
+     }
+     wctx->pending.push_back({ dst, data, n * sizeof(float), 0 });
+     wctx->staging.push_back(std::move(buf));
+diff --git a/src/gguf-weights.h b/src/gguf-weights.h
+--- a/src/gguf-weights.h
++++ b/src/gguf-weights.h
+@@ -164,14 +164,14 @@
+     int64_t idx = gguf_find_tensor(gf.gguf, name.c_str());
+     if (idx < 0) {
+         fprintf(stderr, "[GGUF] FATAL: tensor '%s' not found\n", name.c_str());
+-        exit(1);
++        throw engine_failed("the model file isn't what it should be (stderr says how)");
+     }
+ 
+     // Get metadata from the context populated by gguf_init_from_file
+     struct ggml_tensor * src = ggml_get_tensor(gf.meta, name.c_str());
+     if (!src) {
+         fprintf(stderr, "[GGUF] FATAL: tensor '%s' not in meta context\n", name.c_str());
+-        exit(1);
++        throw engine_failed("the model file isn't what it should be (stderr says how)");
+     }
+ 
+     int     n_dims;
+@@ -215,7 +215,7 @@
+     int64_t idx = gguf_find_tensor(gf.gguf, name.c_str());
+     if (idx < 0) {
+         fprintf(stderr, "[GGUF] FATAL: tensor '%s' not found\n", name.c_str());
+-        exit(1);
++        throw engine_failed("the model file isn't what it should be (stderr says how)");
+     }
+     struct ggml_tensor * src    = ggml_get_tensor(gf.meta, name.c_str());
+     int                  n_dims = ggml_n_dims(src);
+@@ -289,10 +289,12 @@
+     if (!q_src || !k_src || !v_src) {
+         fprintf(stderr, "[GGUF] FATAL: QKV tensor not found: %s / %s / %s\n", q_name.c_str(), k_name.c_str(),
+                 v_name.c_str());
+-        exit(1);
++        throw engine_failed("the model file isn't what it should be (stderr says how)");
+     }
+     // All must share ne[0] (input dim) and type - otherwise can't fuse
+-    GGML_ASSERT(q_src->ne[0] == k_src->ne[0] && k_src->ne[0] == v_src->ne[0]);
++    if (q_src->ne[0] != k_src->ne[0] || k_src->ne[0] != v_src->ne[0]) {
++        throw engine_failed("QKV tensors of different widths");
++    }
+     if (q_src->type != k_src->type || k_src->type != v_src->type) {
+         return NULL;  // caller should fall back to separate loads
+     }
+@@ -353,10 +355,23 @@
+     return fused;
+ }
+ 
++// The named tensor's metadata, or a throw if the file hasn't got it, or it
++// isn't the type and (when n isn't 0) the number of elements its reader takes.
++static const struct ggml_tensor * gf_expect(const GGUFModel &   gf,
++                                            const std::string & name,
++                                            enum ggml_type      type,
++                                            int64_t             n = 0) {
++    const struct ggml_tensor * t = ggml_get_tensor(gf.meta, name.c_str());
++    if (!t || t->type != type || (n > 0 && ggml_nelements(t) != n)) {
++        throw engine_failed("tensor " + name + " is missing from the model file, or isn't what it should be");
++    }
++    return t;
++}
++
+ // Read a uint32 KV value (returns 0 if not found)
+ static uint32_t gf_get_u32(const GGUFModel & gf, const char * key) {
+     int64_t idx = gguf_find_key(gf.gguf, key);
+-    if (idx < 0) {
++    if (idx < 0 || gguf_get_kv_type(gf.gguf, idx) != GGUF_TYPE_UINT32) {
+         return 0;
+     }
+     return gguf_get_val_u32(gf.gguf, idx);
+@@ -365,7 +380,7 @@
+ // Read a float32 KV value (returns 0 if not found)
+ static float gf_get_f32(const GGUFModel & gf, const char * key) {
+     int64_t idx = gguf_find_key(gf.gguf, key);
+-    if (idx < 0) {
++    if (idx < 0 || gguf_get_kv_type(gf.gguf, idx) != GGUF_TYPE_FLOAT32) {
+         return 0.0f;
+     }
+     return gguf_get_val_f32(gf.gguf, idx);
+@@ -374,7 +389,7 @@
+ // Read a string KV value (returns "" if not found)
+ static const char * gf_get_str(const GGUFModel & gf, const char * key) {
+     int64_t idx = gguf_find_key(gf.gguf, key);
+-    if (idx < 0) {
++    if (idx < 0 || gguf_get_kv_type(gf.gguf, idx) != GGUF_TYPE_STRING) {
+         return "";
+     }
+     return gguf_get_val_str(gf.gguf, idx);
+@@ -383,7 +398,7 @@
+ // Read a bool KV value (returns false if not found)
+ static bool gf_get_bool(const GGUFModel & gf, const char * key) {
+     int64_t idx = gguf_find_key(gf.gguf, key);
+-    if (idx < 0) {
++    if (idx < 0 || gguf_get_kv_type(gf.gguf, idx) != GGUF_TYPE_BOOL) {
+         return false;
+     }
+     return gguf_get_val_bool(gf.gguf, idx);
+diff --git a/src/model-store.cpp b/src/model-store.cpp
+--- a/src/model-store.cpp
++++ b/src/model-store.cpp
+@@ -482,8 +482,9 @@
+         fprintf(stderr, "[Store] FATAL: silence cannot open %s\n", dit_path);
+         return nullptr;
+     }
+-    const void * sl = gf_get_data(gf, "silence_latent");
+-    if (!sl) {
++    const void *               sl      = gf_get_data(gf, "silence_latent");
++    const struct ggml_tensor * sl_meta = ggml_get_tensor(gf.meta, "silence_latent");
++    if (!sl || sl_meta->type != GGML_TYPE_F32 || ggml_nelements(sl_meta) != 15000 * 64) {
+         fprintf(stderr, "[Store] FATAL: silence_latent not found in %s\n", dit_path);
+         gf_close(&gf);
+         return nullptr;
+@@ -548,8 +549,9 @@
+     // silence_latent: [15000, 64] f32, also accessible via store_silence for
+     // callers that only need the pointer. Cached here too so DiTMeta is
+     // self-contained.
+-    const void * sl = gf_get_data(gf, "silence_latent");
+-    if (!sl) {
++    const void *               sl      = gf_get_data(gf, "silence_latent");
++    const struct ggml_tensor * sl_meta = ggml_get_tensor(gf.meta, "silence_latent");
++    if (!sl || sl_meta->type != GGML_TYPE_F32 || ggml_nelements(sl_meta) != 15000 * 64) {
+         fprintf(stderr, "[Store] FATAL: silence_latent not found in %s\n", dit_path);
+         gf_close(&gf);
+         delete meta;
+diff --git a/src/qwen3-lm.h b/src/qwen3-lm.h
+--- a/src/qwen3-lm.h
++++ b/src/qwen3-lm.h
+@@ -501,7 +501,7 @@
+ 
+     if (kv_len > c.max_seq_len) {
+         fprintf(stderr, "[LM-Forward] FATAL: kv_len %d > max_seq %d\n", kv_len, c.max_seq_len);
+-        return;
++        throw lm_context_full("the prompt is longer than the language model's context");
+     }
+ 
+     // Attention window rounded up to 256 and clamped to the cache size:
+@@ -658,7 +658,7 @@
+         }
+         if (kl > c.max_seq_len) {
+             fprintf(stderr, "[LM-Batch] FATAL: kv_len %d > max_seq %d (set %d)\n", kl, c.max_seq_len, kv_sets[i]);
+-            exit(1);
++            throw lm_context_full("the song fills the language model's context");
+         }
+     }
+ 
+diff --git a/src/vae-enc.h b/src/vae-enc.h
+--- a/src/vae-enc.h
++++ b/src/vae-enc.h
+@@ -45,7 +45,7 @@
+     GGUFModel gf = {};
+     if (!gf_load(&gf, path)) {
+         fprintf(stderr, "[VAE-Enc] FATAL: cannot load %s\n", path);
+-        exit(1);
++        throw engine_failed("the model file isn't what it should be (stderr says how)");
+     }
+ 
+     // Encoder channel layout (mirror of decoder, bottom-up):
+diff --git a/src/vae.h b/src/vae.h
+--- a/src/vae.h
++++ b/src/vae.h
+@@ -62,7 +62,8 @@
+ // Fuse weight_norm: w = g*v/||v||, write f32 into pre-allocated ggml_tensor
+ // Works for Conv1d [OC,IC,K]: weight_norm normalizes over dim=0 (shape[0]).
+ static void vae_fuse_wn(struct ggml_tensor * dst, const GGUFModel & gf, const std::string & pfx) {
+-    struct ggml_tensor * mv     = ggml_get_tensor(gf.meta, (pfx + ".weight_v").c_str());
++    const struct ggml_tensor * mv = gf_expect(gf, pfx + ".weight_v", GGML_TYPE_BF16, ggml_nelements(dst));
++    gf_expect(gf, pfx + ".weight_g", GGML_TYPE_BF16, mv->ne[ggml_n_dims(mv) - 1]);
+     const uint16_t *     g      = (const uint16_t *) gf_get_data(gf, (pfx + ".weight_g").c_str());
+     const uint16_t *     v      = (const uint16_t *) gf_get_data(gf, (pfx + ".weight_v").c_str());
+     // PyTorch dim0 is ggml ne[n_dims-1]
+@@ -98,7 +99,8 @@
+ // We need dst [IC, K*OC] in GGML (ne[0]=IC): element (ic, k_oc) = data[ic + k_oc*IC].
+ // So we transpose during fuse: data[k_oc * IC + ic] = fused[ic * K_OC + k_oc].
+ static void vae_fuse_wn_ct(struct ggml_tensor * dst, const GGUFModel & gf, const std::string & pfx) {
+-    struct ggml_tensor * mv     = ggml_get_tensor(gf.meta, (pfx + ".weight_v").c_str());
++    const struct ggml_tensor * mv = gf_expect(gf, pfx + ".weight_v", GGML_TYPE_BF16, ggml_nelements(dst));
++    gf_expect(gf, pfx + ".weight_g", GGML_TYPE_BF16, mv->ne[ggml_n_dims(mv) - 1]);
+     const uint16_t *     g      = (const uint16_t *) gf_get_data(gf, (pfx + ".weight_g").c_str());
+     const uint16_t *     v      = (const uint16_t *) gf_get_data(gf, (pfx + ".weight_v").c_str());
+     int                  n_dims = ggml_n_dims(mv);
+@@ -129,7 +131,7 @@
+ 
+ // Load bf16 snake param [1,C,1] -> exp -> f32 [1, C]
+ static void vae_load_snake(struct ggml_tensor * dst, const GGUFModel & gf, const std::string & name) {
+-    struct ggml_tensor * mt  = ggml_get_tensor(gf.meta, name.c_str());
++    const struct ggml_tensor * mt = gf_expect(gf, name, GGML_TYPE_BF16, ggml_nelements(dst));
+     int                  C   = (int) mt->ne[1];  // PyTorch [1,C,1] -> ggml ne=[1,C,1], middle dim
+     const uint16_t *     raw = (const uint16_t *) gf_get_data(gf, name.c_str());
+     std::vector<float>   d(C);
+@@ -141,7 +143,7 @@
+ 
+ // Load bf16 snake param [1,C,1] -> 1/exp -> f32 [1, C] (reciprocal for mul fusion)
+ static void vae_load_snake_inv(struct ggml_tensor * dst, const GGUFModel & gf, const std::string & name) {
+-    struct ggml_tensor * mt  = ggml_get_tensor(gf.meta, name.c_str());
++    const struct ggml_tensor * mt = gf_expect(gf, name, GGML_TYPE_BF16, ggml_nelements(dst));
+     int                  C   = (int) mt->ne[1];
+     const uint16_t *     raw = (const uint16_t *) gf_get_data(gf, name.c_str());
+     std::vector<float>   d(C);
+@@ -153,7 +155,7 @@
+ 
+ // Load bf16 bias [C] -> f32
+ static void vae_load_bias(struct ggml_tensor * dst, const GGUFModel & gf, const std::string & name) {
+-    struct ggml_tensor * mt  = ggml_get_tensor(gf.meta, name.c_str());
++    const struct ggml_tensor * mt = gf_expect(gf, name, GGML_TYPE_BF16, ggml_nelements(dst));
+     int                  C   = (int) mt->ne[0];  // 1D: ne[0] = C
+     const uint16_t *     raw = (const uint16_t *) gf_get_data(gf, name.c_str());
+     std::vector<float>   d(C);
+@@ -168,7 +170,7 @@
+     GGUFModel gf = {};
+     if (!gf_load(&gf, path)) {
+         fprintf(stderr, "[VAE] FATAL: cannot load %s\n", path);
+-        exit(1);
++        throw engine_failed("the model file isn't what it should be (stderr says how)");
+     }
+ 
+     static const int strides[]   = { 10, 6, 4, 4, 2 };
+diff --git a/src/weight-ctx.h b/src/weight-ctx.h
+--- a/src/weight-ctx.h
++++ b/src/weight-ctx.h
+@@ -13,11 +13,25 @@
+ #include "ggml-backend.h"
+ #include "ggml.h"
+ 
++#include <stdexcept>
+ #include <cstddef>
+ #include <cstdio>
+ #include <memory>
+ #include <vector>
+ 
++// What a load throws, where it would have ended the process, when the model
++// file isn't what it should be; and, as lm_context_full, what
++// the LM throws before it computes anything. Nothing is being computed at any
++// of them, so nothing is in flight on the GPU.
++struct engine_failed : std::runtime_error {
++    using std::runtime_error::runtime_error;
++};
++
++// A prompt or a song that doesn't fit the KV cache: the model is as it was.
++struct lm_context_full : engine_failed {
++    using engine_failed::engine_failed;
++};
++
+ struct WeightCtx {
+     struct ggml_context * ctx;
+     ggml_backend_buffer_t buffer;

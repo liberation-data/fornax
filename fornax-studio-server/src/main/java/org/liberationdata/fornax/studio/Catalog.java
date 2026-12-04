@@ -2,6 +2,9 @@ package org.liberationdata.fornax.studio;
 
 import org.liberationdata.fornax.HfCache;
 import org.liberationdata.fornax.hub.GgufFiles;
+import org.liberationdata.fornax.hub.ModelFolders;
+import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.llama.LlamaModel;
 
 import java.io.IOException;
@@ -9,9 +12,9 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -26,13 +29,15 @@ import java.util.stream.Stream;
  *   <li><b>image</b>, <b>song</b> and <b>video</b>: the presets the Fornax examples use (stable-diffusion.cpp, ACE-Step,
  *       YuE2, LTX-2.5), each a set of files, available when all of them are downloaded;</li>
  *   <li><b>vision</b>: the vision language models Fornax knows by name ({@link LlamaModel.Weights}), each a GGUF and its
- *       mmproj (llama.cpp's mtmd), for the Inspect window.</li>
+ *       mmproj (llama.cpp's mtmd), for the Inspect window;</li>
+ *   <li><b>transcription</b>: speech to text, the catalogue's sets ({@link ModelCatalog}): Whisper (whisper.cpp, with
+ *       each word's times) by default, or Qwen3-ASR (llama.cpp's mtmd), faster but text alone.</li>
  * </ul>
  * Read afresh on each call, so a model downloaded while the studio runs shows up on the next refresh.
  */
 final class Catalog {
 
-    enum Kind { chat, image, song, video, vision }
+    enum Kind { chat, image, song, video, vision, transcription }
 
     /** One file a model needs: which part it is, where on the Hub it comes from, and where it is now (or null). */
     record Part(String role, String repo, String file, Path path) {
@@ -83,11 +88,12 @@ final class Catalog {
             LlamaModel.Weights.INKLING_2_MINI);
 
     // GGUFs in the cache that aren't chat models: the song engines' own weights, ERNIE-Image's diffusion model, embedders,
-    // VAEs and vision projectors, and the vision models that don't also chat, which the Inspect window loads with their
-    // projectors (Qwen3.5, Gemma 4 and Inkling are in both).
+    // VAEs and vision projectors, the vision models that don't also chat, which the Inspect window loads with their
+    // projectors (Qwen3.5, Gemma 4 and Inkling are in both), and Qwen3-ASR (its audio projector keeps it out too, when
+    // its header can be read).
     private static final Set<String> NOT_CHAT_REPOS = Set.of("Serveurperso/ACE-Step-1.5-GGUF", YUE2, "unsloth/ERNIE-Image-Turbo-GGUF",
             LlamaModel.Weights.QWEN3_VL_4B.repo, LlamaModel.Weights.PADDLEOCR_VL.repo, LlamaModel.Weights.MEDGEMMA_4B.repo,
-            LlamaModel.Weights.OCRIA_1.repo);
+            LlamaModel.Weights.OCRIA_1.repo, LlamaModel.Weights.QWEN3_ASR_0_6B.repo, LlamaModel.Weights.QWEN3_ASR_1_7B.repo);
     private static final Pattern NOT_CHAT_FILE = Pattern.compile("(?i).*(embed|vae|mmproj|reranker).*");
     // Of a split GGUF, the first shard names the model (llama.cpp loads the rest beside it).
     private static final Pattern SHARD = Pattern.compile("(?i)(.*)-(\\d{5})-of-(\\d{5})\\.gguf");
@@ -98,19 +104,13 @@ final class Catalog {
     Catalog(Path root) { this(root, List.of()); }
 
     /**
-     * Model folders are searched after the Hugging Face cache, each for a part's file at its path in the repo (as
-     * ComfyUI's models folder keeps them: diffusion_models/…, text_encoders/…, vae/…).
+     * Model folders are searched after the Hugging Face cache, each for a part's file in a folder named for its repo, then
+     * at its path in the repo (as ComfyUI's models folder keeps them: diffusion_models/…, text_encoders/…, vae/…).
      */
     Catalog(Path root, List<Path> folders) { this.root = root; this.folders = List.copyOf(folders); }
 
-    /** The Hugging Face cache, then the folders in fornax.studio.modelDirs or FORNAX_STUDIO_MODEL_DIRS (path-separated). */
-    Catalog() { this(HfCache.root(), modelFolders()); }
-
-    static List<Path> modelFolders() {
-        String v = System.getProperty("fornax.studio.modelDirs", System.getenv("FORNAX_STUDIO_MODEL_DIRS"));
-        if (v == null || v.isBlank()) return List.of();
-        return java.util.Arrays.stream(v.split(java.io.File.pathSeparator)).filter(d -> !d.isBlank()).map(Path::of).toList();
-    }
+    /** The Hugging Face cache, then the model folders that are set, by any of the names {@link ModelFolders#configured} reads. */
+    Catalog() { this(HfCache.root(), ModelFolders.configured().dirs()); }
 
     Path root() { return root; }
 
@@ -123,6 +123,7 @@ final class Catalog {
         all.addAll(songPresets());
         all.addAll(videoPresets());
         all.addAll(visionPresets());
+        all.addAll(transcriptionPresets());
         return all;
     }
 
@@ -137,20 +138,9 @@ final class Catalog {
             for (Path repoDir : repos.filter(p -> p.getFileName().toString().startsWith("models--")).sorted().toList()) {
                 String repo = repoDir.getFileName().toString().substring("models--".length()).replace("--", "/");
                 if (NOT_CHAT_REPOS.contains(repo)) continue;
-                Path snapshots = repoDir.resolve("snapshots");
-                if (!Files.isDirectory(snapshots)) continue;
-                // The same file in several snapshots is one model: the first snapshot to have it.
+                // The same file in several snapshots is one model: refs/main's, as HfCache has the repo's files.
                 Map<String, Path> files = new LinkedHashMap<>();
-                try (Stream<Path> snaps = Files.list(snapshots)) {
-                    for (Path snap : snaps.sorted().toList()) {
-                        try (Stream<Path> walk = Files.walk(snap)) {
-                            walk.filter(p -> p.getFileName().toString().toLowerCase().endsWith(".gguf"))
-                                .filter(Files::isRegularFile)  // follows the cache's symlinks into blobs
-                                .sorted(Comparator.comparing(Path::toString))
-                                .forEach(p -> files.putIfAbsent(snap.relativize(p).toString(), p));
-                        }
-                    }
-                }
+                HfCache.files(root, repo).forEach((f, p) -> { if (f.toLowerCase(Locale.ROOT).endsWith(".gguf")) files.put(f, p); });
                 // A speech model (text to speech, speech recognition, voice cloning) is a GGUF beside a projector that
                 // makes or transcribes audio; Chat can't talk to it, though its architecture may be a chat model's.
                 // An audio chat model, which hears or speaks and also chats, stays.
@@ -187,13 +177,19 @@ final class Catalog {
         String qwenVl = "split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors";
         return List.of(
                 preset("image:flux2-klein", Kind.image, "FLUX.2 [klein] base 4B", "stable-diffusion.cpp",
-                        Json.obj("width", 768L, "height", 768L, "steps", 12L, "cfg", 4.0),
+                        refImages("flux2-klein", Json.obj("width", 768L, "height", 768L, "steps", 12L, "cfg", 4.0)),
                         part("diffusion_model", "black-forest-labs/FLUX.2-klein-base-4b-fp8", "flux-2-klein-base-4b-fp8.safetensors"),
                         part("vae", "Comfy-Org/flux2-dev", "split_files/vae/flux2-vae.safetensors"),
                         part("llm", "Comfy-Org/z_image_turbo", "split_files/text_encoders/qwen_3_4b.safetensors")),
                 preset("image:qwen-image-2512", Kind.image, "Qwen-Image 2512", "stable-diffusion.cpp",
                         Json.obj("width", 1024L, "height", 1024L, "steps", 20L, "cfg", 2.5),
                         part("diffusion_model", "Comfy-Org/Qwen-Image_ComfyUI", "split_files/diffusion_models/qwen_image_2512_fp8_e4m3fn.safetensors"),
+                        part("vae", "Comfy-Org/Qwen-Image_ComfyUI", "split_files/vae/qwen_image_vae.safetensors"),
+                        anyPart("llm", "Comfy-Org/Qwen-Image_ComfyUI", qwenVl, "Comfy-Org/HunyuanVideo_1.5_repackaged", qwenVl)),
+                // edits a reference image, which it needs; Qwen-Image's VAE and text encoder
+                preset("image:qwen-image-edit", Kind.image, "Qwen-Image-Edit 2511", "stable-diffusion.cpp",
+                        refImages("qwen-image-edit", Json.obj("width", 1024L, "height", 1024L, "steps", 20L, "cfg", 2.5)),
+                        part("diffusion_model", "Comfy-Org/Qwen-Image-Edit_ComfyUI", "split_files/diffusion_models/qwen_image_edit_2511_bf16.safetensors"),
                         part("vae", "Comfy-Org/Qwen-Image_ComfyUI", "split_files/vae/qwen_image_vae.safetensors"),
                         anyPart("llm", "Comfy-Org/Qwen-Image_ComfyUI", qwenVl, "Comfy-Org/HunyuanVideo_1.5_repackaged", qwenVl)),
                 // distilled: 8 steps, no guidance
@@ -207,6 +203,16 @@ final class Catalog {
                         part("diffusion_model", "unsloth/ERNIE-Image-Turbo-GGUF", "ernie-image-turbo-Q8_0.gguf"),
                         part("vae", "Comfy-Org/flux2-dev", "split_files/vae/flux2-vae.safetensors"),
                         part("llm", "unsloth/Ministral-3-3B-Instruct-2512-GGUF", "Ministral-3-3B-Instruct-2512-Q8_0.gguf")));
+    }
+
+    /**
+     * An image preset's defaults, with "refImages" as the catalogue's set takes them ({@link ModelCatalog#takesRefImages}):
+     * "required" for one that edits a picture, "optional" for one that may compose from some, and absent for the rest.
+     */
+    private static Map<String, Object> refImages(String set, Map<String, Object> defaults) {
+        ModelSet m = ModelCatalog.require(set);
+        if (ModelCatalog.takesRefImages(m)) defaults.put("refImages", ModelCatalog.needsRefImage(m) ? "required" : "optional");
+        return defaults;
     }
 
     List<Model> songPresets() {
@@ -235,15 +241,16 @@ final class Catalog {
     /**
      * LTX-2.5 through stable-diffusion.cpp, with VideoClip's files: the transformer, Gemma text encoder, video and audio
      * VAEs, and the x2 latent upscaler its two-stage recipe refines with. Sizes are the draft's; two-stage doubles them.
+     * The "twoStage" default says whether the model has that recipe, and "cfgFixed" that it takes no guidance but 1.
      */
     List<Model> videoPresets() {
         String ltx = "Lightricks/LTX-2.5";
         List<Model> out = new ArrayList<>();
         for (String variant : List.of("distilled", "dev")) {
             boolean distilled = variant.equals("distilled");
-            out.add(preset("video:ltx-2.5-" + variant, Kind.video, "LTX-2.5 22B " + variant, "stable-diffusion.cpp",
+            out.add(preset("video:ltx-2.5-" + variant, Kind.video, "LTX-2.5 22B" + (distilled ? " (recommended)" : " dev (experimental)"), "stable-diffusion.cpp",
                     Json.obj("width", 672L, "height", 448L, "frames", 49L, "fps", 24L, "steps", distilled ? 8L : 20L,
-                            "cfg", distilled ? 1.0 : 3.0, "strength", 0.7),
+                            "cfg", distilled ? 1.0 : 3.0, "strength", 0.7, "twoStage", distilled, "cfgFixed", distilled),
                     part("diffusion_model", ltx, "diffusion_models/ltx-2.5-22b-" + variant + "-transformer-comfy-int8-convrot.safetensors"),
                     part("llm", ltx, "text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors"),
                     part("vae", ltx, "vae/ltx-2.5-video-vae-conv-bf16.safetensors"),
@@ -291,6 +298,29 @@ final class Catalog {
         return out;
     }
 
+    /** The speech-to-text model about twice as fast as Whisper large-v3-turbo, its {@code fast} default true. */
+    static final String FAST_TRANSCRIPTION = "qwen3-asr-0.6b";
+
+    /**
+     * The speech-to-text models: the catalogue's sets, in its order, Whisper large-v3-turbo first (the default), each by
+     * its {@code transcription:} alias, so the studio's downloads find it. Their {@code words} default says whether the
+     * model times each word (Whisper does; Qwen3-ASR gives text alone, and refuses a request for word times or a
+     * language), and {@code fast} marks Qwen3-ASR 0.6B, about twice large-v3-turbo's speed (0.59 s a clip against
+     * 1.2 s, at a word error rate of 9.2% against 8.0%, in the speech-to-text guide's comparison).
+     */
+    List<Model> transcriptionPresets() {
+        List<Model> out = new ArrayList<>();
+        for (ModelSet s : ModelCatalog.of(ModelSet.Kind.TRANSCRIPTION)) {
+            String id = s.aliases().stream().filter(a -> a.startsWith("transcription:")).findFirst()
+                    .orElseThrow(() -> new IllegalStateException(s.id() + " has no transcription: alias"));
+            List<Part> parts = new ArrayList<>();
+            for (var p : s.parts()) parts.add(part(p.role(), p.primary().repo(), p.primary().file()));
+            out.add(new Model(id, Kind.transcription, s.title(), s.engine(), List.copyOf(parts),
+                    Json.obj("words", s.engine().equals("whisper.cpp"), "fast", s.id().equals(FAST_TRANSCRIPTION)), s.license()));
+        }
+        return out;
+    }
+
     /**
      * "vision:qwen3-vl-4b", from QWEN3_VL_4B: the catalogue set's own vision: alias, found by its GGUF (so Qwen3.5's is
      * "vision:qwen3.5-4b", which the enum's name can't spell), else the name's.
@@ -308,14 +338,26 @@ final class Catalog {
 
     private Part part(String role, String repo, String file) {
         Path p = find(repo, file);
-        if (p == null) p = inFolders(file);
+        if (p == null) p = inFolders(repo, file);
         return new Part(role, repo, file, p);
     }
 
-    private Path inFolders(String file) {
+    /** In a folder named for its repo, or at its path in the repo unless its name could be another model's. */
+    private Path inFolders(String repo, String file) {
+        String name = repo.substring(repo.lastIndexOf('/') + 1);
+        List<String> places = new ArrayList<>();
+        for (String base : List.of("", "models/")) {   // ComfyUI's own root keeps its files in models/
+            places.add(base + repo + "/" + file);
+            places.add(base + name + "/" + file);
+        }
+        if (!ModelFolders.nameless(file)) places.add(file);
         for (Path d : folders) {
-            Path p = d.resolve(file);
-            if (Files.isRegularFile(p)) return p;
+            boolean itself = d.toAbsolutePath().normalize().endsWith(name);   // the repo's folder; d may be "."
+            if (itself && Files.isRegularFile(d.resolve(file))) return d.resolve(file);
+            for (String place : places) {
+                Path p = d.resolve(place);
+                if (Files.isRegularFile(p)) return p;
+            }
         }
         return null;
     }
@@ -328,12 +370,6 @@ final class Catalog {
         return q != null ? new Part(role, repo2, file2, q) : new Part(role, repo1, file1, null);
     }
 
-    // HfCache.find, on this catalogue's root (HfCache reads its root from the environment, which a test can't set).
-    private Path find(String repo, String file) {
-        Path snapshots = root.resolve("models--" + repo.replace("/", "--")).resolve("snapshots");
-        if (!Files.isDirectory(snapshots)) return null;
-        try (Stream<Path> s = Files.list(snapshots)) {
-            return s.sorted().map(snap -> snap.resolve(file)).filter(Files::exists).findFirst().orElse(null);
-        } catch (IOException e) { throw new UncheckedIOException(e); }
-    }
+    // HfCache.find, on this catalogue's root: the file the catalogue pins, as the hub's status has it
+    private Path find(String repo, String file) { return HfCache.find(root, repo, file).orElse(null); }
 }

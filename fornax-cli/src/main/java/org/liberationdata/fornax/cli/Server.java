@@ -98,7 +98,7 @@ final class Server {
         for (String origin : a.all("cors")) b.corsOrigin(origin);
         for (String spec : a.all("model")) {
             var set = ModelCatalog.byName(spec);
-            if (set.isPresent() && (set.get().kind() == Kind.SONG || set.get().kind() == Kind.VIDEO))
+            if (set.isPresent() && !ModelCatalog.hasServerEndpoint(set.get().kind()))
                 throw new Main.Failure(set.get().id() + " is " + Models.aKind(set.get().kind()) + "; fornax server serves chat, "
                         + "vision, embedding, image, speech and speech-to-text models");
             // else it would be downloaded first, and only then refused as the server warms it

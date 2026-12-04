@@ -219,6 +219,45 @@ class SpeechRecognitionIT {
         assertNotNull(model.chat(List.of(Message.user(ASK, beep)), GREEDY.withMaxTokens(8)).text());
     }
 
+    /** Isolated, so that a clip that aborts mtmd (#205) fails this test rather than its JVM. */
+    @Test
+    void audioOfOneSampleOnceResampledIsRefusedAndTwoAreHeard() {
+        try (var isolated = LlamaModel.isolated(W)) {
+            for (int[] clip : new int[][] {{1, 16000}, {3, 44100}, {5, 44100}, {5, 48000}}) {
+                var e = assertThrows(IllegalStateException.class, () -> hear(isolated, clip[0], clip[1]),
+                        clip[0] + " at " + clip[1]);
+                assertTrue(e.getMessage().contains("audio 0 is too short"), e.getMessage());
+            }
+            // mtmd resamples a file itself, and its count can come to one more than Audio.resample's: 3 at 48 kHz are 2
+            for (int[] file : new int[][] {{1, 16000}, {1, 44100}, {5, 44100}, {2, 48000}}) {
+                String req = inputAudio(file[0], file[1]);
+                var e = assertThrows(IllegalStateException.class, () -> isolated.chatJson(req, null), file[0] + " at " + file[1]);
+                assertTrue(e.getMessage().contains("input_audio part's audio is too short"), e.getMessage());
+            }
+            String none = inputAudio(0, 16000);
+            var e = assertThrows(IllegalStateException.class, () -> isolated.chatJson(none, null));
+            assertTrue(e.getMessage().contains("could not decode an input_audio audio file"), e.getMessage());
+            for (int[] clip : new int[][] {{2, 16000}, {6, 44100}, {1, 8000}})
+                assertNotNull(hear(isolated, clip[0], clip[1]));
+            for (int[] file : new int[][] {{2, 16000}, {3, 48000}})
+                assertNotNull(isolated.chatJson(inputAudio(file[0], file[1]), null));
+        }
+    }
+
+    private static String hear(LlamaModel m, int samples, int rate) {
+        Audio clip = Audio.ofMono(new float[samples], rate);
+        return m.chat(List.of(Message.user(ASK, clip)), GREEDY.withMaxTokens(8)).text();
+    }
+
+    /** A request whose input_audio part is a WAV of this many silent samples. */
+    private static String inputAudio(int samples, int rate) {
+        byte[] wav = Audio.ofMono(new float[samples], rate).wav();
+        return """
+            {"messages": [{"role": "user", "content": [{"type": "input_audio", "input_audio": {"data": "%s", "format": "wav"}},
+                                                     {"type": "text", "text": "%s"}]}],
+             "temperature": 0, "max_tokens": 8}""".formatted(Base64.getEncoder().encodeToString(wav), ASK);
+    }
+
     @Test
     void anInputAudioPartThatIsAnImageIsRefused() throws Exception {
         var png = new java.io.ByteArrayOutputStream();

@@ -5,7 +5,9 @@
 #include "libstems_v1.h"
 #include "ggml.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -94,6 +96,11 @@ int fornax_demucs_run(void * handle, const char * request_json, const fornax_eng
     if (!r.ok()) return fail("malformed request JSON", FORNAX_ENGINE_INVALID);
     if (!in || !in->samples || in->frames <= 0 || in->channels <= 0 || in->sample_rate <= 0)
         return fail("audio needs samples, channels and a sample rate", FORNAX_ENGINE_INVALID);
+    // what stems.cpp computes from samples that aren't numbers isn't checked; the bound is the other shims' (fornax_llama.cpp)
+    if (in->frames > INT64_MAX / in->channels) return fail("audio is too long", FORNAX_ENGINE_INVALID);
+    for (int64_t i = 0; i < in->frames * in->channels; i++)
+        if (!(std::fabs(in->samples[i]) <= 4294967296.f))  // false of NaN
+            return fail("audio has samples that aren't numbers, or are far too large: they should be from -1 to 1", FORNAX_ENGINE_INVALID);
     stems_request_v1 req{};
     req.size = sizeof req;
     a->request_init(&req);
@@ -102,7 +109,7 @@ int fornax_demucs_run(void * handle, const char * request_json, const fornax_eng
     req.input.n_channels = (uint32_t) in->channels;
     req.input.sample_rate = (uint32_t) in->sample_rate;
     req.input.layout = STEMS_AUDIO_PLANAR_V1;
-    req.shifts = (int32_t) r.num("shifts", 0);
+    req.shifts = (int32_t) std::clamp(r.num("shifts", 0), (int64_t) INT32_MIN, (int64_t) INT32_MAX);
     req.overlap = (float) r.real("overlap", -1);
     req.seed = (uint32_t) r.num("seed", 0);
     h->progress = progress;
@@ -121,7 +128,7 @@ int fornax_demucs_run(void * handle, const char * request_json, const fornax_eng
     stems_error_v1 err{};
     err.size = sizeof err;
     a->error_init(&err);
-    int32_t rc = a->separate(h->ctx, &req, &res, &err);
+    int32_t rc = a->separate(h->ctx, &req, &res, &err);  // catches its own exceptions
     h->progress = nullptr;
     h->user = nullptr;
     if (rc != STEMS_STATUS_OK_V1) {
@@ -135,10 +142,14 @@ int fornax_demucs_run(void * handle, const char * request_json, const fornax_eng
     out->frames = in->frames;
     out->channels = (int32_t) (h->info.n_sources * h->info.audio_channels);
     out->sample_rate = in->sample_rate;
-    std::string sources;
-    for (uint32_t i = 0; i < h->info.n_sources; i++) sources += (i ? ", " : "") + quote(h->info.source_names[i]);
-    out->json = dup("{\"sources\": [" + sources + "]}");
-    return 0;
+    const int done = guarded((int) STEMS_STATUS_OUT_OF_MEMORY_V1, [&] {
+        std::string sources;
+        for (uint32_t i = 0; i < h->info.n_sources; i++) sources += (i ? ", " : "") + quote(h->info.source_names[i]);
+        out->json = dup("{\"sources\": [" + sources + "]}");
+        return 0;
+    });
+    if (done != 0) drop_output(out);
+    return done;
 }
 
 void fornax_demucs_cancel(void * h, int on) { if (h) static_cast<fornax_demucs *>(h)->cancel = on != 0; }

@@ -18,7 +18,7 @@ import java.util.stream.Stream;
  *
  * <pre>
  * ./gradlew :fornax-core:jar :fornax-llama:jar
- * java --enable-native-access=ALL-UNNAMED -Dfornax.library.path=build/native/linux-x86_64-vulkan \
+ * java --enable-native-access=ALL-UNNAMED -Dfornax.library.path=$PWD/build/native/linux-x86_64-vulkan \
  *     -cp fornax-core/build/libs/fornax-core-VERSION.jar:fornax-llama/build/libs/fornax-llama-VERSION.jar \
  *     scripts/RetrievalEval.java embed qwen3|gemma MODEL.gguf
  * java ... scripts/RetrievalEval.java rerank QWEN3_EMBEDDING.gguf RERANKER.gguf...

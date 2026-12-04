@@ -224,4 +224,13 @@ class WordsTest {
         assertArrayEquals(new long[] {0}, t.vadStart());
         assertArrayEquals(new long[] {100}, t.vadEnd());
     }
+
+    /** Checked as they are handed to the engine, after the resampling, which can itself overflow: no engine is called. */
+    @Test void samplesThatAreNoSoundDontReachTheEngine() {
+        for (float bad : new float[] {Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY, 1e38f}) {
+            float[] x = new float[1600];
+            x[800] = bad;
+            assertThrows(IllegalArgumentException.class, () -> Words.samples(x), "" + bad);
+        }
+    }
 }

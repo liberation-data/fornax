@@ -71,4 +71,21 @@ class EmbeddingGemmaIT {
         double kiln = Vectors.cosine(v[2], v[0]), nashville = Vectors.cosine(v[2], v[1]);
         assertTrue(kiln > nashville + 0.1, "kiln " + kiln + ", nashville " + nashville);
     }
+
+    /**
+     * A context that isn't a multiple of 256, given or grown to, aborted the process: llama.cpp reserves its graph for a
+     * batch rounded up to a multiple of its 256 sequences, and mean pooling met two sizes.
+     */
+    @Test
+    void anyContextSize() {
+        assumeTrue(LlamaModel.Weights.EMBEDDINGGEMMA_2.downloaded(), LlamaModel.Weights.EMBEDDINGGEMMA_2.downloadCommand());
+        String path = org.liberationdata.fornax.HfCache.find("unsloth/embeddinggemma-2-GGUF", "embeddinggemma-2-Q8_0.gguf").get().toString();
+        for (int n : new int[]{100, 256, 257, 300, 511, 600, 1000, 2000}) {
+            try (var m = new LlamaModel(path, -1, n, LlamaModel.Mode.EMBED)) {
+                assertEquals(1, m.embed(java.util.List.of("a kiln")).length, "context " + n);
+                assertEquals(1, m.embed(java.util.List.of("word ".repeat(n / 2))).length, "grown, context " + n);
+                assertThrows(IllegalStateException.class, () -> m.embed(java.util.List.of("word ".repeat(n + 300))), "past the context " + n);
+            }
+        }
+    }
 }

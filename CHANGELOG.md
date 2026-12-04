@@ -2,12 +2,184 @@
 
 ## Unreleased
 
-### Added
-
 - `Options.withReasoningEffort`, and `--effort` in `fornax chat` (#158).
-- Larger chat and vision models in the catalogue: Qwen3.5 4B and 9B (thinking off by default in `fornax chat`,
-  `fornax see` and Studio's Inspect window, as they can reason until the token limit), Gemma 4 26B-A4B and
-  Inkling-2-Mini (32 GB machines), and gpt-oss-120b (about 65 GB) (#149, #150, #151, #158).
+- Larger chat and vision models in the catalogue, pinned like the rest: Qwen3.5 4B and 9B (thinking off by default in
+  `fornax chat`, `fornax see` and Studio's Inspect window, as they can reason until the token limit), Gemma 4 26B-A4B
+  and Inkling-2-Mini (32 GB machines), and gpt-oss-120b (about 65 GB) (#149, #150, #151, #158).
+- The catalogue has detection and segmentation models, for ONNX Runtime: `grounding-dino-tiny` (`Kind.DETECTION`), and
+  `sam2.1-tiny` and `sam2.1-small` (`Kind.SEGMENTATION`). `fornax pull` fetches them; `fornax server` neither serves
+  nor lists them (`ModelCatalog.hasServerEndpoint(kind)` says which kinds it does). A `switch` over `ModelSet.Kind`
+  with no `default` needs cases for the two new kinds.
+- `fornax-onnx` detects and segments: `GroundingDino` finds what a list of labels names in an image (a `Detection`: label,
+  score and `Box` each), and `Sam2` masks what a box holds (a `Mask`, which gives areas in square metres and how much of
+  one mask another covers). Both open from `VisionWeights`, their files checked against the catalogue's pins
+  (`downloaded()` and `downloadCommand()` as other engines' weights have them); `Rgb` decodes an image within `Limits`
+  and prepares it as Hugging Face's processors do. `OnnxModel.read` reads a small pinned file, and
+  `WordPiece.fromTokenizerJson` takes a tokenizer's text. fornax-core's `GreyLevels` reads a grey image's stored levels
+  (16-bit ones by their high byte), and an image's RGB bytes with them, for `Rgb` and fornax-sd alike.
+- On a Mac, a language model that needs more than reads as free now is loaded with a notice instead of being refused:
+  macOS counts the pages of a model file Metal has mapped as in use, so its free figure may read low. Only a model over
+  all the Mac's memory is refused there; Linux refuses both as before. Memory is now read by one `MemoryReader` in
+  fornax-core, with a reader per OS (Linux, macOS) and per kind of GPU (amdgpu's counters, or a GPU that has the
+  system's memory), each saying how far its free figure can be trusted. Fornax Studio's GPU meter and fornax-bench's
+  peak GPU memory and machine description read through it, in place of their own copies; what they report is the same.
+
+## 0.3.4 (2026-12-04)
+
+- New module, `fornax-onnx`: ONNX models through ONNX Runtime 1.29, in process through FFM, with no JNI and no
+  library of Microsoft's on the class path. `OnnxModel` opens pinned files (each checked against its sha256 before
+  anything else reads it) in this JVM or in an isolation worker, where only tensors' types, shapes and bytes cross.
+  `Tensor`, `TensorSpec` and `ElementType` are runtime-neutral. `WordPiece` is BERT's uncased tokenizer in plain Java,
+  matching Hugging Face's `tokenizers` on accents, CJK, emoji and over-length input; MiniLM's embeddings through it
+  match Embabel's ONNX service to 1e-6.
+- Before ONNX Runtime parses a model, `OnnxScan` refuses: tensor data outside the file, unless in a sibling file the
+  caller pins, within its size; operator domains other than ONNX's and ONNX Runtime's own; training information; an
+  IR version newer than 14; malformed bytes; files past depth and size caps. Its refusals (`ModelRefused`) are fixed
+  words.
+- A run that fails with an ONNX Runtime code saying its state may be unknown (an engine or execution provider error, a
+  runtime exception, a device reset) breaks the session: later runs throw `SessionBroken`, and in a worker the session
+  is replaced on the next run. A wrong input (`ORT_INVALID_ARGUMENT`) doesn't.
+- ONNX Runtime's telemetry is off. Microsoft's own builds send trace events to Microsoft by default, on Linux and macOS
+  too; Fornax sets `ORT_DISABLE_TELEMETRY` before the library loads (`-Dfornax.onnxruntime.telemetry=true` to leave it
+  on), and the libraries it ships are built from source without telemetry.
+- ONNX Runtime's natives jars, `org.fornax4j:fornax-onnxruntime-<os>-<arch>` for `linux-x86_64`, `linux-aarch64` and
+  `macos-aarch64`. With Maven, add `org.fornax4j:fornax-onnxruntime` (type pom) beside `fornax-onnx`, and its profiles
+  pick the jar for the machine, as `fornax-natives` does; with Gradle, add the jar for your platform. Windows has no
+  such jar yet: point `-Dfornax.onnxruntime.lib` at Microsoft's `onnxruntime.dll` (from its Maven Central jar), and
+  Fornax turns that build's telemetry off before loading it (`ORT_DISABLE_TELEMETRY`, and `DisableTelemetryEvents` for
+  Windows' trace events). Not tested on Windows yet (#291). Each is ONNX Runtime 1.29.0 built from its
+  release commit with `--no_telemetry`, with its MIT license, third-party notices and where it was built in
+  `META-INF/onnxruntime/`. One build serves every backend, so it is found whatever `fornax.backend` says;
+  `NativeLibrary.find` gives the file `load` would use, natives jars included.
+- The model an engine loads is the pinned file: `HfCache.find`, which `LlamaModel`, `TtsModel`, `WhisperModel`,
+  `DemucsModel` and Fornax Studio load through, finds a file as `FornaxHub`'s status does. Another version at the same
+  path, in another snapshot, is no longer taken for a catalogue file, and `downloaded()` agrees with `status`.
+  `ModelSet.Source.in(cacheRoot)` and `ModelCatalog.source(repo, file)` are new. `HfCache.find` and `require` now
+  refuse a malformed repo or a path that leaves it (`IllegalArgumentException`), and no longer return a directory.
+- `HfCache.require`'s message, and the new `HfCache.downloadCommand(repo, files...)` and `downloadCommand()` of
+  `TtsModel`, `WhisperModel` and `DemucsModel`'s weights, name the `hf download` command at the catalogue's pinned
+  commit (`--revision`). `HfCache.snapshotFiles(snapshot)` lists one snapshot's complete files as `HfCache.files` does;
+  Fornax Studio's chat models are found through `HfCache.files`, so a file in several snapshots is `refs/main`'s.
+- On a disk where the cache can't link a file to its blob (Windows without Developer Mode), a pull counts the copy it
+  makes of each file when it checks free space, reports it (`PullProgress.Phase.COPYING`), and moves a copy into place
+  only once it is whole. Evicting a pinned file frees its blob too, and a copy a killed pull left, but not one a live
+  pull is making. A pull that must write to a cache it can't fails with `HubException.Reason.CACHE_NOT_WRITABLE`.
+- Catalogue models are pinned to a commit, so a download is the same file every time: each file is checked against the
+  sha256 it has at that commit. The file already in the cache from an earlier commit of the repo, with that hash, isn't
+  downloaded again. `ModelSet.Source` takes the hash as a fourth argument (`pinned()` says whether it has both).
+- On Windows, natives built on a machine with AMX: freeing a model no longer corrupts the heap (#202). Seen in llama.cpp;
+  the other engines have the same code and the same fix.
+- A model folder's `mmproj-F16.gguf`, or another projector whose name doesn't say its model, is used only from a folder
+  named for its repo, so one model never loads another's. If you have MedGemma's loose in a model folder, move it into
+  `unsloth/medgemma-1.5-4b-it-GGUF/` there (#186).
+
+## 0.3.3 (2026-12-04)
+
+- Studio's backend: an image request takes reference images, as OpenAI's images-edit request does: `image`, one data: URL
+  or a list of up to four, beside the prompt. Qwen-Image-Edit 2511 is offered, and needs one; FLUX.2 [klein] may have
+  some; the other image models refuse them. `ModelCatalog.needsRefImage` and `takesRefImages` say which, for the CLI,
+  the OpenAI server and Studio alike; `fornax image` now refuses a `--ref` for a model that takes none, rather than
+  drop it. Without a width and height, an edit is the first reference's size (down to a multiple of 16, from 256 to
+  2048); an empty string, alone or in the list, is none.
+- Studio's backend: an image sent in a request (a reference, a first frame, or one to inspect) that is cut short or
+  damaged is a 400 in fixed words, not a 500; and only an 8-bit PNG or JPEG is taken, so a TIFF, GIF or 16-bit PNG
+  can't need a raster many times its pixels in the JVM that holds the models.
+- `fornax rm` no longer deletes, unasked, the files of another downloaded model that needs them: removing `ace-step`
+  took all of `ace-step-turbo`'s, and `ace-step-xl` `ace-step-xl-turbo`'s, as a model is kept files only while it has
+  some of its own. It now names such a model and asks; without a terminal it refuses, and `--yes` goes ahead.
+  `--dry-run` lists each file it would delete and each model it would break. The new `FornaxHub.planEviction` (an
+  `EvictionPlan`) says the same to an app, deleting nothing; `evict` deletes as before.
+- Studio's backend: a clip's first frame of any size is cropped about its centre to the clip's shape and scaled with Lanczos
+  before the engine has it, which scaled it by nearest neighbour (two-stage's draft still does, from twice its size), and a phone's picture is turned the right way up (EXIF),
+  for the vision models too. One with a side under 64 pixels, or longer than 2.4 times its width, is refused.
+- Studio's backend: LTX-2.5 dev renders in one pass (20 steps, guidance 3), and two-stage with it is refused. Two-stage's
+  steps are the distilled model's: with dev, in our comparisons, they gave soft clips, and one whose faces dissolved. For
+  the distilled model a guidance other than 1 is refused. The `VideoClip` example refuses dev in two-stage too. The models
+  are listed as "LTX-2.5 22B (recommended)" and "LTX-2.5 22B dev (experimental)"; their ids are as they were.
+  **Check before you upgrade** if you send `/api/video` either of these.
+- The `fornax` commands that load a model check its size against free memory first. A language model in llama.cpp, all on
+  the GPU, whose layers can't fit is refused, with what it needs and what there is; `--force`, or `FORNAX_MEMORY_CHECK=off`,
+  loads it anyway. Any other model that may not fit loads with a notice, and a download larger than the machine's memory is
+  noted. Where free memory can't be read (NVIDIA, Intel, Windows), it says so and loads. In code: `MemoryCheck`. The server,
+  `--engine jitllm` and models loaded from code don't check yet.
+- Fornax Studio's model list reads `FORNAX_MODEL_DIRS` and `fornax.modelDirs`, the documented model-folder settings; it
+  read only Studio's earlier names. Folders set by several names are now all searched, in the documented order.
+- `NativeLibrary.gpuRuntime(Path)` says which GPU runtime a library file is built for (Vulkan, HIP, CUDA or Metal), without
+  loading it. Fornax Studio's `/api/health` gives those of its llama.cpp and stable-diffusion.cpp (`gpuBackend`, null until
+  they are read, or if none is found), and Fornax's version (`fornaxVersion`).
+- When the Hub refuses a token, the message says where the token came from: `HF_TOKEN`, the file `hf auth login` writes,
+  or what an app names with the new `FornaxHub.Builder.token(token, from)`. Fornax Studio names itself.
+- Docs: [trusting a model file](https://fornax4j.org/docs/guides/models/#trusting-a-model-file). A model file from a
+  source you don't know can end the process; pinning it to a commit, or loading it in an isolation worker, protects
+  against that.
+- A Hub token or an `HF_ENDPOINT` that can't be used is refused when the Hub is first used, with a message that doesn't
+  repeat it; models already downloaded still work. A user name and password in `HF_ENDPOINT` are dropped: Java's HTTP
+  client never sent them. **Check before you upgrade** if your mirror's address has an `@` in its path: write it `%40`,
+  as a `/`, `?` or `#` in a password must be.
+- A model file whose vocabulary is missing or malformed is refused with an error at load.
+- A JSON schema or grammar the model can't satisfy at some point fails that request with an error; the model, and other
+  requests to it, go on.
+- When there isn't memory for a compute buffer, that call fails and the next one allocates its own.
+- Interrupting a caller's thread ends only that caller's call; the worker and its other calls go on.
+- A worker process is given the environment it needs and not the rest, so none of an app's tokens and keys
+  ([Isolation](https://fornax4j.org/docs/guides/isolation/#how-it-works) lists what passes), and turns its core dumps off
+  on Linux and macOS. **Check before you upgrade:** `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` and `_JAVA_OPTIONS` no longer
+  reach a worker, so heap and trust-store flags set there don't either (a warning says so): pass them with
+  `Worker.Options.withJvmArgs`. A `WorkerService` of your own that reads other variables is given them with the new
+  `withEnvironment`.
+- A JSON schema whose patterns are too costly to follow is refused (400 from the server), at most 1000 places at once
+  (`Schemas.MAX_PATTERN_COST`). **Check before you upgrade** if your schemas nest one repetition inside another.
+
+## 0.3.2 (2026-11-30)
+
+- An image in a chat must be PNG, JPEG, GIF or BMP, and audio WAV, MP3 or FLAC: the engine reads those itself. WebP, HEIC
+  and AVIF, which a machine with ffmpeg read before, are refused, and the error says to convert them first.
+- Fornax Studio's server refuses a request body over 64 MB (413), as the OpenAI server does, and a song `request` that
+  sets anything but the music: not the engine's models, adapters or batch sizes.
+- The directory natives are unpacked to is made the user's alone (0700), and a copy there that others could have written
+  is unpacked again. One that belongs to someone else (other than root), or that others may write to and this user can't
+  change, is refused: set `FORNAX_CACHE_DIR` to one of your own if you share one.
+- A worker's crash report has a name of its own in the temporary directory. Its path is in the exception, as before.
+- A native library comes from a full path (`fornax.library.path`, `FORNAX_LIBRARY_PATH` or `fornax.<name>.lib`) or a
+  natives jar. A relative path is refused, and `LD_LIBRARY_PATH` and the platform's other directories aren't searched: set
+  `FORNAX_LIBRARY_PATH` to the folder instead.
+- Audio with a sample that is no sound (NaN, infinite, or past 2^32) is refused, by `Audio.readWav` and by
+  every engine that takes `Audio`.
+- The OpenAI server counts a GIF by its screen, which is what is decoded, and takes room for a request body as it comes
+  rather than as it is declared.
+- A text with a NUL character is refused: engines took it for the end, so answered for less than was asked. The OpenAI
+  server refuses a `max_tokens` or `top_k` past 2147483647, which the engine took for another number.
+- Fornax loads no GPU backend but the one built into its libraries: none is looked for in the current directory or
+  anywhere else, and `GGML_BACKEND_PATH` is ignored.
+- Raw completions (`LlamaModel.complete`, with images, with slots, isolated) are handed on in whole characters. A piece
+  that ended part-way through one, as most emoji do, arrived as replacement characters (#219). With slots, a reply cut off
+  inside a character failed.
+- A number of 2^31 or more in a `chatJson` request (`max_tokens`, `top_k`) is held at the largest an engine takes.
+- An ACE-Step duration under 0.04 seconds or over 600, and a YuE2 one over 1,000,000, is refused as an argument.
+- Whisper: each transcription uses the VAD model it names. A `temperatureIncrement` between 0 and 0.001 is refused, as it
+  might never reach 1.
+- `DiffusionModel`: `lora_apply_mode` `immediately` is refused for fp8 weights on a backend that can't write to them (as
+  Vulkan can't). `auto` applies the LoRA at run time there, as before.
+- `LlamaModel.complete` with an image or audio needs text after the last one, for a model that puts none there itself.
+- Engines fail a call in more places where they ended the process: a song or Whisper model file that isn't what it should
+  be, a prompt that fills a song model's context, an embedding context that isn't a multiple of 256, and an audio clip
+  under 20 ms. A failure inside a GPU compute is as it was.
+- An engine's abort prints its backtrace itself. It started the gdb or lldb on the PATH, attached to the process.
+
+## 0.3.1 (2026-11-29)
+
+- Audio that is a single sample at the model's rate (3 samples at 44.1 kHz, say) is refused by `LlamaModel.chat` and
+  `chatJson`. It aborted the process (#205).
+- A prompt longer than llama.cpp's batch (2048 tokens) aborted the process, in a model without slots. It is read in
+  batches now, and can be cancelled between them.
+- A prompt that comes to no tokens is refused: in a model without slots, a chat whose template rendered nothing went
+  on from the previous call's.
+- The OpenAI server takes only a model's own voices as a speech `voice`, and OpenAI's names for the default. A model
+  with no voices takes none but those. A reference clip for `TtsModel` must be audio of at least two samples.
+- Image and video prompts containing `<image:` or `<embedding:` are refused, for every caller. Give images as
+  `refImages`. Textual inversion with `<embedding:>` stops working, with no replacement yet. To have the text itself in
+  a prompt, put a backslash before it: `\<image:`. stable-diffusion.cpp may open only the model's own files, and the
+  LoRAs and upscaler of a request.
 
 ## 0.3.0 (2026-11-29)
 

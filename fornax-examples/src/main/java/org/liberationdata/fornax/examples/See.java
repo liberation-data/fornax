@@ -14,7 +14,7 @@ import java.util.List;
  * Asks a vision language model about an image. Usage: See image.png ["question"]
  * [-Dmodel=qwen3-vl-4b|paddleocr-vl|medgemma-4b|qwen3.5-4b|..., or -Dmodel=/path/model.gguf -Dmmproj=/path/mmproj.gguf]
  * [-Dschema=schema.json: reply with JSON that follows that JSON schema].
- * Default model: hf download Qwen/Qwen3-VL-4B-Instruct-GGUF Qwen3VL-4B-Instruct-Q4_K_M.gguf mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf
+ * Default model: {@code fornax pull qwen3-vl-4b} (or the {@code hf download} command {@link org.liberationdata.fornax.HfCache#require} names when it's missing, at the commit the catalogue pins)
  */
 public class See {
     public static void main(String[] args) throws Exception {

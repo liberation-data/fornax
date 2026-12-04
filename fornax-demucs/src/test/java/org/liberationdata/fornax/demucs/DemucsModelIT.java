@@ -31,7 +31,7 @@ class DemucsModelIT {
     @BeforeAll
     static void setUp() {
         var w = DemucsModel.Weights.HTDEMUCS;
-        assumeTrue(w.downloaded(), "htdemucs not downloaded: hf download " + w.repo + " " + w.file);
+        assumeTrue(w.downloaded(), "htdemucs not downloaded: " + w.downloadCommand());
         demucs = new DemucsModel(w);
         mix = syntheticMix(48000, 12);
     }

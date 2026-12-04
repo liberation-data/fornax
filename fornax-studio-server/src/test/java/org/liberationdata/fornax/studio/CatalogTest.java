@@ -2,19 +2,31 @@ package org.liberationdata.fornax.studio;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.llama.LlamaModel;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class CatalogTest {
     @TempDir Path root;
 
+    /** A catalogue file's snapshot is its pinned commit's, as a pull makes it; any other file's is {@code snapshot}. */
+    static String pinned(String repo, String path, String snapshot) {
+        return ModelCatalog.source(repo, path).map(ModelSet.Source::revision).orElse(snapshot);
+    }
+
     private void file(String repo, String snapshot, String path, int bytes) throws Exception {
-        Path p = root.resolve("models--" + repo.replace("/", "--")).resolve("snapshots").resolve(snapshot).resolve(path);
+        Path p = root.resolve("models--" + repo.replace("/", "--")).resolve("snapshots").resolve(pinned(repo, path, snapshot)).resolve(path);
         Files.createDirectories(p.getParent());
         Files.write(p, new byte[bytes]);
     }
@@ -35,6 +47,18 @@ class CatalogTest {
         assertEquals(12, sharded.sizeBytes());
         assertEquals("Model-Q4", sharded.name());
         assertTrue(sharded.available());
+    }
+
+    @Test void aChatModelInSeveralSnapshotsIsRefsMains() throws Exception {
+        file("some/Model-GGUF", "a", "Model-Q4.gguf", 3);
+        file("some/Model-GGUF", "b", "Model-Q4.gguf", 5);
+        Path refs = root.resolve("models--some--Model-GGUF/refs");
+        Files.createDirectories(refs);
+        Files.writeString(refs.resolve("main"), "b");
+
+        List<Catalog.Model> chat = new Catalog(root).chatModels();
+        assertEquals(List.of("chat:some/Model-GGUF/Model-Q4.gguf"), chat.stream().map(Catalog.Model::id).toList());
+        assertEquals(5, chat.get(0).sizeBytes(), "refs/main's snapshot, not the first in order");
     }
 
     @Test void speechModelsAreNotChatModelsThoughTheirArchitectureIs() throws Exception {
@@ -60,7 +84,7 @@ class CatalogTest {
     }
 
     private void bytes(String repo, String snapshot, String path, byte[] content) throws Exception {
-        Path p = root.resolve("models--" + repo.replace("/", "--")).resolve("snapshots").resolve(snapshot).resolve(path);
+        Path p = root.resolve("models--" + repo.replace("/", "--")).resolve("snapshots").resolve(pinned(repo, path, snapshot)).resolve(path);
         Files.createDirectories(p.getParent());
         Files.write(p, content);
     }
@@ -138,6 +162,105 @@ class CatalogTest {
         assertFalse(catalog.find("vision:gemma4-26b").orElseThrow().available());   // the same mmproj name, another repo's
     }
 
+    @Test void transcriptionIsWhisperFirstAndQwen3AsrTextOnly() throws Exception {
+        var w = LlamaModel.Weights.QWEN3_ASR_0_6B;
+        file(w.repo, "a", w.modelFile, 4);
+        var catalog = new Catalog(root);
+        assertFalse(catalog.find("transcription:qwen3-asr-0.6b").orElseThrow().available());   // its mmproj too
+        file(w.repo, "a", w.mmprojFile, 1);
+        var asr = catalog.find("transcription:qwen3-asr-0.6b").orElseThrow();
+        assertTrue(asr.available());
+        assertEquals(5, asr.sizeBytes());
+        assertEquals(List.of("gguf", "mmproj"), asr.parts().stream().map(Catalog.Part::role).toList());
+        assertEquals(false, asr.defaults().get("words"));
+        assertEquals(true, asr.defaults().get("fast"));
+        assertTrue(catalog.chatModels().isEmpty());   // by its repo, though these files have no header to read
+        var presets = catalog.transcriptionPresets();
+        assertEquals(List.of("transcription:whisper-large-v3-turbo", "transcription:whisper-base.en", "transcription:qwen3-asr-0.6b",
+                "transcription:qwen3-asr-1.7b"), presets.stream().map(Catalog.Model::id).toList());   // the first is the default
+        assertEquals(List.of("whisper.cpp", "whisper.cpp", "llama.cpp", "llama.cpp"), presets.stream().map(Catalog.Model::engine).toList());
+        assertEquals(List.of(true, true, false, false), presets.stream().map(m -> m.defaults().get("words")).toList());
+        assertEquals(List.of(false, false, true, false), presets.stream().map(m -> m.defaults().get("fast")).toList());
+        assertTrue(presets.stream().allMatch(m -> m.kind() == Catalog.Kind.transcription));
+        // each is the catalogue's set by its alias, so the studio's downloads find it
+        for (var m : presets) {
+            var set = org.liberationdata.fornax.hub.ModelCatalog.require(m.id());
+            assertEquals(set.title(), m.name());
+            assertEquals(m.parts().stream().map(p -> p.role() + " " + p.repo() + "/" + p.file()).toList(),
+                    set.parts().stream().map(p -> p.role() + " " + p.primary().repo() + "/" + p.primary().file()).toList(), m.id());
+        }
+    }
+
+    /** Each image preset is the catalogue's set by its alias, so the studio's downloads find it, and says what refs it takes. */
+    @Test void imagePresetsAreTheCataloguesSetsByTheirAliases() {
+        for (var m : new Catalog(root).imagePresets()) {
+            var set = org.liberationdata.fornax.hub.ModelCatalog.require(m.id());
+            assertEquals(set.title(), m.name(), m.id());
+            assertEquals(m.parts().stream().map(p -> p.role() + " " + p.repo() + "/" + p.file()).toList(),
+                    set.parts().stream().map(p -> p.role() + " " + p.primary().repo() + "/" + p.primary().file()).toList(), m.id());
+            String refs = org.liberationdata.fornax.hub.ModelCatalog.needsRefImage(set) ? "required"
+                    : org.liberationdata.fornax.hub.ModelCatalog.takesRefImages(set) ? "optional" : null;
+            assertEquals(refs, m.defaults().get("refImages"), m.id());
+        }
+    }
+
+    @Test void aModelFoldersProjectorIsAModelsOnlyUnderItsRepo() throws Exception {
+        var w = LlamaModel.Weights.MEDGEMMA_4B;   // mmproj-F16.gguf, as other repos' projectors are named
+        file(w.repo, "a", w.modelFile, 4);
+        Path folder = Files.createDirectories(root.resolve("folder"));
+        Files.write(folder.resolve(w.mmprojFile), new byte[1]);
+        var catalog = new Catalog(root, List.of(folder));
+        assertFalse(catalog.find("vision:medgemma-4b").orElseThrow().available());
+        Path its = Files.createDirectories(folder.resolve(w.repo)).resolve(w.mmprojFile);
+        Files.write(its, new byte[1]);
+        assertEquals(its, catalog.find("vision:medgemma-4b").orElseThrow().path("mmproj"));
+    }
+
+    @Test void aModelFolderWhoseNameOnlyEndsInTheReposIsntIt() throws Exception {
+        var w = LlamaModel.Weights.MEDGEMMA_4B;
+        file(w.repo, "a", w.modelFile, 4);
+        Path folder = Files.createDirectories(root.resolve("my-" + w.repo.substring(w.repo.indexOf('/') + 1)));
+        Files.write(folder.resolve(w.mmprojFile), new byte[1]);
+        assertNull(new Catalog(root, List.of(folder)).find("vision:medgemma-4b").orElseThrow().path("mmproj"));
+    }
+
+    @Test void aModelFolderMayItselfBeTheRepos() throws Exception {
+        var w = LlamaModel.Weights.MEDGEMMA_4B;
+        Path folder = Files.createDirectories(root.resolve(w.repo));
+        Path its = Files.write(folder.resolve(w.mmprojFile), new byte[1]);
+        Files.write(Files.createDirectories(folder.resolve(w.repo)).resolve(w.mmprojFile), new byte[1]);   // after its own
+        for (Path d : List.of(folder, folder.resolve("."))) {
+            Path found = new Catalog(root, List.of(d)).find("vision:medgemma-4b").orElseThrow().path("mmproj");
+            assertNotNull(found, d.toString());
+            assertEquals(its.toRealPath(), found.toRealPath());
+        }
+    }
+
+    /** The Models window (Pulls) and the Inspect window (Catalog) agree on a repo's folder: a ComfyUI root's models/ has it too. */
+    @Test void aProjectorTheHubFindsInAModelFolderIsTheCatalogs() throws Exception {
+        var w = LlamaModel.Weights.MEDGEMMA_4B;
+        Path folder = root.resolve("ComfyUI");
+        Path its = Files.createDirectories(folder.resolve("models").resolve(w.repo)).resolve(w.mmprojFile);
+        Files.write(its, new byte[1]);
+        var catalog = new Catalog(root, List.of(folder));
+        var hub = org.liberationdata.fornax.hub.FornaxHub.builder().cacheRoot(root)
+                .modelFolders(new org.liberationdata.fornax.hub.ModelFolders(List.of(folder))).build();
+        assertEquals(its, hub.find(w.repo, w.mmprojFile).orElseThrow());
+        assertEquals(its, catalog.find("vision:medgemma-4b").orElseThrow().path("mmproj"));
+    }
+
+    /** Each place a folder is searched, from the last to the first, so that each is found before those after it. */
+    @Test void aRepoFolderIsSearchedBeforeAFilesPathInTheRepo() throws Exception {
+        var w = LlamaModel.Weights.QWEN3_VL_4B;   // its projector's name says whose it is, so its path alone finds it
+        Path folder = root.resolve("folder");
+        String name = w.repo.substring(w.repo.lastIndexOf('/') + 1);
+        for (String place : List.of("", "models/" + name, "models/" + w.repo, name, w.repo)) {
+            Path p = Files.createDirectories(folder.resolve(place)).resolve(w.mmprojFile);
+            Files.write(p, new byte[1]);
+            assertEquals(p, new Catalog(root, List.of(folder)).find("vision:qwen3-vl-4b").orElseThrow().path("mmproj"));
+        }
+    }
+
     @Test void ltxWithoutItsAudioVaeIsAnotherModel() throws Exception {
         var ltx = new Catalog(root).find("video:ltx-2.5-distilled").orElseThrow();
         assertEquals(Catalog.Kind.video, ltx.kind());
@@ -146,6 +269,24 @@ class CatalogTest {
         assertEquals("video:ltx-2.5-distilled+silent", silent.id());
         assertNull(silent.path("audio_vae"));
         assertEquals(4, silent.parts().size());
+    }
+
+    @Test void ltxSaysWhichModelToPickAndWhatEachIsMadeFor() {
+        var catalog = new Catalog(root);
+        var distilled = catalog.find("video:ltx-2.5-distilled").orElseThrow();
+        var dev = catalog.find("video:ltx-2.5-dev").orElseThrow();
+        assertEquals("LTX-2.5 22B (recommended)", distilled.name());
+        assertEquals("LTX-2.5 22B dev (experimental)", dev.name());
+        assertEquals(List.of(8L, 1.0, true, true), recipe(distilled));
+        assertEquals(List.of(20L, 3.0, false, false), recipe(dev));
+        // the download list says the same as the picker
+        for (var m : List.of(distilled, dev)) {
+            assertEquals(m.name(), org.liberationdata.fornax.hub.ModelCatalog.require(m.id()).title());
+        }
+    }
+
+    private static List<Object> recipe(Catalog.Model m) {
+        return List.of(m.defaults().get("steps"), m.defaults().get("cfg"), m.defaults().get("twoStage"), m.defaults().get("cfgFixed"));
     }
 
     @Test void findsPartsInAModelFolderAfterTheCache() throws Exception {
@@ -165,6 +306,40 @@ class CatalogTest {
         assertTrue(ltx.available());
         assertEquals(folder.resolve("text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors"), ltx.path("llm"));
         assertTrue(ltx.path("vae").startsWith(root.resolve("models--Lightricks--LTX-2.5")));
+    }
+
+    private static final String FLUX = "flux-2-klein-base-4b-fp8.safetensors";
+
+    /** Each documented name sets the folders, for the model list and the downloads alike; in a Java of its own, for the environment's. */
+    @ParameterizedTest
+    @ValueSource(strings = {"fornax.modelDirs", "FORNAX_MODEL_DIRS", "fornax.studio.modelDirs", "FORNAX_STUDIO_MODEL_DIRS"})
+    void everyNameOfTheModelFolderSettingIsRead(String name) throws Exception {
+        Path folder = Files.createDirectories(root.resolve("folder"));
+        Files.write(folder.resolve(FLUX), new byte[1]);
+        var b = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-cp", System.getProperty("java.class.path"));
+        b.environment().keySet().removeAll(Set.of("FORNAX_MODEL_DIRS", "FORNAX_STUDIO_MODEL_DIRS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS",
+                "_JAVA_OPTIONS"));
+        b.environment().put("HF_HUB_CACHE", root.resolve("hub").toString());
+        if (name.startsWith("FORNAX")) b.environment().put(name, folder.toString());
+        else b.command().add("-D" + name + "=" + folder);
+        b.command().add(FolderMain.class.getName());
+        Process p = b.redirectErrorStream(true).start();
+        String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(0, p.waitFor(), out);
+        assertEquals(List.of(root.resolve("hub").toString(), folder.resolve(FLUX).toString(), "PRESENT"), out.lines().toList());
+    }
+
+    static final class FolderMain {
+        public static void main(String[] args) {
+            var catalog = new Catalog();
+            System.out.println(catalog.root());
+            System.out.println(catalog.find("image:flux2-klein").orElseThrow().path("diffusion_model"));
+            for (Object m : Pulls.standard(catalog).catalogue()) {
+                if (!"flux2-klein".equals(((Map<?, ?>) m).get("id"))) continue;
+                for (Object part : (List<?>) ((Map<?, ?>) m).get("parts"))
+                    if ("diffusion_model".equals(((Map<?, ?>) part).get("role"))) System.out.println(((Map<?, ?>) part).get("state"));
+            }
+        }
     }
 
     @Test void anEmptyCacheHasNoChatModels() {

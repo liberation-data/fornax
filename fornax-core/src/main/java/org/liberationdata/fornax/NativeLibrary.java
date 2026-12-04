@@ -25,13 +25,13 @@ import java.util.Optional;
  *   picks one, else Metal, CUDA, HIP, Vulkan, CPU in that order. Set {@code -Dfornax.cache.dir} (or
  *   {@code FORNAX_CACHE_DIR}) to move the cache; by default it is {@code ~/.cache/fornax}, {@code ~/Library/Caches/fornax} or
  *   {@code %LOCALAPPDATA%\fornax\cache}</li>
- *   <li>the platform loader (LD_LIBRARY_PATH, DYLD_LIBRARY_PATH, system dirs)</li>
  * </ol>
+ * The paths of steps 1 to 3 must be absolute, and the platform's own search (LD_LIBRARY_PATH and the like) isn't used: a
+ * library is code that runs in this process, and which one must not depend on the directory it is started in.
  *
  * <p>On Linux, a library built for a GPU (Vulkan, HIP, CUDA), and on Windows one built for Vulkan, refuses to start
  * on a machine where that GPU runtime finds no GPU, since its engine would otherwise run on the CPU without a word,
- * and says what to install. (Not one the platform loader finds: Fornax doesn't know its file, so can't tell what it
- * was built for.) Set
+ * and says what to install. Set
  * {@code -Dfornax.allowCpu=true} (or {@code FORNAX_ALLOW_CPU=true}) to run on the CPU anyway. See {@link GpuCheck}.
  *
  * <p>Before the first library loads, Fornax sets the engines' tunables that it gives a default to, as environment
@@ -42,6 +42,9 @@ import java.util.Optional;
  *   Sets {@code GGML_CUDA_DISABLE_GRAPHS}.</li>
  *   <li>{@code fornax.vulkan.maxNodesPerSubmit} (no default): graph nodes per Vulkan submission. Lower it (8) when long
  *   submissions hit the GPU driver's timeout. Sets {@code GGML_VK_MAX_NODES_PER_SUBMIT}.</li>
+ *   <li>{@code fornax.onnxruntime.telemetry} (default {@code false}): ONNX Runtime's telemetry. Microsoft's own builds
+ *   (1.29 on) send trace events to Microsoft by default, Linux and macOS included, and only a variable read as the
+ *   library initialises stops all of them. Sets {@code ORT_DISABLE_TELEMETRY}.</li>
  * </ul>
  */
 public final class NativeLibrary {
@@ -55,31 +58,59 @@ public final class NativeLibrary {
         this.lookup = lookup;
     }
 
+    /**
+     * Sets the engines' tunables (above) now, as {@link #load} does before the first library loads. For a library
+     * loaded some other way than {@link #load} (ONNX Runtime's): call it before the library is opened ({@code dlopen}),
+     * since a library may read its variables as it initialises.
+     *
+     * <p>It runs once per process, under a lock. {@code setenv} (glibc's and macOS's alike) isn't guaranteed safe
+     * against a {@code getenv} running at the same moment in another thread; the JVM reads its environment once, at
+     * start-up, so what could race is native code already loaded in another thread reading a variable in that
+     * instant. That is the same exposure the engines' tunables have always had, and why they are set once, early,
+     * and never changed after.
+     */
+    public static void applyTunables() {
+        Tunables.apply();
+    }
+
     public static NativeLibrary load(String name) {
         Tunables.apply();
-        String file = System.mapLibraryName(name);
+        return open(name, find(name));
+    }
+
+    /**
+     * The file of library {@code name}, wherever {@link #load} would take it from: {@link #locate}'s places first, then
+     * a natives jar on the classpath, extracted to the cache. For a library loaded some other way than {@link #load}
+     * (ONNX Runtime's): call {@link #applyTunables} before opening it.
+     *
+     * @throws UnsatisfiedLinkError if it is nowhere, saying where it was looked for
+     */
+    public static Path find(String name) {
         Optional<Path> found = locate(name);
-        if (found.isPresent()) return open(name, found.get());
-        List<String> dirs = searchDirs();
+        if (found.isPresent()) return found.get();
         Optional<Path> bundled = BundledNatives.find(name);
-        if (bundled.isPresent()) return open(name, bundled.get());
-        try {
-            return new NativeLibrary(name, SymbolLookup.libraryLookup(file, Arena.global()));
-        } catch (IllegalArgumentException e) {
-            throw new UnsatisfiedLinkError(notFound(name, file, dirs, BundledNatives.platform(System.getProperty("os.name"),
-                    System.getProperty("os.arch"))));
-        }
+        if (bundled.isPresent()) return bundled.get();
+        throw new UnsatisfiedLinkError(notFound(name, System.mapLibraryName(name), searchDirs(),
+                BundledNatives.platform(System.getProperty("os.name"), System.getProperty("os.arch"))));
+    }
+
+    /**
+     * The GPU runtime the library file at {@code path} is built for: "Vulkan", "HIP (ROCm)", "CUDA" or "Metal". Read from
+     * the file, without loading it. Empty for a CPU build, or a file that can't be read.
+     */
+    public static Optional<String> gpuRuntime(Path path) {
+        return Optional.of(GpuCheck.linksTo(path)).filter(g -> g != GpuCheck.Gpu.NONE).map(g -> g.label);
     }
 
     /** The message when no copy of library {@code name} was found; on an Intel Mac, says there are no natives for one. */
     static String notFound(String name, String file, List<String> dirs, String platform) {
-        String m = "Fornax could not find " + file + " (searched " + dirs + ", the classpath for a fornax-natives jar, and "
-                + "the platform loader). ";
+        String m = "Fornax could not find " + file + " (searched " + dirs + " and the classpath for a "
+                + "fornax-natives jar). ";
         if (platform.equals("macos-x86_64"))
             return m + "Fornax publishes macOS natives for Apple silicon only, not Intel Macs. To try it on an Intel Mac, "
                     + "build the libraries with native/build.sh metal and set -Dfornax.library.path=<dir>.";
         return m + "Add the org.fornax4j:fornax-natives-<os>-<arch>-<backend> dependency, or set "
-                + "-Dfornax.library.path=<dir> or -Dfornax." + name + ".lib=<file>.";
+                + "-Dfornax.library.path=<dir> (or FORNAX_LIBRARY_PATH) or -Dfornax." + name + ".lib=<file> to a full path.";
     }
 
     /** Opens the library file at {@code path}, and makes sure a GPU build has a GPU ({@link GpuCheck}). */
@@ -113,6 +144,7 @@ public final class NativeLibrary {
             if (!Boolean.parseBoolean(properties.getProperty("fornax.gpu.graphs", "false"))) set.accept("GGML_CUDA_DISABLE_GRAPHS", "1");
             String nodes = properties.getProperty("fornax.vulkan.maxNodesPerSubmit");
             if (nodes != null) set.accept("GGML_VK_MAX_NODES_PER_SUBMIT", nodes);
+            if (!Boolean.parseBoolean(properties.getProperty("fornax.onnxruntime.telemetry", "false"))) set.accept("ORT_DISABLE_TELEMETRY", "1");
         }
 
         /**
@@ -164,17 +196,28 @@ public final class NativeLibrary {
 
     /**
      * Where {@link #load} would find {@code libNAME} through Fornax's own settings (steps 1 to 3), without loading it.
-     * Empty means {@code load} goes on to a natives jar and then the platform loader.
+     * Empty means {@code load} goes on to a natives jar.
+     *
+     * @throws UnsatisfiedLinkError if one of the settings is a relative path
      */
     public static Optional<Path> locate(String name) {
         String exact = System.getProperty("fornax." + name + ".lib");
-        if (exact != null) return Optional.of(Path.of(exact));
+        if (exact != null) return Optional.of(absolute("-Dfornax." + name + ".lib", exact));
         String file = System.mapLibraryName(name);
+        for (String d : searchDirs()) absolute("fornax.library.path (or FORNAX_LIBRARY_PATH)", d);   // all of them, so that the order doesn't hide one
         for (String d : searchDirs()) {
             Path p = Path.of(d, file);
             if (Files.isRegularFile(p)) return Optional.of(p);
         }
         return Optional.empty();
+    }
+
+    private static Path absolute(String setting, String path) {
+        Path p = Path.of(path);
+        if (!p.isAbsolute())
+            throw new UnsatisfiedLinkError(setting + " is a relative path, " + path + ", which would load whatever is there in the "
+                    + "directory Fornax is started in. Give its full path, such as " + p.toAbsolutePath() + ".");
+        return p;
     }
 
     /** The directories from {@code fornax.library.path} and {@code FORNAX_LIBRARY_PATH}, in search order. */
@@ -197,6 +240,16 @@ public final class NativeLibrary {
     }
 
     public static Linker linker() { return LINKER; }
+
+    /**
+     * {@code text} as a C string. One with a NUL in it is refused: C ends a string there, so the engine would be given
+     * less than was asked for, or than was checked.
+     */
+    public static MemorySegment cString(Arena arena, String text) {
+        int nul = text.indexOf('\0');
+        if (nul >= 0) throw new IllegalArgumentException("the text has a NUL character (at " + nul + "), which an engine would take for its end");
+        return arena.allocateFrom(text);
+    }
 
     /** Reads a NUL-terminated C string, or null for NULL. */
     public static String string(MemorySegment s) {

@@ -1,17 +1,17 @@
 ---
 title: Maven and Gradle
-description: Add Fornax to a Maven or Gradle build from Maven Central - the org.fornax4j engine modules, the natives jar for each platform, and how a GPU backend is chosen.
+description: Add Fornax4j to a Maven or Gradle build from Maven Central - the org.fornax4j engine modules, the natives jar for each platform, and how a GPU backend is chosen.
 ---
 
-From the first release, Fornax is on Maven Central under the group **`org.fornax4j`**. A build needs two things: an
+From the first release, Fornax4j is on Maven Central under the group **`org.fornax4j`**. A build needs two things: an
 engine module, and the **natives jar** for your platform, which holds the engines' native libraries. Your app then
 needs no native build of its own.
 
-For a complete app to copy, see [`samples/hello-fornax`](https://github.com/liberation-data/fornax/tree/main/samples/hello-fornax):
+For a complete app to copy, see [`samples/hello-fornax`](https://github.com/liberation-data/fornax4j/tree/main/samples/hello-fornax):
 a standalone Gradle and Maven project that streams a chat reply from Qwen3 4B. Fetch the model, then run
-`./gradlew run` or `mvn -q compile exec:java`. To try it against a Fornax you built, `./gradlew publishToMavenLocal`
-in the Fornax repository and run the sample with `-PfornaxLocal=true -PfornaxVersion=0.3.0-SNAPSHOT` (Gradle) or
-`-Dfornax.version=0.3.0-SNAPSHOT` (Maven).
+`./gradlew run` or `mvn -q compile exec:java`. To try it against a Fornax4j you built, `./gradlew publishToMavenLocal`
+in the Fornax4j repository and run the sample with `-PfornaxLocal=true -PfornaxVersion=0.3.5-SNAPSHOT` (Gradle) or
+`-Dfornax.version=0.3.5-SNAPSHOT` (Maven).
 
 ## The artifacts
 
@@ -26,9 +26,11 @@ The Java modules, each with sources and javadoc jars:
 | `fornax-yue2` | YuE2 songs (yue2.cpp) |
 | `fornax-whisper` | speech to text with word timings (whisper.cpp) |
 | `fornax-demucs` | stem separation: vocals and backing, drums, bass, ... (stems.cpp) |
-| `fornax-server` | an OpenAI-compatible HTTP server over the engines (JDK only); from 0.3.0, not yet released |
+| `fornax-onnx` | ONNX models through ONNX Runtime, on the CPU for now ([below](#onnx-models)) |
+| `fornax-server` | an OpenAI-compatible HTTP server over the engines (JDK only) |
+| `fornax-jitllm` | language and embedding models in Java on the GPU, through TornadoVM ([jitllm](/docs/guides/jitllm/)) |
 | `fornax-core` | what they share; each engine module brings it in |
-| `fornax-cli` | the [`fornax` command](/docs/guides/cli/), with `Main-Class` set, for `jbang org.fornax4j:fornax-cli:0.3.0`. Its POM takes the natives through `fornax-natives` (below), so Maven and JBang pick the host's jar; a Gradle build adds one itself |
+| `fornax-cli` | the [`fornax` command](/docs/guides/cli/), with `Main-Class` set, for `jbang org.fornax4j:fornax-cli:0.3.4`. Its POM takes the natives through `fornax-natives` (below), so Maven and JBang pick the host's jar; a Gradle build adds one itself |
 | `fornax-bom` | the versions of all of these and the natives below, to import once |
 
 The natives, one jar per platform and GPU backend, each with all seven engines' libraries:
@@ -53,7 +55,7 @@ val fornaxNatives =
     if (System.getProperty("os.name").startsWith("Mac")) "macos-aarch64-metal" else "linux-x86_64-vulkan"
 
 dependencies {
-    implementation(platform("org.fornax4j:fornax-bom:0.2.0"))  // versions for everything below
+    implementation(platform("org.fornax4j:fornax-bom:0.3.4"))  // versions for everything below
     implementation("org.fornax4j:fornax-llama")
     runtimeOnly("org.fornax4j:fornax-natives-$fornaxNatives")
 }
@@ -73,7 +75,7 @@ that builds: Maven activates its profiles by the OS and arch, so your POM needs 
         <dependency>
             <groupId>org.fornax4j</groupId>
             <artifactId>fornax-bom</artifactId>
-            <version>0.2.0</version>
+            <version>0.3.4</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -97,11 +99,29 @@ that builds: Maven activates its profiles by the OS and arch, so your POM needs 
 To ship for another platform than the one building, name its natives jar instead (`fornax-natives-macos-aarch64-metal`,
 version from the BOM).
 
+## ONNX models
+
+`fornax-onnx` runs ONNX models through ONNX Runtime 1.29.0, in process through FFM, on the CPU for now. ONNX Runtime
+comes in natives jars of its own, `fornax-onnxruntime-<os>-<arch>`, for `linux-x86_64`, `linux-aarch64` and
+`macos-aarch64`: built from ONNX Runtime's release commit without telemetry. One jar serves every backend, so it is
+found whatever `fornax.backend` says.
+
+- **Maven:** add `org.fornax4j:fornax-onnxruntime` (type `pom`, scope `runtime`) beside `fornax-onnx`. Its profiles
+  pick the jar for the machine, as `fornax-natives` does.
+- **Gradle:** add the jar for your platform, such as `runtimeOnly("org.fornax4j:fornax-onnxruntime-linux-x86_64")`.
+- **Windows:** there's no such jar yet. Point `-Dfornax.onnxruntime.lib` at Microsoft's `onnxruntime.dll` (in its Maven
+  Central jar, `com.microsoft.onnxruntime:onnxruntime:1.29.0`, under `ai/onnxruntime/native/win-x64/`). Not tested on
+  Windows yet ([#291](https://github.com/liberation-data/fornax4j/issues/291)).
+
+ONNX Runtime's telemetry is off. Microsoft's own builds send telemetry by default, on Linux and macOS too; Fornax4j sets
+`ORT_DISABLE_TELEMETRY` before the library loads (and `DisableTelemetryEvents` for Windows' trace events).
+`-Dfornax.onnxruntime.telemetry=true` leaves it on.
+
 ## Running
 
-Run with `--enable-native-access=ALL-UNNAMED`, as for any Fornax app.
+Run with `--enable-native-access=ALL-UNNAMED`, as for any Fornax4j app.
 
-The first time an engine loads, Fornax extracts its library from the natives jar into a per-version cache and loads it
+The first time an engine loads, Fornax4j extracts its library from the natives jar into a per-version cache and loads it
 from there:
 
 - Linux: `~/.cache/fornax/<version>/<platform>/` (`$XDG_CACHE_HOME/fornax/...` when that is set)
@@ -109,16 +129,19 @@ from there:
 
 Move the cache with `-Dfornax.cache.dir` or `FORNAX_CACHE_DIR`. Each copy is written to a temporary file and moved into
 place, so several JVMs starting at once never load a half-written library, and a copy is reused for as long as it
-matches the jar's.
+matches the jar's. A directory Fornax4j creates is yours alone (0700), and one of yours
+that others may write to has that taken away. One that belongs to someone else (other than root), that others may write
+to and you can't change, or that others could replace (a directory above it is theirs, or is writable by them and not
+sticky) is refused, so give each user a cache of their own, somewhere only they can write.
 
 ## Choosing a backend
 
 Each natives jar is one platform and one GPU backend, so **the jar you add is the choice**.
 
 - Natives jars for different platforms can sit side by side. To ship one build for every platform, add both;
-  Fornax loads the one for the machine it runs on.
+  Fornax4j loads the one for the machine it runs on.
 - If jars for several backends of the same platform are on the classpath, `-Dfornax.backend=vulkan` (or the
-  `FORNAX_BACKEND` environment variable) picks one. Otherwise Fornax prefers Metal, then CUDA, HIP, Vulkan and the CPU,
+  `FORNAX_BACKEND` environment variable) picks one. Otherwise Fornax4j prefers Metal, then CUDA, HIP, Vulkan and the CPU,
   in that order.
 - For HIP (ROCm), CUDA or anything else without a natives jar, build the libraries yourself
   ([Choosing a GPU backend](/docs/guides/gpu-backends/)) and point `-Dfornax.library.path` at them. An explicit path
@@ -129,5 +152,6 @@ The full search order is then:
 1. `-Dfornax.<name>.lib`, an exact file;
 2. `-Dfornax.library.path`;
 3. `FORNAX_LIBRARY_PATH`;
-4. a natives jar on the classpath;
-5. the platform loader's path.
+4. a natives jar on the classpath.
+
+The first three must be full paths.

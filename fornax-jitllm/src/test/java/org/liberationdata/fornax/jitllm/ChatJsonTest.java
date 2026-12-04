@@ -228,4 +228,122 @@ class ChatJsonTest {
         assertEquals(new Result("Plain", 3, 4, ""), ChatJson.result(new Result("Plain", 3, 4), false));
         assertEquals(new Result("51", 3, 4, "Okay."), ChatJson.result(new Result("Okay.\n</think>\n\n51", 3, 4), true));
     }
+
+    /** The streamed reasoning and answer are exactly what chat() returns: no stray <think>, no trailing whitespace. */
+    @Test void streamedReasoningIsTheResultsReasoning() {
+        assertStreamsAsResult(true, "hmm", "51", "<think>", "\nhmm", "\n", "</think>", "\n\n51");
+        assertStreamsAsResult(true, "hmm", "51", "<th", "ink>\nhmm", "\n\n</th", "ink>51");
+        assertStreamsAsResult(true, "hmm", "51", "hmm \n", "</think>51");
+        assertStreamsAsResult(false, "hmm", "51", "<think>\nhmm\n", "</think>\n\n51");
+        assertStreamsAsResult(true, "still going", "", "<think>still going \n");
+        assertStreamsAsResult(true, "", "", " <think>");
+        assertStreamsAsResult(true, "<thi", "", "<thi");
+    }
+
+    /** A long run of whitespace in the reasoning is held apart, so streaming it stays linear. */
+    @Test void heldBackWhitespaceStaysSmall() {
+        String spaces = " ".repeat(16);
+        var dropped = new ChatJson.Content(null, true);
+        dropped.accept("some text");
+        for (int i = 0; i < 10_000; i++) {
+            dropped.accept(spaces);
+            assertTrue(dropped.heldBack() <= "</think>".length(), "held back " + dropped.heldBack() + " after piece " + i);
+        }
+
+        List<String> answer = new ArrayList<>(), thought = new ArrayList<>();
+        var kept = new ChatJson.Content(answer::add, thought::add, false);
+        kept.accept("<think>a");
+        for (int i = 0; i < 10_000; i++) kept.accept(spaces);
+        kept.accept("b</think>c");
+        kept.finish();
+        assertEquals("a" + " ".repeat(160_000) + "b", String.join("", thought));
+        assertEquals("c", String.join("", answer));
+
+        List<String> trailing = new ArrayList<>();
+        var last = new ChatJson.Content(null, trailing::add, false);
+        last.accept("<think>a");
+        for (int i = 0; i < 1_000; i++) last.accept("  ");
+        last.accept("</think>c");
+        last.finish();
+        assertEquals("a", String.join("", trailing));
+    }
+
+    /**
+     * A long run of whitespace at the very start of a reply is kept apart from the few characters that show whether
+     * it opens with <think>, so looking for it stays cheap. heldBack() counts only those characters (and the
+     * reasoning's held whitespace), not the leading whitespace kept as content.
+     */
+    @Test void leadingWhitespaceStaysSmall() {
+        String spaces = " ".repeat(16);
+        List<String> answer = new ArrayList<>();
+        var inside = new ChatJson.Content(answer::add, true);
+        for (int i = 0; i < 10_000; i++) {
+            inside.accept(spaces);
+            assertTrue(inside.heldBack() <= "<think>".length(), "held back " + inside.heldBack() + " after piece " + i);
+        }
+        inside.accept("hmm</think>ok");
+        inside.finish();
+        assertEquals("ok", String.join("", answer));
+
+        List<String> content = new ArrayList<>();
+        var plain = new ChatJson.Content(content::add, false);
+        for (int i = 0; i < 10_000; i++) {
+            plain.accept(spaces);
+            assertTrue(plain.heldBack() <= "<think>".length(), "held back " + plain.heldBack() + " after piece " + i);
+        }
+        plain.accept("hello");
+        plain.finish();
+        assertEquals(" ".repeat(160_000) + "hello", String.join("", content));
+
+        List<String> after = new ArrayList<>(), thought = new ArrayList<>();
+        var opened = new ChatJson.Content(after::add, thought::add, false);
+        opened.accept("   ");
+        opened.accept("<think>x</think>y");
+        opened.finish();
+        assertEquals("x", String.join("", thought));
+        assertEquals("y", String.join("", after));
+    }
+
+    /**
+     * Every way of cutting a reply into two or three pieces streams what chat() returns for the whole reply, in both
+     * prompt modes, with and without a reasoning consumer.
+     */
+    @Test void everySplitStreamsAsTheWholeReply() {
+        List<String> replies = List.of("", "  \n ", "<think>", " <think>", "<think> \n", "<thi", "</think>",
+                "<think>\nhmm\n</think>\n\n51", "  <think> a  b \n</think>  c d ", "<think>a</thinkx b</think>c",
+                "hmm \n</think>51 ", "plain answer", "  plain </think> x", "<think>still going \n",
+                "<think>a  </th", "a</think></think>b", "<think></think>", " \n<thinker> no");
+        for (String reply : replies)
+            for (boolean opensInside : new boolean[]{false, true})
+                for (int i = 0; i <= reply.length(); i++)
+                    for (int j = i; j <= reply.length(); j++) {
+                        String[] pieces = {reply.substring(0, i), reply.substring(i, j), reply.substring(j)};
+                        Result r = ChatJson.result(new Result(reply, 3, 4), opensInside);
+                        List<String> answer = new ArrayList<>(), thought = new ArrayList<>(), alone = new ArrayList<>();
+                        var c = new ChatJson.Content(answer::add, thought::add, opensInside);
+                        var d = new ChatJson.Content(alone::add, opensInside);
+                        for (String p : pieces) {
+                            c.accept(p);
+                            d.accept(p);
+                        }
+                        c.finish();
+                        d.finish();
+                        String at = List.of(pieces) + " opensInside=" + opensInside;
+                        assertEquals(r.reasoning(), String.join("", thought), "reasoning streamed from " + at);
+                        assertEquals(r.text(), String.join("", answer), "answer streamed from " + at);
+                        assertEquals(r.text(), String.join("", alone), "answer alone streamed from " + at);
+                    }
+    }
+
+    private static void assertStreamsAsResult(boolean opensInside, String reasoning, String text, String... pieces) {
+        List<String> answer = new ArrayList<>(), thought = new ArrayList<>();
+        var c = new ChatJson.Content(answer::add, thought::add, opensInside);
+        for (String p : pieces) c.accept(p);
+        c.finish();
+        Result r = ChatJson.result(new Result(String.join("", pieces), 3, 4), opensInside);
+        assertEquals(reasoning, r.reasoning());
+        assertEquals(text, r.text());
+        assertEquals(r.reasoning(), String.join("", thought), "reasoning streamed from " + List.of(pieces));
+        assertEquals(r.text(), String.join("", answer), "answer streamed from " + List.of(pieces));
+    }
 }

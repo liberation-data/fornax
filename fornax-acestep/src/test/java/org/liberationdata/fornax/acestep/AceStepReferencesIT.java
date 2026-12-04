@@ -26,6 +26,36 @@ class AceStepReferencesIT {
         assertTrue(e.getMessage().contains("one file per path here"), e.getMessage());
     }
 
+    /** acestep.cpp checks none of these; each ended the process. The model answers the request after one. */
+    @Test
+    void aDurationItCantTakeFailsTheCall() {
+        assumeLibrary();
+        assumeTrue(FornaxHub.standard().status(ModelCatalog.require("ace-step-turbo")).available(), "ace-step-turbo not downloaded: fornax pull ace-step-turbo");
+        try (var model = new AceStepModel("ace-step-turbo")) {
+            for (String d : new String[]{"0.01", "1e30", "601"}) {
+                var e = assertThrows(IllegalArgumentException.class, () -> model.generate(
+                        "{\"caption\": \"solo piano\", \"lyrics\": \"[Instrumental]\", \"inference_steps\": 1, \"duration\": " + d + "}"), d);
+                assertTrue(e.getMessage().startsWith("duration must be"), e.getMessage());
+            }
+            assertTrue(model.generate("{\"caption\": \"solo piano\", \"lyrics\": \"[Instrumental]\", \"duration\": 1, \"seed\": 1, "
+                    + "\"inference_steps\": 1}").audio().seconds() > 0.5);
+        }
+    }
+
+    /** A VAE that isn't one ended the process on the first generation. */
+    @Test
+    void aFileThatIsntItsModelFailsTheCall() {
+        assumeLibrary();
+        assumeTrue(FornaxHub.standard().status(ModelCatalog.require("ace-step-turbo")).available(), "ace-step-turbo not downloaded: fornax pull ace-step-turbo");
+        String repo = "Serveurperso/ACE-Step-1.5-GGUF:";
+        try (var model = new AceStepModel(null, repo + "Qwen3-Embedding-0.6B-Q8_0.gguf", repo + "acestep-v15-turbo-Q8_0.gguf",
+                repo + "Qwen3-Embedding-0.6B-Q8_0.gguf", true)) {
+            for (int i = 0; i < 2; i++)
+                assertThrows(IllegalStateException.class, () -> model.generate("{\"caption\": \"solo piano\", \"lyrics\": \"[Instrumental]\", "
+                        + "\"duration\": 1, \"seed\": 1, \"inference_steps\": 1}"));
+        }
+    }
+
     @Test
     void loadsTheTurboSetByName() {
         assumeLibrary();

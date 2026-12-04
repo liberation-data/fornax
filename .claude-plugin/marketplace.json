@@ -1,0 +1,8 @@
+{
+  "name": "fornax4j",
+  "description": "Skills that run open models on your own machine with Fornax4j",
+  "owner": { "name": "Liberation Data", "url": "https://fornax4j.org" },
+  "plugins": [
+    { "name": "fornax4j", "source": "./plugins/fornax4j", "description": "Find and try local models for what you're building; draw, speak, transcribe, read images and make songs on your own machine" }
+  ]
+}

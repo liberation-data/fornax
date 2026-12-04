@@ -28,7 +28,7 @@ class VirtualThreadsIT {
     @BeforeAll
     static void find() {
         var path = HfCache.find(REPO, FILE);
-        assumeTrue(path.isPresent(), "model not downloaded: hf download " + REPO + " " + FILE);
+        assumeTrue(path.isPresent(), "model not downloaded: " + HfCache.downloadCommand(REPO, FILE));
         gguf = path.get().toString();
     }
 

@@ -7,12 +7,12 @@ description: Generate video with sound from Java with LTX-2.5 through stable-dif
 pipeline. This page covers **LTX-2.5**, which generates picture and sound together. The same API runs Wan and the
 other video models stable-diffusion.cpp supports.
 
-Video is the heaviest thing Fornax does. LTX-2.5 is a 22B model with a 12B text encoder, and a render takes minutes
+Video is the heaviest thing Fornax4j does. LTX-2.5 is a 22B model with a 12B text encoder, and a render takes minutes
 even at small sizes. Start small (see [Render small first](#render-small-first)).
 
 ## The files
 
-Fornax's example uses ComfyUI's int8 build of LTX-2.5 from `Lightricks/LTX-2.5`:
+Fornax4j's example uses ComfyUI's int8 build of LTX-2.5 from `Lightricks/LTX-2.5`:
 
 ```sh
 hf download Lightricks/LTX-2.5 \
@@ -23,14 +23,15 @@ hf download Lightricks/LTX-2.5 \
     latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors
 ```
 
-The upscaler is only for the [two-stage recipe](#the-two-stage-recipe). For the larger, slower `dev` model, swap
-`distilled` for `dev` in the first file name.
+The upscaler is only for the [two-stage recipe](#the-two-stage-recipe). Start with the distilled model: it is made
+to finish in few steps. The undistilled `dev` is the same size, takes about 20 steps at CFG 3 in one pass, and is for
+experiments: in our few comparisons it wasn't the better one, and its sound was less reliable. For it, swap `distilled` for `dev` in the first file name.
 
 ## A clip with sound
 
 `Config.builder().model("ltx-2.5-distilled")` (or `"ltx-2.5-dev"`) names the four model files, downloading what's
 missing (the upscaler too, for a request's `hires.model_path`). The repo is
-gated, so accept its terms and set `HF_TOKEN` first. File by file, as Fornax's example does:
+gated, so accept its terms and set `HF_TOKEN` first. File by file, as Fornax4j's example does:
 
 <!-- snippet: Video#ltx -->
 ```java
@@ -59,7 +60,7 @@ try (var model = new DiffusionModel(config)) {
 ```
 
 `generateVideo` returns a `Video`: its `frames` as `BufferedImage`s, its `fps`, and its `audio` (an `Audio`, the same
-type the song and speech models return, or `null` for a model without sound). Fornax doesn't encode video files; write
+type the song and speech models return, or `null` for a model without sound). Fornax4j doesn't encode video files; write
 the frames and the audio out and join them with ffmpeg, as the example does.
 
 The distilled model takes 8 steps at CFG 1; `dev` takes about 20 at CFG 3.
@@ -114,15 +115,18 @@ audio VAE (close to the original, not bit for bit: lay the original over the fin
 audio VAE (`audio_vae_path`) and works with first and last frames and with the two-stage recipe. Endless Country drove
 its lip-sync shots with a vocals-only stem (split from the mix) and laid the full mix over the cut.
 
+Give a keyframe at the clip's size (for two-stage, the refine's, which is twice the draft's). stable-diffusion.cpp takes any
+other, but crops it about its centre to the clip's shape, and scales it by nearest neighbour, which aliases fine patterns.
+
 LTX was trained on compressed frames. ComfyUI's LTX workflow passes each keyframe through H.264 at CRF 18 first, and
-Fornax's example can do the same (`-Ppreprocess=18`), though in tests it made no visible difference.
+Fornax4j's example can do the same (`-Ppreprocess=18`), though in tests it made no visible difference.
 
 ## The two-stage recipe
 
 For a sharper result, render a draft at half size, upscale its latent with LTX's learned ×2 upscaler, then refine it
 at full size. This is ComfyUI's "Image to Video (LTX-2.5)" workflow, step for step:
 
-| ComfyUI | Fornax |
+| ComfyUI | Fornax4j |
 |---|---|
 | Stage 1: half size, `ManualSigmas` 1.0 … 0.421875, 0, euler_ancestral, CFG 1 | `sample.sigmas`, `sample.method=euler_a` |
 | `LTXVImgToVideoInplace` strength 0.7 | `strength=0.7` |
@@ -130,6 +134,9 @@ at full size. This is ComfyUI's "Image to Video (LTX-2.5)" workflow, step for st
 | `LTXVLatentUpsampler` with the ×2 model | `hires.upscaler=model` plus `hires.model_path` |
 | Stage 2: sigmas 0.85, 0.725, 0.4219, 0, first frame at 1.0 | `hires.sigmas`; stable-diffusion.cpp holds the first frame fully in the refine |
 | Tiled VAE decode | `vae_tiling.enabled` |
+
+The recipe is for the distilled model: its sigmas are fixed. In our comparisons `dev` on them was
+soft, and once its faces dissolved, in ComfyUI too. Render `dev` in one pass. The example refuses `dev` in two-stage, and so does Fornax Studio's backend.
 
 In Java, that is a request with more options, at the draft size:
 
@@ -157,7 +164,7 @@ The output is twice the draft's size: 1344×896 here.
 
 :::caution[`hires.model_path` needs `hires.upscaler = "model"`]
 stable-diffusion.cpp only runs a learned upscaler when `hires.upscaler` is `"model"`. Otherwise it interpolates the
-latent and silently ignores `hires.model_path`, and refining an interpolated video latent ghosts badly. Fornax selects
+latent and silently ignores `hires.model_path`, and refining an interpolated video latent ghosts badly. Fornax4j selects
 the model for you when you give a model path without an upscaler, and refuses a model path with any other upscaler.
 :::
 
@@ -168,20 +175,20 @@ example).
 
 On Vulkan, a long clip can lose the GPU. A 13 s LTX clip (313 frames) refined at 1344×896 lost the device on its first
 refine step: its attention and feed-forward layers over 47,040 tokens each ran as one GPU dispatch, longer than the
-amdgpu driver's 2 s compute timeout. Fornax's stable-diffusion.cpp now splits that work into short chunks with the
+amdgpu driver's 2 s compute timeout. Fornax4j's stable-diffusion.cpp now splits that work into short chunks with the
 same output, by default only on Vulkan (`SD_FA_CHUNK_FLOPS`, `SD_FF_CHUNK_FLOPS`); for a long clip on Vulkan also pass
 `-Dfornax.vulkan.maxNodesPerSubmit=1`. See [Troubleshooting](/docs/troubleshooting/#device-lost-or-ring-timeout-on-long-video).
 
 Long clips used to come out wrong on Vulkan: from 257 frames at 1344×896 the two-stage recipe gave a hazy, mottled
-clip and the sound was off ([#112](https://github.com/liberation-data/fornax/issues/112)). A flash-attention sum
-overflowed 16-bit floats in the cross-attention between sound and picture. Fornax's engines now keep that sum in 32-bit
+clip and the sound was off ([#112](https://github.com/liberation-data/fornax4j/issues/112)). A flash-attention sum
+overflowed 16-bit floats in the cross-attention between sound and picture. Fornax4j's engines now keep that sum in 32-bit
 floats, and a 257-frame Vulkan render comes out sharp, with the same scene as HIP's. The fix can slow attention; how
 much isn't settled yet.
 
 HIP (ROCm) is still the better backend for long clips. It doesn't have that timeout: its work goes through user
 queues that the timeout doesn't cover. It was also about 2.7× faster per LTX step on the Radeon 8060S (44 s against
 119 s at 672×448×313, after a slower first step). Build it with `native/build.sh hip`; see
-[Choosing a GPU backend](/docs/guides/gpu-backends/#hip-rocm). Fornax turns off ggml's HIP graphs by default, which
+[Choosing a GPU backend](/docs/guides/gpu-backends/#hip-rocm). Fornax4j turns off ggml's HIP graphs by default, which
 would otherwise overflow a JVM thread's stack on LTX.
 
 For shorter clips on Vulkan, tiled VAE decoding and `-Dfornax.vulkan.maxNodesPerSubmit=8` (`-Pfornax.vulkan.maxNodesPerSubmit=8`

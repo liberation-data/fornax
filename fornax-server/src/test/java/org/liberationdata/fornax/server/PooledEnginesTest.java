@@ -32,6 +32,25 @@ class PooledEnginesTest {
         return new PooledEngines(hub(), new ModelPool(1L << 30, null), List.of(models), 0, 1, PullListener.NONE, s -> {}, allowDownloads);
     }
 
+    /** Neither a token nor where it is kept reaches whoever asks for a model, however the token is malformed. */
+    @Test void aRefusedTokenIsNotRepeated() {
+        for (String token : List.of("hf_secret\nhf_other", "\ufeffhf_secret")) unsendable(token);
+    }
+
+    private void unsendable(String token) {
+        var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(new ModelFolders(List.of(dir.resolve("models"))))
+                .offline(false).endpoint(java.net.URI.create("http://127.0.0.1:9")).token(token, "/home/someone/private/token").build();
+        try (var e = new PooledEngines(hub, new ModelPool(1L << 30, null), List.of(REF, "qwen3-4b"), 0, 1, PullListener.NONE, s -> {}, false)) {
+            for (String model : List.of(REF, "qwen3-4b")) {   // a reference, and a catalogue model
+                ApiError x = assertThrows(ApiError.class, () -> e.chat(model, "{}", false, null, new Engines.Stopper()), model);
+                assertEquals(500, x.status, model);
+                String sent = x.body().toString();
+                assertTrue(sent.contains("can't be sent"), sent);
+                assertFalse(sent.contains("hf_secret") || sent.contains("hf_other") || sent.contains("/home/someone"), sent);
+            }
+        }
+    }
+
     static ApiError notServed(org.junit.jupiter.api.function.Executable call) {
         ApiError e = assertThrows(ApiError.class, call);
         assertEquals(404, e.status, e.getMessage());
@@ -56,6 +75,56 @@ class PooledEnginesTest {
         }
     }
 
+    /** A 400 whatever the model, one that isn't served included: nothing is looked up or loaded for it. */
+    @Test void aVoiceThatIsAFileIsRefusedBeforeAnyModelIsLookedUp() {
+        try (var e = engines(false)) {
+            for (String model : new String[] {e.defaultModel(Use.SPEECH), "voxcpm2", "no-such-model"})
+                for (String voice : new String[] {"@/some/clip.wav", "@clip.wav", "@"}) {
+                    ApiError x = assertThrows(ApiError.class, () -> e.speak(model, "Hi", voice, 0), model + " " + voice);
+                    assertEquals(400, x.status, x.getMessage());
+                    assertEquals("voice", x.param);
+                }
+        }
+    }
+
+    /** The model was asked for with --model, so it is served; it isn't there, so reaching it would be another error. */
+    @Test void aPromptThatNamesAFileIsRefusedBeforeItsModelIsLoaded() {
+        var set = ModelCatalog.byName("flux2-klein").orElseThrow();
+        assertDoesNotThrow(() -> {
+            for (var p : set.parts()) {
+                Path f = dir.resolve("models").resolve(p.primary().file());
+                Files.createDirectories(f.getParent());
+                Files.write(f, new byte[]{0});
+            }
+        });
+        try (var e = engines(false)) {
+            for (String prompt : new String[] {"a <image:/some/photo.png>", "<embedding:x>"}) {
+                ApiError x = assertThrows(ApiError.class, () -> e.images("flux2-klein", new Engines.ImageJob(prompt, 64, 64, 1, null, 0, 1)));
+                assertEquals(400, x.status, x.getMessage());
+                assertEquals("prompt", x.param);
+            }
+        }
+    }
+
+    @Test void aModelsVoicesAreTheOnlyOnesPassedOn() {
+        var kokoro = List.of("af_heart", "am_adam");
+        assertEquals("am_adam", PooledEngines.voice("kokoro", kokoro, "am_adam"));
+        assertEquals("af_heart", PooledEngines.voice("kokoro", kokoro, null));
+        assertEquals("af_heart", PooledEngines.voice("kokoro", kokoro, "Alloy"));
+        assertNull(PooledEngines.voice("voxcpm2", List.of(), null));
+        assertNull(PooledEngines.voice("voxcpm2", List.of(), "alloy"));
+        for (String v : new String[] {"nobody", "", " @clip.wav", "@clip.wav", "/some/clip.wav"}) {
+            assertEquals("voice", assertThrows(ApiError.class, () -> PooledEngines.voice("kokoro", kokoro, v), v).param);
+            ApiError x = assertThrows(ApiError.class, () -> PooledEngines.voice("voxcpm2", List.of(), v), v);
+            assertEquals(400, x.status);
+            assertEquals("voice", x.param);
+            assertTrue(x.getMessage().contains("no voices"), x.getMessage());
+        }
+        // a model that named a voice like a file still couldn't have it passed on as one
+        assertThrows(ApiError.class, () -> PooledEngines.voice("m", List.of("@clip.wav"), "@clip.wav"));
+        assertThrows(ApiError.class, () -> PooledEngines.voice("m", List.of("@clip.wav"), null));
+    }
+
     @Test void theModelsItWasStartedWithAndThoseDownloadedAreServed() throws Exception {
         try (var e = engines(false, "qwen3-4b", REF)) {
             e.checkChat("qwen3-4b", false);
@@ -72,6 +141,52 @@ class PooledEnginesTest {
             e.checkChat("qwen3-0.6b", false);
             assertTrue(e.models().stream().anyMatch(m -> m.id().equals("qwen3-0.6b")));
             notServed(() -> e.checkChat("qwen3-4b", false));
+        }
+    }
+
+    /** HF_ENDPOINT's user and password, which a Hub's failure named, aren't sent to a caller: a 404, and a 500. */
+    @Test void aFailureOfTheHubDoesntSendTheEndpointsPassword() throws Exception {
+        var answer = new java.util.concurrent.atomic.AtomicInteger(404);
+        var fake = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        fake.createContext("/", x -> { x.getResponseHeaders().set("X-Error-Code", "RepoNotFound"); x.sendResponseHeaders(answer.get(), -1); x.close(); });
+        fake.start();
+        String password = "pa55-in-the-endpoint";
+        var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(false)
+                .endpoint(java.net.URI.create("http://someone:" + password + "@127.0.0.1:" + fake.getAddress().getPort()))
+                .retryDelay(java.time.Duration.ofMillis(1)).build();
+        try (var e = new PooledEngines(hub, new ModelPool(1L << 30, null), List.of(), 0, 1, PullListener.NONE, s -> {}, true)) {
+            for (int status : new int[]{404, 500}) {
+                answer.set(status);
+                ApiError a = assertThrows(ApiError.class, () -> e.embed(REF, List.of("a")));
+                assertEquals(status, a.status, a.getMessage());
+                assertFalse(a.getMessage().contains(password) || a.body().toString().contains(password), a.getMessage());
+            }
+        } finally {
+            fake.stop(0);
+        }
+    }
+
+    /**
+     * A Hub address without a host doesn't stop the engines being made, or serving what is on disk; a request that needs
+     * the Hub is refused with words that don't repeat the address.
+     */
+    @Test void anUnusableEndpointIsRefusedOnlyByARequestThatNeedsTheHub() throws Exception {
+        String password = "pa55-in-the-endpoint";
+        var set = ModelCatalog.byName("qwen3-0.6b").orElseThrow();
+        for (var p : set.parts()) {
+            Path f = dir.resolve("models").resolve(p.primary().file());
+            Files.createDirectories(f.getParent());
+            Files.write(f, new byte[]{0});
+        }
+        var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(new ModelFolders(List.of(dir.resolve("models"))))
+                .offline(false).endpoint(java.net.URI.create("someone:" + password + "@hub.example")).build();
+        try (var e = new PooledEngines(hub, new ModelPool(1L << 30, null), List.of(), 0, 1, PullListener.NONE, s -> {}, true)) {
+            assertTrue(e.models().stream().anyMatch(m -> m.id().equals("qwen3-0.6b")));
+            e.checkChat("qwen3-0.6b", false);
+            ApiError a = assertThrows(ApiError.class, () -> e.embed(REF, List.of("a")));
+            assertEquals(400, a.status, a.getMessage());
+            assertEquals("a Hub's URL has a host, as https://huggingface.co has", a.getMessage());
+            assertFalse(a.body().toString().contains(password), a.body().toString());
         }
     }
 
@@ -121,13 +236,32 @@ class PooledEnginesTest {
             assertFalse(wrongKind.getMessage().contains("qwen3-asr"), wrongKind.getMessage());   // not offered where it's refused
         }
         // downloaded, it still isn't listed: the server can't run it
-        Path snapshot = dir.resolve("hf/models--ggml-org--Qwen3-ASR-0.6B-GGUF/snapshots/abc");
+        Path snapshot = dir.resolve("hf/models--ggml-org--Qwen3-ASR-0.6B-GGUF/snapshots")
+                .resolve(ModelCatalog.require("qwen3-asr-0.6b").parts().getFirst().primary().revision());   // the commit it's pinned to
         Files.createDirectories(snapshot);
         Files.writeString(snapshot.resolve("Qwen3-ASR-0.6B-Q8_0.gguf"), "x");
         Files.writeString(snapshot.resolve("mmproj-Qwen3-ASR-0.6B-Q8_0.gguf"), "x");
         assertTrue(hub().status(ModelCatalog.require("qwen3-asr-0.6b")).available());
         try (var e = engines(false)) {
             assertTrue(e.models().stream().noneMatch(m -> m.id().startsWith("qwen3-asr")), e.models().toString());
+        }
+    }
+
+    /** Detection and segmentation models run from Java (fornax-onnx); downloaded, the server doesn't list them. */
+    @Test void aDownloadedDetectionOrSegmentationModelIsNotListed() throws Exception {
+        for (String id : List.of("grounding-dino-tiny", "sam2.1-tiny")) {
+            var set = ModelCatalog.require(id);
+            for (var part : set.parts()) {
+                var src = part.primary();
+                Path file = dir.resolve("hf/models--" + src.repo().replace("/", "--") + "/snapshots/" + src.revision()).resolve(src.file());
+                Files.createDirectories(file.getParent());
+                Files.writeString(file, "x");
+            }
+            assertTrue(hub().status(set).available(), id);
+        }
+        try (var e = engines(false)) {
+            assertTrue(e.models().stream().noneMatch(m -> m.id().equals("grounding-dino-tiny") || m.id().startsWith("sam2")),
+                    e.models().toString());
         }
     }
 
@@ -213,5 +347,24 @@ class PooledEnginesTest {
         assertEquals(2048, PooledEngines.jitllmEmbeddingContext(8192));
         assertEquals(2048, PooledEngines.jitllmEmbeddingContext(0));   // the model's own would reserve the most
         assertEquals(512, PooledEngines.jitllmEmbeddingContext(512));
+    }
+
+    /** Qwen-Image-Edit needs a picture, which /v1/images/generations doesn't take: refused, naming the image models that don't. */
+    @Test void aModelThatNeedsAReferenceImageIsRefusedForGenerations() throws Exception {
+        var set = ModelCatalog.require("qwen-image-edit");
+        for (var p : set.parts()) {
+            Path f = dir.resolve("models").resolve(p.primary().file());
+            Files.createDirectories(f.getParent());
+            Files.write(f, new byte[]{0});
+        }
+        try (var e = engines(false)) {
+            ApiError x = assertThrows(ApiError.class, () -> e.images("qwen-image-edit", new Engines.ImageJob("p", 64, 64, 1, null, 0, 1)));
+            assertEquals(400, x.status);
+            String others = String.join(", ", ModelCatalog.of(org.liberationdata.fornax.hub.ModelSet.Kind.IMAGE).stream()
+                    .filter(m -> !ModelCatalog.needsRefImage(m)).map(org.liberationdata.fornax.hub.ModelSet::id).toList());
+            assertTrue(x.getMessage().startsWith("qwen-image-edit edits an image"), x.getMessage());
+            assertTrue(x.getMessage().endsWith("; use " + others), x.getMessage());
+            assertTrue(others.contains("flux2-klein") && !others.contains("qwen-image-edit"), others);
+        }
     }
 }

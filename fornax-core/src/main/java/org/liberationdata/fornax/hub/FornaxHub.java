@@ -52,9 +52,10 @@ import java.util.stream.Stream;
  *       {@link ModelFolders} (a ComfyUI models folder, say), so weights already on the machine are used where they
  *       are.</li>
  *   <li><b>Pull</b> what is missing into the Hugging Face cache, in the layout {@code huggingface_hub} uses, so Python
- *       tools see the files too. A pull resumes an interrupted download, checks each file's hash against the Hub's,
- *       reports progress, can be cancelled, waits for another process downloading the same file instead of
- *       downloading it twice, sends a token for gated repos, and checks free disk space before it starts.</li>
+ *       tools see the files too. A pull resumes an interrupted download, checks each file's hash against the Hub's
+ *       (or, for a {@link Source} that names its sha256, against that), reports progress, can be cancelled, waits
+ *       for another process downloading the same file instead of downloading it twice, sends a token for gated repos,
+ *       and checks free disk space before it starts.</li>
  *   <li><b>Status</b>: each part present, partly downloaded or missing, from the disk alone.</li>
  *   <li><b>Evict</b> a set's files from the cache, keeping blobs that another snapshot or set still uses.</li>
  * </ul>
@@ -72,7 +73,13 @@ public final class FornaxHub {
     private static final Duration LOCK_POLL = Duration.ofMillis(200);
     private static final long PROGRESS_EVERY_NANOS = 100_000_000L;
 
+    /** What {@link CacheLayout#link} copies at a time where links fail; a copy's first chunk is always reported. */
+    static final int COPY_CHUNK = 1 << 20;
+
     private final CacheLayout cache;
+
+    /** The cache's layout, for tests in this package. */
+    CacheLayout cacheLayout() { return cache; }
     private final ModelFolders folders;
     private final HubHttp http;
     private final long reserveBytes;
@@ -83,14 +90,17 @@ public final class FornaxHub {
     private FornaxHub(Builder b) {
         this.cache = new CacheLayout(b.cacheRoot != null ? b.cacheRoot : HfCache.root());
         this.folders = b.folders != null ? b.folders : ModelFolders.configured();
-        URI endpoint = b.endpoint != null ? b.endpoint : defaultEndpoint();
-        String token = b.tokenSet ? b.token : HubToken.find().orElse(null);
+        // refused at the Hub's first use, not here: what is on disk is still served
+        RepoIndex.Endpoint endpoint = RepoIndex.Endpoint.of(() -> b.endpoint != null ? RepoIndex.endpoint(b.endpoint) : RepoIndex.endpoint());
+        HubToken.Found found = b.tokenSet ? null : HubToken.found().orElse(null);
+        String token = found != null ? found.token() : b.token;
+        String tokenFrom = found != null ? found.from() : b.tokenFrom;
         HttpClient client = b.httpClient != null ? b.httpClient : HubHttp.defaultClient();
-        this.http = new HubHttp(URI.create(endpoint.toString().replaceAll("/+$", "")), token, client, b.retryDelay);
+        this.http = new HubHttp(endpoint, token, tokenFrom, client, b.retryDelay);
         this.reserveBytes = b.reserveBytes;
         this.offline = b.offline != null ? b.offline : envFlag("HF_HUB_OFFLINE");
         this.catalogue = b.catalogue != null ? List.copyOf(b.catalogue) : ModelCatalog.all();
-        this.index = new RepoIndex(endpoint, token, offline, client);   // one client: the builder's, if given
+        this.index = new RepoIndex(endpoint, token, tokenFrom, offline, client);   // one client: the builder's, if given
     }
 
     /**
@@ -121,13 +131,16 @@ public final class FornaxHub {
     public Map<String, Path> require(ModelSet set) {
         Map<String, Path> out = new LinkedHashMap<>();
         List<String> missing = new ArrayList<>();
+        String where = "";
         for (Part p : set.parts()) {
             Optional<Path> f = find(p);
-            if (f.isPresent()) out.put(p.role(), f.get()); else missing.add(p.role() + " (" + p.primary().repo() + " " + p.primary().file() + ")");
+            if (f.isPresent()) { out.put(p.role(), f.get()); continue; }
+            missing.add(p.role() + " (" + p.primary().repo() + " " + p.primary().file() + ")");
+            where += folders.whereToPut(p.primary());
         }
         if (!missing.isEmpty()) throw new IllegalStateException(set.id() + " is missing " + String.join(", ", missing)
                 + " in " + cache.root() + (folders.dirs().isEmpty() ? "" : " and " + folders.dirs())
-                + ". Pull it with FornaxHub.pull, or `fornax pull " + set.id() + "`.");
+                + ". Pull it with FornaxHub.pull, or `fornax pull " + set.id() + "`." + where);
         return out;
     }
 
@@ -163,7 +176,7 @@ public final class FornaxHub {
      * once it has been downloaded.
      *
      * @throws IllegalArgumentException for a name that is neither (a URL says which reference to use instead), or a
-     *         tag that matches several files
+     *         tag that matches several files, or when the Hub is needed and its address is unusable ({@link Builder#endpoint})
      * @throws HubException for a repo or tag that isn't there, and as {@link #pull} throws
      */
     public Map<String, Path> fetch(String ref, PullListener listener) throws IOException {
@@ -190,16 +203,8 @@ public final class FornaxHub {
                 ref.pick(info.files().stream().map(RepoIndex.RepoFile::path).toList(), true));
     }
 
-    /** The complete files in one snapshot of repo, by path. */
-    private Map<String, Path> snapshotFiles(String repo, String commit) throws IOException {
-        Path snap = cache.snapshots(repo).resolve(commit);
-        Map<String, Path> out = new LinkedHashMap<>();
-        if (!Files.isDirectory(snap)) return out;
-        try (var w = Files.walk(snap)) {   // follows links; drops dangling ones (a download in progress)
-            for (Path f : w.filter(Files::isRegularFile).sorted().toList()) out.put(snap.relativize(f).toString().replace('\\', '/'), f);
-        }
-        return out;
-    }
+    /** The complete files in one snapshot of repo, by path, as {@link HfCache#files} counts them. */
+    private Map<String, Path> snapshotFiles(String repo, String commit) { return HfCache.snapshotFiles(cache.snapshots(repo).resolve(commit)); }
 
     /** The sets this hub knows by name. */
     List<ModelSet> catalogue() { return catalogue; }
@@ -235,7 +240,7 @@ public final class FornaxHub {
         }
         for (Source s : part.sources()) {
             for (CacheLayout.Pending pending : cache.pendings(s.repo())) {
-                if (!pending.path().equals(s.file())) continue;
+                if (!isOf(pending, s)) continue;
                 Path incomplete = cache.incomplete(s.repo(), pending.etag());
                 if (Files.isRegularFile(incomplete))   // sizeOrZero: the pull may finish, and move it, meanwhile
                     return new PartStatus(part, State.PARTIAL, incomplete, Where.HF_CACHE, sizeOrZero(incomplete), pending.size());
@@ -244,11 +249,21 @@ public final class FornaxHub {
         return new PartStatus(part, State.MISSING, null, null, 0, -1);
     }
 
+    /**
+     * Whether a partial download is of the source's file: its path, and for a source with a sha256 that hash too, as
+     * another version of the file at that path (a branch's newer one) is not what a pull of this source resumes.
+     */
+    private static boolean isOf(CacheLayout.Pending pending, Source s) {
+        return pending.path().equals(s.file()) && (s.sha256() == null || s.sha256().equals(pending.etag()));
+    }
+
     // ---- plan and pull ----
 
     /**
      * What a pull would download: present parts as they are, and for each missing part its primary source's commit,
-     * size and hash from the Hub (one HEAD request each), and what an interrupted pull left of it.
+     * size and hash from the Hub (one HEAD request each), and what an interrupted pull left of it. A pinned source
+     * ({@link Source#pinned()}) whose blob is already in the cache needs no request: it is planned as on disk, for the
+     * pull to link into the commit's snapshot, offline too.
      */
     public PullPlan plan(ModelSet set) throws IOException { return plan(set, PullListener.NONE, new Cancel()); }
 
@@ -264,10 +279,19 @@ public final class FornaxHub {
                 continue;
             }
             Source s = p.primary();
+            if (s.pinned() && Files.isRegularFile(cache.blob(s.repo(), s.sha256()))) {   // no snapshot links it (or one has a copy)
+                long size = sizeOf(cache.blob(s.repo(), s.sha256()));
+                items.add(new PullPlan.Item(p, null, s, s.revision(), s.sha256(), size, size));
+                continue;
+            }
             if (offline) throw new HubException(Reason.OFFLINE, s.repo(), set.id() + ": " + s.repo() + " " + s.file()
-                    + " is not on disk, and HF_HUB_OFFLINE is set.");
+                    + " is not on disk, and HF_HUB_OFFLINE is set." + folders.whereToPut(s));
             listener.progress(new PullProgress(set, p, i, parts.size(), Phase.CHECKING, 0, -1, 0, -1, 0));
             RemoteFile rf = http.head(s, cancel);
+            if (s.sha256() != null && !s.sha256().equals(rf.etag()))   // the download is checked against rf's etag: so, this
+                throw new HubException(Reason.CHECKSUM_MISMATCH, s.repo(), s.repo() + " " + s.file() + " at " + s.revision()
+                        + ": the Hub gives its hash as " + rf.etag() + ", but " + set.id() + " names it with " + s.sha256()
+                        + ". Nothing was downloaded.");
             Path blob = cache.blob(s.repo(), rf.etag());
             long onDisk = isComplete(blob, rf.size()) ? sizeOf(blob) : sizeOrZero(cache.incomplete(s.repo(), rf.etag()));
             items.add(new PullPlan.Item(p, null, s, rf.commit(), rf.etag(), rf.size(), onDisk));
@@ -282,6 +306,7 @@ public final class FornaxHub {
      *
      * @throws HubException for a gated repo without access, a missing file, a hash mismatch or too little disk
      * @throws IOException  when the connection fails and keeps failing after retries
+     * @throws IllegalArgumentException when a part is missing and the Hub's address is unusable ({@link Builder#endpoint})
      */
     public Map<String, Path> pull(ModelSet set, PullListener listener) throws IOException {
         return pull(set, listener, new Cancel());
@@ -327,8 +352,9 @@ public final class FornaxHub {
         RemoteFile rf = new RemoteFile(s, item.commit(), etag, item.size());
         try (BlobLock lock = BlobLock.acquire(cache.lock(repo, etag), cancel,
                 () -> progress.event(index, Phase.WAITING, sizeOrZero(part), item.size(), false))) {
+            // The note names the file until it is linked, so that evict knows whose lock a part-copy is under
+            cache.writePending(repo, etag, s.file(), item.size());
             if (!isComplete(blob, item.size())) {
-                cache.writePending(repo, etag, s.file(), item.size());
                 progress.started(index, sizeOrZero(part));
                 try {
                     http.download(rf, part, bytes -> progress.event(index, Phase.DOWNLOADING, bytes, item.size(), false), cancel);
@@ -337,9 +363,16 @@ public final class FornaxHub {
                     throw e;
                 }
                 Files.move(part, blob, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            }
+            Path file;
+            try {
+                file = cache.link(repo, item.commit(), s.file(), etag, n -> {
+                    cancel.check();   // a copy deletes what it made when this throws
+                    progress.event(index, Phase.COPYING, n, item.size(), n <= COPY_CHUNK);
+                });
+            } finally {
                 Files.deleteIfExists(cache.pending(repo, etag));
             }
-            Path file = cache.link(repo, item.commit(), s.file(), etag);
             if (!CacheLayout.isCommit(s.revision())) cache.writeRef(repo, s.revision(), item.commit());
             progress.event(index, Phase.DONE, item.size() >= 0 ? item.size() : sizeOf(blob), item.size(), true);
             return file;
@@ -347,7 +380,10 @@ public final class FornaxHub {
     }
 
     private void checkDisk(PullPlan plan) throws IOException {
+        if (plan.complete()) return;   // before the links probe, which writes: a read-only cache with it all is fine
         long need = plan.bytesToDownload();
+        if (!cache.links())   // each file fetched is copied into its snapshot too, beside its blob
+            need += plan.items().stream().filter(PullPlan.Item::needed).mapToLong(i -> Math.max(0, i.size())).sum();
         if (need == 0) return;
         Files.createDirectories(cache.root());
         var store = Files.getFileStore(cache.root());
@@ -384,9 +420,9 @@ public final class FornaxHub {
                 if (startNanos < 0) startNanos = System.nanoTime();
                 if (bytes > done[i]) transferred += bytes - done[i];   // less: the server restarted the file from 0
             }
-            if (items.get(i).needed()) done[i] = bytes;
+            if (items.get(i).needed() && phase != Phase.COPYING) done[i] = bytes;   // a copy's bytes aren't the download's
             long now = System.nanoTime();
-            boolean phaseEvent = phase != Phase.DOWNLOADING && phase != Phase.WAITING;
+            boolean phaseEvent = phase != Phase.DOWNLOADING && phase != Phase.WAITING && phase != Phase.COPYING;
             if (!always && !phaseEvent && now - lastEvent < PROGRESS_EVERY_NANOS) return;
             lastEvent = now;
             double rate = startNanos < 0 ? 0 : transferred / Math.max(1e-3, (now - startNanos) / 1e9);
@@ -450,62 +486,56 @@ public final class FornaxHub {
      * Removes the set's files from the Hugging Face cache. For each part, only the source it resolves to there (the
      * one {@link #find} and {@link #status} report) is removed, not the same file published in its other sources'
      * repos, which Fornax did not pull for this set: that source's entries in every snapshot of its repo, then each blob
-     * they pointed at unless another snapshot entry still points at it. Any partial download a Fornax pull left of the
-     * part, from whichever source, goes too. A part
+     * they pointed at unless another snapshot entry still points at it (a pinned source's blob of its sha256 counts as
+     * pointed at: where links fail, the entry is a copy, and a pull stopped while copying leaves only the blob). Any
+     * partial download a Fornax pull left of the part, from whichever source, goes too. A part
      * is kept whole when a set in {@code others} that is on disk (has a part present that this set doesn't share)
-     * uses the same file: evicting ACE-Step turbo keeps the VAE that ACE-Step XL, also downloaded, needs.
-     * Files in model folders are never touched. A blob another pull is downloading (its lock is held) is left.
+     * uses the same file: evicting ACE-Step turbo keeps the VAE that ACE-Step XL, also downloaded, needs. A set all of
+     * whose files this one shares (ACE-Step turbo, evicting ACE-Step) isn't kept whole, so call
+     * {@link #planEviction} first to see which sets would break.
+     * Files in model folders are never touched. A blob another pull is downloading (its lock is held) is left, and so
+     * is a copy into a snapshot that a pull is making where links fail.
      */
     @SuppressWarnings("try")
     public Eviction evict(ModelSet set, Collection<ModelSet> others) throws IOException {
+        Doomed d = doomed(set, others);
         List<Path> removed = new ArrayList<>();
-        List<Part> kept = new ArrayList<>();
         long freed = 0;
         Map<String, Set<Path>> candidates = new LinkedHashMap<>();
-        for (Part part : set.parts()) {
-            if (sharedWithAnother(set, part, others)) { kept.add(part); continue; }
-            Optional<Source> resolved = part.sources().stream().filter(s -> cache.find(s).isPresent()).findFirst();
-            if (resolved.isPresent()) {
-                Source s = resolved.get();
-                String repo = s.repo();
-                Set<Path> blobs = candidates.computeIfAbsent(repo, r -> new LinkedHashSet<>());
-                Path snaps = cache.snapshots(repo);
-                if (Files.isDirectory(snaps)) {
-                    try (Stream<Path> l = Files.list(snaps)) {
-                        for (Path snap : l.toList()) {
-                            Path entry = snap.resolve(s.file());
-                            if (!Files.exists(entry, LinkOption.NOFOLLOW_LINKS)) continue;
-                            Path blob = cache.blobOf(repo, entry);
-                            if (blob != null) blobs.add(blob);
-                            else if (Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)) freed += sizeOrZero(entry);
-                            Files.delete(entry);
-                            removed.add(entry);
-                        }
-                    }
+        for (String repo : d.repos()) candidates.put(repo, new LinkedHashSet<>());
+        for (PinnedBlob b : d.pinnedBlobs()) candidates.get(b.repo()).add(b.blob());
+        for (Entry e : d.entries()) {
+            if (e.blob() != null) candidates.get(e.repo()).add(e.blob());
+            else if (Files.isRegularFile(e.path(), LinkOption.NOFOLLOW_LINKS)) freed += sizeOrZero(e.path());
+            if (Files.deleteIfExists(e.path())) removed.add(e.path());
+        }
+        for (PartCopy c : d.partCopies()) {   // under its blob's lock: a live pull's copy is left to it
+            List<BlobLock> locks = new ArrayList<>();
+            try {
+                for (String etag : c.etags()) {
+                    BlobLock lock = BlobLock.tryAcquire(cache.lock(c.repo(), etag));
+                    if (lock == null) break;
+                    locks.add(lock);
                 }
+                if (locks.size() < c.etags().size()) continue;
+                long size = sizeOrZero(c.path());
+                if (Files.deleteIfExists(c.path())) { freed += size; removed.add(c.path()); }
+            } finally {
+                for (BlobLock lock : locks) lock.close();
             }
-            for (Source s : part.sources()) {   // partial downloads are Fornax's own (its .pending notes), from any source
-                String repo = s.repo();
-                for (CacheLayout.Pending p : cache.pendings(repo)) {
-                    if (!p.path().equals(s.file())) continue;
-                    Path incomplete = cache.incomplete(repo, p.etag());
-                    try (BlobLock lock = BlobLock.tryAcquire(cache.lock(repo, p.etag()))) {
-                        if (lock == null) continue;
-                        long size = sizeOrZero(incomplete);
-                        if (Files.deleteIfExists(incomplete)) { freed += size; removed.add(incomplete); }
-                        Files.deleteIfExists(cache.pending(repo, p.etag()));
-                        candidates.computeIfAbsent(repo, r -> new LinkedHashSet<>());   // to prune its folder
-                    }
-                }
+        }
+        for (Partial p : d.partials()) {   // partial downloads are Fornax's own (its .pending notes), from any source
+            Path incomplete = cache.incomplete(p.repo(), p.etag());
+            try (BlobLock lock = BlobLock.tryAcquire(cache.lock(p.repo(), p.etag()))) {
+                if (lock == null) continue;
+                long size = sizeOrZero(incomplete);
+                if (Files.deleteIfExists(incomplete)) { freed += size; removed.add(incomplete); }
+                Files.deleteIfExists(cache.pending(p.repo(), p.etag()));
             }
         }
         for (var e : candidates.entrySet()) {
             String repo = e.getKey();
-            Set<Path> stillUsed = new HashSet<>();
-            for (Path entry : cache.snapshotEntries(repo)) {
-                Path b = cache.blobOf(repo, entry);
-                if (b != null) stillUsed.add(b);
-            }
+            Set<Path> stillUsed = blobsLinked(repo, Set.of());
             for (Path blob : e.getValue()) {
                 if (stillUsed.contains(blob) || !Files.isRegularFile(blob)) continue;
                 try (BlobLock lock = BlobLock.tryAcquire(cache.lock(repo, blob.getFileName().toString()))) {
@@ -516,7 +546,163 @@ public final class FornaxHub {
             }
             prune(repo);
         }
-        return new Eviction(set, freed, removed, kept);
+        return new Eviction(set, freed, removed, d.kept());
+    }
+
+    /** {@link #planEviction(ModelSet, Collection)} against the sets in the catalogue. */
+    public EvictionPlan planEviction(ModelSet set) throws IOException { return planEviction(set, catalogue); }
+
+    /**
+     * What {@link #evict(ModelSet, Collection) evict(set, others)} would delete, and which sets in {@code others} that
+     * are complete on disk would lose a file to it, without deleting anything. An app removing a model can name those
+     * sets and ask before it evicts. A file another pull holds the lock of (a blob or copy it is making) is listed,
+     * though evict leaves it while that pull runs.
+     */
+    public EvictionPlan planEviction(ModelSet set, Collection<ModelSet> others) throws IOException {
+        Doomed d = doomed(set, others);
+        List<Path> files = new ArrayList<>();
+        long bytes = 0;
+        Set<Path> entries = new HashSet<>();
+        Map<String, Set<Path>> blobs = new LinkedHashMap<>();
+        for (Entry e : d.entries()) {
+            files.add(e.path());
+            entries.add(e.path());
+            if (e.blob() != null) blobs.computeIfAbsent(e.repo(), r -> new LinkedHashSet<>()).add(e.blob());
+            else if (Files.isRegularFile(e.path(), LinkOption.NOFOLLOW_LINKS)) bytes += sizeOrZero(e.path());
+        }
+        for (PinnedBlob b : d.pinnedBlobs()) blobs.computeIfAbsent(b.repo(), r -> new LinkedHashSet<>()).add(b.blob());
+        for (var e : blobs.entrySet()) {
+            Set<Path> stillUsed = blobsLinked(e.getKey(), entries);
+            for (Path blob : e.getValue()) {
+                if (stillUsed.contains(blob) || !Files.isRegularFile(blob)) continue;
+                files.add(blob);
+                bytes += sizeOrZero(blob);
+            }
+        }
+        for (PartCopy c : d.partCopies()) {
+            files.add(c.path());
+            bytes += sizeOrZero(c.path());
+        }
+        for (Partial p : d.partials()) {
+            Path incomplete = cache.incomplete(p.repo(), p.etag());
+            if (!Files.isRegularFile(incomplete)) continue;
+            files.add(incomplete);
+            bytes += sizeOrZero(incomplete);
+        }
+        List<ModelSet> breaks = new ArrayList<>();
+        for (ModelSet o : others) {
+            if (o.id().equals(set.id())) continue;
+            boolean loses = o.parts().stream().anyMatch(op -> lost(op, d.gone()));
+            if (loses && status(o).available()) breaks.add(o);
+        }
+        return new EvictionPlan(set, files, bytes, d.kept(), breaks);
+    }
+
+    /** What an eviction deletes, found before deleting anything, for {@link #evict} to delete and {@link #planEviction} to show. */
+    private record Doomed(List<Part> kept, Set<Gone> gone, List<Entry> entries, Set<Partial> partials, Set<String> repos,
+                          Set<PinnedBlob> pinnedBlobs, Set<PartCopy> partCopies) {}
+
+    /** A file whose entries go from every snapshot of its repo. */
+    private record Gone(String repo, String file) {}
+
+    /** A snapshot entry, and the blob it links to (null for a file copied into the snapshot). */
+    private record Entry(String repo, Path path, Path blob) {}
+
+    /** A pinned file's blob, named by its sha256: where links fail, its snapshot entries are copies, which name no blob. */
+    private record PinnedBlob(String repo, Path blob) {}
+
+    /** A copy into a snapshot not yet whole, and the etags whose blob locks a pull making it would hold. */
+    private record PartCopy(String repo, Path path, Set<String> etags) {}
+
+    /** A partial download Fornax left. */
+    private record Partial(String repo, String etag) {}
+
+    private Doomed doomed(ModelSet set, Collection<ModelSet> others) throws IOException {
+        List<Part> kept = new ArrayList<>();
+        Set<Gone> gone = new LinkedHashSet<>();
+        List<Entry> entries = new ArrayList<>();
+        Set<Partial> partials = new LinkedHashSet<>();   // two parts with one source find its partial twice
+        Set<String> repos = new LinkedHashSet<>();
+        Set<PinnedBlob> pinnedBlobs = new LinkedHashSet<>();
+        Set<PartCopy> partCopies = new LinkedHashSet<>();   // as partials: two parts with one source find it twice
+        for (Part part : set.parts()) {
+            if (sharedWithAnother(set, part, others)) { kept.add(part); continue; }
+            Optional<Source> resolved = part.sources().stream().filter(s -> cache.find(s).isPresent()).findFirst()
+                    .or(() -> part.sources().stream()   // only its blob: a pull stopped before (or while) linking it
+                            .filter(s -> s.pinned() && Files.isRegularFile(cache.blob(s.repo(), s.sha256()))).findFirst());
+            if (resolved.isPresent() && gone.add(new Gone(resolved.get().repo(), resolved.get().file()))) {
+                Source s = resolved.get();
+                String repo = s.repo();
+                repos.add(repo);
+                Path snaps = cache.snapshots(repo);
+                if (Files.isDirectory(snaps)) {
+                    try (Stream<Path> l = Files.list(snaps)) {
+                        for (Path snap : l.toList()) {
+                            Path entry = snap.resolve(s.file());
+                            if (Files.exists(entry, LinkOption.NOFOLLOW_LINKS)) entries.add(new Entry(repo, entry, cache.blobOf(repo, entry)));
+                        }
+                    }
+                }
+                if (s.sha256() != null) pinnedBlobs.add(new PinnedBlob(repo, cache.blob(repo, s.sha256()).toAbsolutePath().normalize()));
+            }
+            for (Source s : part.sources()) {
+                for (CacheLayout.Pending p : cache.pendings(s.repo())) {
+                    if (!isOf(p, s)) continue;
+                    partials.add(new Partial(s.repo(), p.etag()));
+                    repos.add(s.repo());   // to prune its folder
+                }
+                for (Path copying : partCopies(s)) {
+                    Set<String> etags = copyLocks(s);
+                    if (etags.isEmpty()) continue;
+                    partCopies.add(new PartCopy(s.repo(), copying, etags));
+                    repos.add(s.repo());
+                }
+            }
+        }
+        return new Doomed(kept, gone, entries, partials, repos, pinnedBlobs, partCopies);
+    }
+
+    /** The copies of the source's path into any snapshot of its repo that aren't whole: being made, or left by a killed pull. */
+    private List<Path> partCopies(Source s) throws IOException {
+        Path snaps = cache.snapshots(s.repo());
+        if (!Files.isDirectory(snaps)) return List.of();
+        try (Stream<Path> l = Files.list(snaps)) {
+            return l.map(snap -> CacheLayout.copying(snap.resolve(s.file())))
+                    .filter(c -> Files.isRegularFile(c, LinkOption.NOFOLLOW_LINKS)).toList();
+        }
+    }
+
+    /**
+     * The blob locks to hold to delete a copy of the source's path into a snapshot: a pull copying a file holds its
+     * blob's, and keeps the {@code .pending} note naming the etag until the file is linked, so each note's for the path
+     * (whichever version it is), and the pinned sha256's. Empty for an unpinned source with no note: then no pull is
+     * copying it, but one could start, and the copy is left.
+     */
+    private Set<String> copyLocks(Source s) {
+        Set<String> etags = new LinkedHashSet<>();
+        if (s.sha256() != null) etags.add(s.sha256());
+        for (CacheLayout.Pending p : cache.pendings(s.repo())) if (p.path().equals(s.file())) etags.add(p.etag());
+        return etags;
+    }
+
+    /** The blobs of repo that a snapshot entry, other than those in {@code except}, links to. */
+    private Set<Path> blobsLinked(String repo, Set<Path> except) throws IOException {
+        Set<Path> linked = new HashSet<>();
+        for (Path entry : cache.snapshotEntries(repo)) {
+            if (except.contains(entry)) continue;
+            Path b = cache.blobOf(repo, entry);
+            if (b != null) linked.add(b);
+        }
+        return linked;
+    }
+
+    /** Whether the part would be missing once these files go: none of its sources is left in the cache or a model folder. */
+    private boolean lost(Part part, Set<Gone> gone) {
+        boolean uses = part.sources().stream().anyMatch(s -> gone.contains(new Gone(s.repo(), s.file())));
+        if (!uses) return false;
+        boolean elsewhere = part.sources().stream()
+                .anyMatch(s -> !gone.contains(new Gone(s.repo(), s.file())) && cache.find(s).isPresent());
+        return !elsewhere && folders.find(part).isEmpty();
     }
 
     private boolean sharedWithAnother(ModelSet set, Part part, Collection<ModelSet> others) {
@@ -589,11 +775,6 @@ public final class FornaxHub {
         return String.format(Locale.ROOT, v < 10 ? "%.1f %s" : "%.0f %s", v, units[u]);
     }
 
-    private static URI defaultEndpoint() {
-        String ep = System.getenv("HF_ENDPOINT");
-        return URI.create(ep == null || ep.isBlank() ? "https://huggingface.co" : ep.trim());
-    }
-
     private static boolean envFlag(String name) {
         String v = System.getenv(name);
         return v != null && Set.of("1", "true", "yes", "on").contains(v.trim().toLowerCase(Locale.ROOT));
@@ -605,6 +786,7 @@ public final class FornaxHub {
         private ModelFolders folders;
         private URI endpoint;
         private String token;
+        private String tokenFrom;
         private boolean tokenSet;
         private HttpClient httpClient;
         private long reserveBytes = 1_000_000_000L;
@@ -620,11 +802,22 @@ public final class FornaxHub {
         /** Folders searched after the cache (default {@link ModelFolders#configured()}). */
         public Builder modelFolders(ModelFolders folders) { this.folders = folders; return this; }
 
-        /** The Hub (default {@code HF_ENDPOINT}, else https://huggingface.co): a mirror, or a test server. */
+        /**
+         * The Hub (default {@code HF_ENDPOINT}, else https://huggingface.co): a mirror, or a test server. Its user name
+         * and password are dropped ({@link RepoIndex#endpoint(URI)}). One that isn't usable (no host) doesn't stop the
+         * hub being built, or serving what is on disk: each use of the Hub (a listing, a HEAD or a download) throws
+         * {@link IllegalArgumentException} with a message that doesn't repeat it, as for an unusable HF_ENDPOINT.
+         */
         public Builder endpoint(URI endpoint) { this.endpoint = endpoint; return this; }
 
         /** The access token for gated or private repos; null for none. Default: {@link HubToken#find()}. */
-        public Builder token(String token) { this.token = token == null || token.isBlank() ? null : token.trim(); this.tokenSet = true; return this; }
+        public Builder token(String token) { return token(token, null); }
+
+        /**
+         * {@link #token(String)}, with where it came from in words, such as "the app's settings": the message of a refusal
+         * names it, so that the user knows which token to replace. Null or blank for nowhere worth naming.
+         */
+        public Builder token(String token, String from) { this.tokenFrom = from == null || from.isBlank() ? null : from.trim(); this.token = token == null || token.isBlank() ? null : token.trim(); this.tokenSet = true; return this; }
 
         /** The HTTP client; it must not follow redirects itself, since the token must not follow the Hub's to the CDN. */
         public Builder httpClient(HttpClient client) {

@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.llama.LlamaModel.Weights;
+import org.liberationdata.fornax.llama.SpeechRecognition;
 
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
@@ -68,7 +69,7 @@ class TranscribeIT {
             }
         }
         Audio all = join(clips);
-        assertTrue(all.seconds() > Transcribe.ASR_PIECE_SECONDS, all.seconds() + " s");
+        assertTrue(all.seconds() > SpeechRecognition.PIECE_SECONDS, all.seconds() + " s");
         Path wav = dir.resolve("all.wav");
         all.writeWav(wav.toFile());
         assertEquals(0, run("transcribe", wav.toString(), "--model", "qwen3-asr-0.6b"), err.toString());

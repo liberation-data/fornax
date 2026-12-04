@@ -9,11 +9,11 @@ export default defineConfig({
     integrations: [
         starlight({
             title: 'fornax4j',
-            description: 'How to call open models from Java with Fornax: language models, vision, speech, images, video and songs, in-process on your GPU.',
-            logo: { src: './src/assets/logo.png', alt: 'Fornax' },
+            description: 'How to call open models from Java with Fornax4j: language models, vision, speech, images, video and songs, in-process on your GPU.',
+            logo: { src: './src/assets/logo.png', alt: 'Fornax4j' },
             favicon: '/favicon-64.png',
-            social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/liberation-data/fornax' }],
-            editLink: { baseUrl: 'https://github.com/liberation-data/fornax/edit/main/website/' },
+            social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/liberation-data/fornax4j' }],
+            editLink: { baseUrl: 'https://github.com/liberation-data/fornax4j/edit/main/website/' },
             head: [
                 { tag: 'link', attrs: { rel: 'icon', href: '/favicon.ico', sizes: '32x32' } },
                 { tag: 'link', attrs: { rel: 'apple-touch-icon', href: '/apple-touch-icon.png' } },
@@ -26,16 +26,6 @@ export default defineConfig({
                 PageTitle: './src/components/docs/PageTitle.astro',
                 // Starlight's head, plus the site's share card as each page's og:image.
                 Head: './src/components/docs/Head.astro'
-            },
-            expressiveCode: {
-                themes: ['vitesse-dark', 'vitesse-light'],
-                // The page's warm browns behind the code, rather than the themes' own grey and white.
-                styleOverrides: {
-                    borderRadius: '8px',
-                    borderColor: ({ theme }) => (theme.type === 'dark' ? '#45321f' : '#ecdfd3'),
-                    codeBackground: ({ theme }) => (theme.type === 'dark' ? '#1d110b' : '#fffdfa'),
-                    codeFontFamily: "'JetBrains Mono', ui-monospace, monospace"
-                }
             },
             customCss: [
                 '@fontsource/ubuntu/latin-400.css',
@@ -72,6 +62,7 @@ export default defineConfig({
                         { slug: 'docs/guides/songs' },
                         { slug: 'docs/guides/models' },
                         { slug: 'docs/guides/cli', badge: { text: 'Next', variant: 'default' } },
+                        { slug: 'docs/guides/claude-code' },
                         { slug: 'docs/guides/openai-server', badge: { text: 'Next', variant: 'default' } },
                         { slug: 'docs/guides/model-pool' },
                         { slug: 'docs/guides/threading', badge: { text: 'Next', variant: 'default' } },

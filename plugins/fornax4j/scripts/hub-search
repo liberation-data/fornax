@@ -1,0 +1,26 @@
+#!/bin/sh
+# Searches Hugging Face's public model API for GGUF repos, and prints its JSON: at most 10, and 64 KB.
+#   hub-search --allow-search "words"
+# The words leave this machine, so it does nothing without the flag. It sends no token, reads no curl settings and
+# follows no redirect. Exit 66: HF_HUB_OFFLINE is set.
+if [ "$1" != --allow-search ] || [ $# -ne 2 ] || [ -z "$2" ]; then
+  echo 'usage: hub-search --allow-search "words"   (ask first: the words go to Hugging Face)' >&2
+  exit 2
+fi
+case "$HF_HUB_OFFLINE" in '' | 0 | false | FALSE | no | NO | off | OFF) ;; *) echo "fornax skills: HF_HUB_OFFLINE is set, so there's no search" >&2; exit 66 ;; esac
+[ ${#2} -le 200 ] || { echo "fornax skills: at most 200 characters" >&2; exit 2; }
+endpoint=${HF_ENDPOINT:-https://huggingface.co}
+# an @ after the host is a password whose / ? or # isn't percent-encoded: curl would name part of it as the host
+case "$endpoint" in http://*[/?#]*@* | https://*[/?#]*@*) echo "fornax skills: HF_ENDPOINT has an @ after its host; percent-encode any /, ? or # before the @" >&2; exit 2 ;; esac
+case "$endpoint" in http://* | https://*) ;; *) echo "fornax skills: HF_ENDPOINT must start with https:// or http://" >&2; exit 2 ;; esac
+# -g: a [ ] or { } in the endpoint (a password's, say) is no glob: curl would print the whole URL in its error, or send several
+# The status comes last, on its own line. What comes before it is strangers' text: printable ASCII only.
+body=$(curl -q -sS -g --proto "=https,http" --max-time 20 --max-filesize 1048576 -G --data-urlencode "search=$2" -d filter=gguf -d limit=10 \
+  -d 'expand[]=gated' -d 'expand[]=downloads' -d 'expand[]=tags' -w '\n%{http_code}' --url "${endpoint%/}/api/models") || exit 1
+status=${body##*
+}
+body=${body%
+*}
+if [ "$status" != 200 ]; then echo "fornax skills: the search failed (HTTP $status)" >&2; exit 1; fi
+if [ ${#body} -gt 65536 ]; then echo "fornax skills: the answer was too long to use; try narrower words" >&2; exit 1; fi
+printf '%s\n' "$body" | LC_ALL=C tr -cd '\040-\176\n'

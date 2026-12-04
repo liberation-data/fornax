@@ -3,7 +3,7 @@ title: ModelPool and memory
 description: Keep models loaded between uses within a memory budget, share them safely between threads, and unload them when they sit idle.
 ---
 
-Loading a model means reading gigabytes of weights onto the GPU, so Fornax's models keep their weights loaded until
+Loading a model means reading gigabytes of weights onto the GPU, so Fornax4j's models keep their weights loaded until
 you `close()` them. Load each model once and reuse it.
 
 An app with several models (a chat model, an image model, a song model) can't always keep all of them loaded at once.

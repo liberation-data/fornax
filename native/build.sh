@@ -111,17 +111,24 @@ engine() {  # engine <name> <shim.cpp> <sources, includes, archives...>: a singl
     $CXX -std=c++17 -O2 -fPIC $SHARED -o "$OUT/${PRE}$name.$EXT" "$shim" -I"$ROOT/native" "$@" $PRIVATE $OMP $LIBS $THREADS
 }
 
+# MTMD_VIDEO=OFF: with it, mtmd runs ffprobe and ffmpeg on any media it can't decode, and a manifest or playlist has them
+# open the files and URLs it names. A request runs no program (NoProgramsIT).
+no_programs() {  # no_programs <library>: refuses one that could run ffprobe, as a build tree configured before the flag would
+    if grep -aq ffprobe "$1"; then echo "$1 can run ffprobe: mtmd was built with MTMD_VIDEO" >&2; rm -f "$1"; exit 1; fi
+}
+
 build_llama() {  # text and vision: links libmtmd (images in, through an mmproj) the way build_tts does
     fetch llama.cpp
     local s=$SRC/llama.cpp b=$SRC/llama.cpp/build-$BACKEND
     mkdir -p "$b"
     cmake_build "$s" "$b" "llama llama-common mtmd" $GGML -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=OFF \
-        -DLLAMA_BUILD_SERVER=OFF -DLLAMA_CURL=OFF -DLLAMA_BUILD_MTMD=ON
+        -DLLAMA_BUILD_SERVER=OFF -DLLAMA_CURL=OFF -DLLAMA_BUILD_MTMD=ON -DMTMD_VIDEO=OFF
     $CXX -std=c++17 -O2 -fPIC $SHARED -o "$OUT/${PRE}fornax_llama.$EXT" "$ROOT/fornax-llama/native/fornax_llama.cpp" \
-        -I"$s/include" -I"$s/ggml/include" -I"$s/common" -I"$s/vendor" -I"$s/tools/mtmd" \
+        -I"$ROOT/native" -I"$s/include" -I"$s/ggml/include" -I"$s/common" -I"$s/vendor" -I"$s/tools/mtmd" \
         $(group "$(archive "$b" mtmd)" "$(archive "$b" llama-common)" "$(archive "$b" llama-common-base)" \
                 $(find "$b/vendor" -name '*.a' 2>/dev/null) "$(archive "$b" llama)") $(ggml_archives "$b") \
         $PRIVATE $OMP $LIBS $THREADS
+    no_programs "$OUT/${PRE}fornax_llama.$EXT"
 }
 
 build_tts() {  # llama.cpp's text to speech (libmtmd's audio generation), in the same build tree as llama
@@ -129,12 +136,13 @@ build_tts() {  # llama.cpp's text to speech (libmtmd's audio generation), in the
     local s=$SRC/llama.cpp b=$SRC/llama.cpp/build-$BACKEND
     mkdir -p "$b"
     cmake_build "$s" "$b" "llama llama-common mtmd" $GGML -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=OFF \
-        -DLLAMA_BUILD_SERVER=OFF -DLLAMA_CURL=OFF -DLLAMA_BUILD_MTMD=ON
+        -DLLAMA_BUILD_SERVER=OFF -DLLAMA_CURL=OFF -DLLAMA_BUILD_MTMD=ON -DMTMD_VIDEO=OFF
     $CXX -std=c++17 -O2 -fPIC $SHARED -o "$OUT/${PRE}fornax_tts.$EXT" "$ROOT/fornax-tts/native/fornax_tts.cpp" \
-        -I"$s/include" -I"$s/ggml/include" -I"$s/common" -I"$s/vendor" -I"$s/tools/mtmd" \
+        -I"$ROOT/native" -I"$s/include" -I"$s/ggml/include" -I"$s/common" -I"$s/vendor" -I"$s/tools/mtmd" \
         $(group "$(archive "$b" mtmd)" "$(archive "$b" llama-common)" "$(archive "$b" llama-common-base)" \
                 $(find "$b/vendor" -name '*.a' 2>/dev/null) "$(archive "$b" llama)") $(ggml_archives "$b") \
         $PRIVATE $OMP $LIBS $THREADS
+    no_programs "$OUT/${PRE}fornax_tts.$EXT"
 }
 
 build_sd() {

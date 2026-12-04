@@ -11,13 +11,13 @@ A diffusion model is usually several files: the **diffusion model** itself, a **
 and a **text encoder** (a language model, for the models on this page). You name each one in a `Config`, and the
 model loads all of them in its constructor and keeps them loaded across calls.
 
-For the models Fornax's catalogue knows (`flux2-klein`, `qwen-image`, `qwen-image-edit`, `z-image-turbo`, `ernie-image-turbo`), `Config.builder().model(name)`
+For the models Fornax4j's catalogue knows (`flux2-klein`, `qwen-image`, `qwen-image-edit`, `z-image-turbo`, `ernie-image-turbo`), `Config.builder().model(name)`
 names every file at once and downloads what's missing. Each file option also takes a
 [model reference](/docs/guides/models/#by-reference) in place of a path, such as a GGUF quant from another repo.
 
 ## FLUX.2 [klein]
 
-FLUX.2 [klein] base 4B is the model Fornax's demo paints its covers with, and a good first one to try. By name:
+FLUX.2 [klein] base 4B is the model Fornax4j's demo paints its covers with, and a good first one to try. By name:
 
 <!-- snippet: Images#flux-by-name -->
 ```java
@@ -57,7 +57,7 @@ try (var images = new DiffusionModel(config)) {
 }
 ```
 
-`generate` returns a `List<BufferedImage>`, one image unless you ask for more (below). Fornax's examples use 20 steps
+`generate` returns a `List<BufferedImage>`, one image unless you ask for more (below). Fornax4j's examples use 20 steps
 at CFG 4.0 for klein; at 768×768 and 12 steps it took about 130 s on the Radeon 8060S with Vulkan.
 
 The text encoder here is Qwen3 4B, from Z-Image Turbo's repository: FLUX.2 [klein] 4B and Z-Image use the same one.
@@ -86,7 +86,7 @@ try (var images = new DiffusionModel(config)) {
 }
 ```
 
-Fornax's examples use 20 steps at CFG 2.5. At 1024×1024 that took about 13 minutes on the 8060S with Vulkan.
+Fornax4j's examples use 20 steps at CFG 2.5. At 1024×1024 that took about 13 minutes on the 8060S with Vulkan.
 
 ### Editing an image: Qwen-Image-Edit
 
@@ -180,7 +180,7 @@ The control image is fitted to the request's width and height. The ControlNet ha
 FLUX.1 Controls and Flex.2 take the control image directly and need no ControlNet file; they also ignore the control
 strength.
 
-Fornax has run SD 1.5 with the canny ControlNet (`comfyanonymous/ControlNet-v1-1_fp16_safetensors`); the example
+Fornax4j has run SD 1.5 with the canny ControlNet (`comfyanonymous/ControlNet-v1-1_fp16_safetensors`); the example
 below does the same:
 
 ```sh
@@ -190,7 +190,7 @@ below does the same:
 
 ### Settings that would be ignored are refused
 
-stable-diffusion.cpp silently ignores some settings that don't fit together. Fornax refuses them instead, with an
+stable-diffusion.cpp silently ignores some settings that don't fit together. Fornax4j refuses them instead, with an
 `IllegalArgumentException` when you call `generate`:
 
 - a strength without an init image (there is nothing to keep),
@@ -224,14 +224,15 @@ have a trigger word, like `PXART4` above, which goes in the prompt.
 
 By default the engine merges a LoRA into the weights before sampling when it can, and applies it at run time
 for quantized weights and for fp8 weights the backend can't merge into (E5M2 everywhere, E4M3 on Vulkan and
-Metal). `.set("lora_apply_mode", "at_runtime")` (or `"immediately"`) on the `Config` chooses for you.
+Metal). `.set("lora_apply_mode", "at_runtime")` (or `"immediately"`) on the `Config` chooses for you;
+`immediately` is refused for fp8 weights on a backend that can't write to them, as Vulkan can't.
 
 ### Qwen-Image-Edit with the Lightning LoRA
 
-The Lightning LoRAs cut Qwen-Image and Qwen-Image-Edit from 20 or more steps to 4, at CFG 1. Fornax compiles the same
+The Lightning LoRAs cut Qwen-Image and Qwen-Image-Edit from 20 or more steps to 4, at CFG 1. Fornax4j compiles the same
 program as sd-cli for this recipe, but hasn't rendered it on the Radeon 8060S: the bf16 Qwen-Image-Edit 2511 and
 its text encoder take about 51 GB of the 64 GB the Vulkan driver lets the GPU use, which leaves too little to
-compute with (see [engine notes](https://github.com/liberation-data/fornax/blob/main/docs/engine-notes.md)). A
+compute with (see [engine notes](https://github.com/liberation-data/fornax4j/blob/main/docs/engine-notes.md)). A
 smaller (fp8 or GGUF) file should fit. These are the
 settings ComfyUI's Qwen-Image-Edit 2511 workflow uses:
 
@@ -348,7 +349,7 @@ var config = DiffusionModel.Config.builder()
         .build();
 ```
 
-A key or value the engine rejects fails with an `Sd.SdException` that names the key. A Java type Fornax can't pass
+A key or value the engine rejects fails with an `Sd.SdException` that names the key. A Java type Fornax4j can't pass
 (anything but `Boolean`, `Integer`, `Long`, another `Number`, `String` or `float[]`) fails with an
 `IllegalArgumentException`.
 

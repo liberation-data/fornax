@@ -81,7 +81,7 @@ public final class Main {
             return switch (cmd) {
                 case "pull" -> new Pull(hub, RepoIndex.standard(), out, err, in, terminal()).run(a);
                 case "list" -> { noArgs(a); yield Listing.run(hub, out); }
-                case "rm" -> Remove.run(a, hub, out);
+                case "rm" -> Remove.run(a, hub, out, in, terminal());
                 case "chat" -> Chat.run(a, hub, in, out, err);
                 case "image" -> Image.run(a, hub, out, err);
                 case "song" -> Song.run(a, hub, in, out, err);
@@ -142,10 +142,14 @@ public final class Main {
     private static Set<String> flags(String cmd) {
         return switch (cmd) {
             case "chat" -> Chat.FLAGS;
+            case "image" -> Image.FLAGS;
+            case "song" -> Song.FLAGS;
+            case "test" -> SmokeTest.FLAGS;
             case "speak" -> Speak.FLAGS;
             case "transcribe" -> Transcribe.FLAGS;
             case "see" -> See.FLAGS;
             case "server" -> Server.FLAGS;
+            case "rm" -> Remove.FLAGS;
             default -> Set.of();
         };
     }

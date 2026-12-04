@@ -32,9 +32,9 @@ class WhisperModelIT {
 
     @BeforeAll
     static void setUp() {
-        assumeTrue(TtsModel.Weights.KOKORO.downloaded(), "Kokoro not downloaded: hf download " + TtsModel.Weights.KOKORO.repo);
+        assumeTrue(TtsModel.Weights.KOKORO.downloaded(), "Kokoro not downloaded: " + TtsModel.Weights.KOKORO.downloadCommand());
         var w = WhisperModel.Weights.BASE_EN.downloaded() ? WhisperModel.Weights.BASE_EN : WhisperModel.Weights.LARGE_V3_TURBO;
-        assumeTrue(w.downloaded(), "whisper not downloaded: hf download " + w.repo + " " + w.file);
+        assumeTrue(w.downloaded(), "whisper not downloaded: " + w.downloadCommand());
         float[] a, b;
         int rate;
         try (var tts = new TtsModel(TtsModel.Weights.KOKORO)) {
@@ -160,5 +160,36 @@ class WhisperModelIT {
                     @Override public void segment(Segment s) { throw new IllegalStateException("boom"); }
                 }));
         assertEquals("boom", e.getCause().getMessage());
+    }
+
+    /** whisper.cpp kept the first VAD model it was given, so a later call naming another, or none that exists, used that. */
+    @Test
+    void eachCallUsesTheVadModelItNames() throws Exception {
+        assumeTrue(WhisperModel.VadWeights.SILERO_V6_2_0.downloaded(), "VAD not downloaded");
+        String real = WhisperModel.VadWeights.SILERO_V6_2_0.path();
+        var vad = WhisperModel.Vad.of(real);
+        stt.transcribe(audio, WhisperModel.Options.DEFAULT.withVad(vad));
+        assertThrows(IllegalStateException.class, () -> stt.transcribe(audio,
+                WhisperModel.Options.DEFAULT.withVad(WhisperModel.Vad.of(real + ".missing"))));
+        assertFalse(stt.transcribe(audio, WhisperModel.Options.DEFAULT.withVad(vad)).text().isBlank());
+    }
+
+    /** A step too small to reach 1 looped for ever, filling memory. */
+    @Test
+    void aTemperatureStepThatNeverArrivesIsRefused() {
+        assertThrows(IllegalArgumentException.class, () -> stt.transcribe(audio, WhisperModel.Options.DEFAULT.withTemperatureIncrement(1e-9f)));
+    }
+
+    /** A model file cut short after its header loaded as an empty model, which aborted the process on its first use. */
+    @Test
+    void aModelFileCutShortIsRefused(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        var whole = java.nio.file.Path.of((WhisperModel.Weights.BASE_EN.downloaded() ? WhisperModel.Weights.BASE_EN : WhisperModel.Weights.LARGE_V3_TURBO).path());
+        try (var in = java.nio.file.Files.newInputStream(whole)) {
+            byte[] start = in.readNBytes(1 << 20);
+            for (int n : new int[]{4, 48, 1024, 1 << 20}) {
+                var cut = java.nio.file.Files.write(dir.resolve("cut.bin"), java.util.Arrays.copyOf(start, n));
+                assertThrows(IllegalStateException.class, () -> { try (var m = new WhisperModel(cut.toString())) { m.transcribe(audio); } }, n + " bytes");
+            }
+        }
     }
 }

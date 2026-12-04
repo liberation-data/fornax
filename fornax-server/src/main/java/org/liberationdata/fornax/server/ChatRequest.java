@@ -77,11 +77,11 @@ record ChatRequest(String model, String engineJson, boolean stream, boolean incl
         number(body, "top_p", 0, 1, req, "top_p");
         number(body, "min_p", 0, 1, req, "min_p");
         Object topK = body.get("top_k");
-        if (topK != null) req.put("top_k", whole(topK, "top_k", 0));
+        if (topK != null) req.put("top_k", whole(topK, "top_k", 0, Integer.MAX_VALUE));
         Object seed = body.get("seed");
         if (seed != null) req.put("seed", whole(seed, "seed", Long.MIN_VALUE));
         Object max = body.get("max_completion_tokens") != null ? body.get("max_completion_tokens") : body.get("max_tokens");
-        if (max != null) req.put("max_tokens", whole(max, body.get("max_completion_tokens") != null ? "max_completion_tokens" : "max_tokens", 1));
+        if (max != null) req.put("max_tokens", whole(max, body.get("max_completion_tokens") != null ? "max_completion_tokens" : "max_tokens", 1, Integer.MAX_VALUE));
         Object thinking = body.get("enable_thinking");
         if (thinking == null) thinking = org.liberationdata.fornax.Json.get(body.get("chat_template_kwargs"), "enable_thinking");
         if (thinking instanceof Boolean b) req.put("enable_thinking", b);
@@ -146,12 +146,21 @@ record ChatRequest(String model, String engineJson, boolean stream, boolean incl
                     // ImageIO reads TIFF and WBMP too, which the engine can't decode: only what the message names
                     if (!DECODED.contains(r.getFormatName().toLowerCase(java.util.Locale.ROOT))) return refuseImage();
                     r.setInput(in, true, true);
-                    long px = (long) r.getWidth(0) * r.getHeight(0);
+                    long px = Math.max((long) r.getWidth(0) * r.getHeight(0), screen(bytes));
                     if (px > 0) return px;
                 } finally { r.dispose(); }
             }
         } catch (IOException | RuntimeException e) { /* not an image it can read: said below */ }
         return refuseImage();
+    }
+
+    /**
+     * A GIF's screen, which the engine allocates whatever size its first frame (the size ImageIO gives) is; else 0. Its
+     * width and height are the two little-endian 16-bit numbers after the six letters it starts with.
+     */
+    private static long screen(byte[] b) {
+        if (b.length < 10 || b[0] != 'G' || b[1] != 'I' || b[2] != 'F') return 0;
+        return (long) (b[6] & 0xff | (b[7] & 0xff) << 8) * (b[8] & 0xff | (b[9] & 0xff) << 8);
     }
 
     /** The image formats the engine decodes (stb_image) that ImageIO can read the size of, by ImageIO's names. */
@@ -217,6 +226,13 @@ record ChatRequest(String model, String engineJson, boolean stream, boolean incl
         if (!(v instanceof Long l) || l < min)
             throw ApiError.badRequest(key + " must be a whole number" + (min == 0 ? " (0 or more)" : min == 1 ? " (1 or more)" : ""), key);
         return l;
+    }
+
+    /** {@link #whole}, and at most {@code max}: the engine keeps some of these in 32 bits, where 2^32 + 1 is 1. */
+    static long whole(Object v, String key, long min, long max) {
+        long n = whole(v, key, min);
+        if (n > max) throw ApiError.badRequest(key + " can be at most " + max, key);
+        return n;
     }
 
     private static String fmt(double d) { return d == Math.rint(d) ? String.valueOf((long) d) : String.valueOf(d); }

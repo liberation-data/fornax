@@ -97,7 +97,7 @@ the GPU's budget, or the part of it that its models may use.
 
 - **Cancelling a queued request** (`future.cancel(true)`, or `orTimeout` or `completeOnTimeout` running out) takes it out of the queue. It
   never runs, and its model never loads.
-- **Cancelling a running request** cancels the future that its body returned. For a Fornax model, that stops the
+- **Cancelling a running request** cancels the future that its body returned. For a Fornax4j model, that stops the
   generation in the worker, and the worker takes the next request.
 - **Return the model's own future.** A cancel reaches the generation only through the future the model returned.
   Cancelling one derived from it (`chatAsync(...).thenApply(...)`) doesn't stop the generation, yet the dispatch gives

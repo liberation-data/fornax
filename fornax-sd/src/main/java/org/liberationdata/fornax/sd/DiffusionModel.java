@@ -1,7 +1,9 @@
 package org.liberationdata.fornax.sd;
 
+import org.liberationdata.fornax.NativeLibrary;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.Call;
+import org.liberationdata.fornax.GreyLevels;
 import org.liberationdata.fornax.ModelThread;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelReferences;
@@ -166,12 +168,17 @@ public final class DiffusionModel implements AutoCloseable {
      * Settings the engine would silently ignore are refused when the request is generated: a strength or mask
      * without an init image, a control strength without a control image, or an option with its own field set in
      * {@code extra} instead.
+     *
+     * <p>A prompt may not name a file: stable-diffusion.cpp's {@code <image:PATH>} and {@code <embedding:PATH>} are
+     * refused (with an {@code IllegalArgumentException}), as a prompt may come from anywhere. Give images as images. The
+     * engine may open only the model's own files, and the LoRAs and upscaler of the request.
      */
     public record Request(String prompt, int width, int height, int steps, double cfg, long seed,
                           List<BufferedImage> refImages, Map<String, Object> extra,
                           BufferedImage initImage, Double strength, BufferedImage maskImage,
                           BufferedImage controlImage, Double controlStrength, List<Lora> loras) {
         public Request {
+            FileAccess.checkText("prompt", prompt);
             refImages = refImages == null ? List.of() : List.copyOf(refImages);
             extra = extra == null ? Map.of() : Map.copyOf(extra);
             loras = loras == null ? List.of() : List.copyOf(loras);
@@ -239,6 +246,7 @@ public final class DiffusionModel implements AutoCloseable {
             if (strength != null) o.put("strength", strength);
             if (controlStrength != null) o.put("control_strength", controlStrength);
             o.putAll(extra);
+            FileAccess.checkTexts(o);   // extra may set the prompts too
             checkHires(o);
             return o;
         }
@@ -249,10 +257,14 @@ public final class DiffusionModel implements AutoCloseable {
      * drives speech-to-video models (Wan2.2 S2V, MiniMax-H3); with LTX it is the soundtrack itself (audio to video):
      * it is encoded with LTX's audio VAE and held fixed while the picture is generated to it, so a singer's mouth
      * follows the song. LTX needs it at least as long as the clip ({@link #withAudio} cuts it to fit). extra takes any
-     * other sd.cpp video option key.
+     * other sd.cpp video option key. A prompt may not name a file, as in {@link Request}.
      */
     public record VideoRequest(String prompt, int width, int height, int frames, int fps, int steps, double cfg, long seed,
                                BufferedImage initImage, BufferedImage endImage, Audio refAudio, Map<String, Object> extra) {
+        public VideoRequest {
+            FileAccess.checkText("prompt", prompt);
+        }
+
         public VideoRequest(String prompt, int width, int height, int frames, int fps, int steps, double cfg, long seed) {
             this(prompt, width, height, frames, fps, steps, cfg, seed, null, null, null, Map.of());
         }
@@ -287,20 +299,35 @@ public final class DiffusionModel implements AutoCloseable {
     private final MemorySegment ctx;
     private final Arena arena = Arena.ofShared();
     private final ModelThread thread;
+    /** The only files sd.cpp may open, whatever a prompt names. */
+    private final FileAccess files;
 
     public DiffusionModel(Config config) {
         Map<String, Object> options = config.resolved();
+        files = new FileAccess(options);
         try (Arena tmp = Arena.ofConfined()) {
             MemorySegment opt = (MemorySegment) Sd.ctx_opt_create.invokeExact();
             try {
                 applyAll(opt, options, tmp);
                 MemorySegment out = tmp.allocate(ADDRESS);
                 Sd.check((int) Sd.ctx_create.invokeExact(opt, out), "sd_ctx_create");
-                ctx = out.get(ADDRESS, 0);
+                MemorySegment made = out.get(ADDRESS, 0);
+                try {
+                    Sd.check((int) Sd.ctx_set_file_access_callback.invokeExact(made, files.stub(arena), MemorySegment.NULL),
+                            "sd_ctx_set_file_access_callback");
+                } catch (Throwable t) {   // never a model that may open anything
+                    Sd.ctx_free.invokeExact(made);
+                    throw t;
+                }
+                ctx = made;
             } finally {
                 Sd.opt_free.invokeExact(opt);
             }
-        } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
+        } catch (Throwable t) {
+            arena.close();
+            if (t instanceof RuntimeException e) throw e;
+            throw new RuntimeException(t);
+        }
         var file = java.nio.file.Path.of(String.valueOf(options.getOrDefault("diffusion_model_path",
                 options.getOrDefault("model_path", "sd")))).getFileName();
         MemorySegment c = ctx;
@@ -344,12 +371,16 @@ public final class DiffusionModel implements AutoCloseable {
         });
     }
 
+    /** For a test. */
+    void denyAllForTest() { files.denyAll = true; }
+
     public List<BufferedImage> generate(Request r) { return thread.run(c -> generateOn(c, r)); }
 
     private List<BufferedImage> generateOn(Call call, Request r) {
         Map<String, Object> o = r.options();
         Sd.CALL.set(call);
         try (Arena tmp = Arena.ofConfined()) {
+            files.request(o, r.loras());
             MemorySegment opt = (MemorySegment) Sd.img_gen_opt_create.invokeExact();
             List<MemorySegment> owned = new ArrayList<>();
             try {
@@ -386,7 +417,7 @@ public final class DiffusionModel implements AutoCloseable {
                 Sd.opt_free.invokeExact(opt);
             }
         } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
-        finally { Sd.CALL.remove(); }
+        finally { files.requestDone(); Sd.CALL.remove(); }
     }
 
     /** sd_lora_t: { bool is_high_noise; float multiplier; const char* path; } */
@@ -413,6 +444,7 @@ public final class DiffusionModel implements AutoCloseable {
     private Video generateVideoOn(Call call, VideoRequest r) {
         Sd.CALL.set(call);
         try (Arena tmp = Arena.ofConfined()) {
+            files.request(r.extra(), List.of());
             MemorySegment opt = (MemorySegment) Sd.vid_gen_opt_create.invokeExact();
             List<MemorySegment> owned = new ArrayList<>();
             try {
@@ -446,7 +478,7 @@ public final class DiffusionModel implements AutoCloseable {
                 Sd.opt_free.invokeExact(opt);
             }
         } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
-        finally { Sd.CALL.remove(); }
+        finally { files.requestDone(); Sd.CALL.remove(); }
     }
 
     /** The sd.cpp video options for a request (its images and audio go in as tensors, not options). */
@@ -461,6 +493,7 @@ public final class DiffusionModel implements AutoCloseable {
         o.put("sample.guidance.txt_cfg", r.cfg());
         o.put("seed", r.seed());
         o.putAll(r.extra());
+        FileAccess.checkTexts(o);
         checkHires(o);
         return o;
     }
@@ -470,7 +503,7 @@ public final class DiffusionModel implements AutoCloseable {
         int n = audio.left().length;
         float[] interleaved = new float[n * 2];
         for (int i = 0; i < n; i++) { interleaved[2 * i] = audio.left()[i]; interleaved[2 * i + 1] = audio.right()[i]; }
-        return interleaved;
+        return Audio.requireSound(interleaved);
     }
 
     private static void setTensor(MemorySegment opt, String key, List<MemorySegment> owned, MemorySegment t, Arena a) throws Throwable {
@@ -530,7 +563,7 @@ public final class DiffusionModel implements AutoCloseable {
                 case Integer i -> (int) Sd.opt_set_int.invokeExact(opt, key, (long) i);
                 case Long l -> (int) Sd.opt_set_int.invokeExact(opt, key, (long) l);
                 case Number n -> (int) Sd.opt_set_float.invokeExact(opt, key, n.doubleValue());
-                case String s -> (int) Sd.opt_set_string.invokeExact(opt, key, a.allocateFrom(s));
+                case String s -> (int) Sd.opt_set_string.invokeExact(opt, key, NativeLibrary.cString(a, s));
                 case float[] f -> (int) Sd.opt_set_floats.invokeExact(opt, key, a.allocateFrom(JAVA_FLOAT, f), (long) f.length);
                 default -> throw new IllegalArgumentException("unsupported option type for " + e.getKey());
             };
@@ -555,7 +588,7 @@ public final class DiffusionModel implements AutoCloseable {
     }
 
     static MemorySegment toTensor(BufferedImage img, Arena a) throws Throwable {
-        return u8Tensor(rgb(img), 3, img.getWidth(), img.getHeight(), a);
+        return u8Tensor(GreyLevels.rgb(img), 3, img.getWidth(), img.getHeight(), a);
     }
 
     /** A mask as one grey channel, the way sd-cli loads one (stb_image's luma, (77 R + 150 G + 29 B) / 256). */
@@ -563,23 +596,8 @@ public final class DiffusionModel implements AutoCloseable {
         return u8Tensor(grey(img), 1, img.getWidth(), img.getHeight(), a);
     }
 
-    /** Interleaved RGB rows; a grey image's level goes to all three channels. */
-    static byte[] rgb(BufferedImage img) {
-        int w = img.getWidth(), h = img.getHeight();
-        byte[] px = new byte[w * h * 3];
-        byte[] levels = greyLevels(img);
-        for (int y = 0; y < h; y++)
-            for (int x = 0; x < w; x++) {
-                int i = (y * w + x) * 3;
-                if (levels != null) { px[i] = px[i + 1] = px[i + 2] = levels[y * w + x]; continue; }
-                int rgb = img.getRGB(x, y);
-                px[i] = (byte) (rgb >> 16); px[i + 1] = (byte) (rgb >> 8); px[i + 2] = (byte) rgb;
-            }
-        return px;
-    }
-
     static byte[] grey(BufferedImage img) {
-        byte[] levels = greyLevels(img);
+        byte[] levels = GreyLevels.of(img);
         if (levels != null) return levels;
         int w = img.getWidth(), h = img.getHeight();
         byte[] px = new byte[w * h];
@@ -587,24 +605,6 @@ public final class DiffusionModel implements AutoCloseable {
             for (int x = 0; x < w; x++) {
                 int rgb = img.getRGB(x, y);
                 px[y * w + x] = (byte) ((((rgb >> 16) & 0xff) * 77 + ((rgb >> 8) & 0xff) * 150 + (rgb & 0xff) * 29) >> 8);
-            }
-        return px;
-    }
-
-    /**
-     * A grey image's stored levels as 8 bits (16-bit ones keep the high byte, as stb_image does), or null for any
-     * other image. Not getRGB: ImageIO reads a greyscale PNG as linear grey, and getRGB converts that to sRGB (100
-     * becomes 168), which would move a mask's 0.5 threshold and brighten a depth hint compared with sd-cli.
-     */
-    static byte[] greyLevels(BufferedImage img) {
-        if (img.getColorModel().getColorSpace().getType() != java.awt.color.ColorSpace.TYPE_GRAY) return null;
-        int bits = img.getColorModel().getComponentSize(0), w = img.getWidth(), h = img.getHeight();
-        var raster = img.getRaster();
-        byte[] px = new byte[w * h];
-        for (int y = 0; y < h; y++)
-            for (int x = 0; x < w; x++) {
-                int s = raster.getSample(x, y, 0);
-                px[y * w + x] = (byte) (bits >= 8 ? s >> (bits - 8) : s * 255 / ((1 << bits) - 1));
             }
         return px;
     }

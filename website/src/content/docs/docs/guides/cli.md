@@ -3,7 +3,7 @@ title: The fornax command
 description: Fetch models with fornax pull, see what is on disk, chat with a language model, make images, songs and speech, transcribe audio, ask about images and serve models over an OpenAI-compatible API from a terminal, and how fornax is installed and launched.
 ---
 
-`fornax` is Fornax's command-line tool. It fetches models into the Hugging Face cache and runs them without any code:
+`fornax` is Fornax4j's command-line tool. It fetches models into the Hugging Face cache and runs them without any code:
 
 ```sh
 fornax pull qwen3-4b                                 # an alias from Fornax's catalogue: every file the model needs
@@ -13,7 +13,7 @@ fornax image flux2-klein "a brick kiln at dusk"      # like chat, downloads the 
 
 ## Installing it
 
-- **Nothing to install, with [JBang](https://www.jbang.dev)** (from Fornax 0.3.0). JBang runs the `fornax` command from
+- **Nothing to install, with [JBang](https://www.jbang.dev)**. JBang runs the `fornax` command from
   Maven Central, with the natives for your platform, on a Java 22 or newer that it fetches if you have none:
 
   ```sh
@@ -22,32 +22,33 @@ fornax image flux2-klein "a brick kiln at dusk"      # like chat, downloads the 
   ```
 
   `jbang app install fornax@fornax4j` puts it on your `PATH` as `fornax`. The aliases are in
-  [jbang-catalog.json](https://github.com/liberation-data/fornax/blob/main/jbang-catalog.json), and run
-  `org.fornax4j:fornax-cli`, which JBang can also run by those coordinates: `jbang org.fornax4j:fornax-cli:0.3.0 chat qwen3-4b`
+  [jbang-catalog.json](https://github.com/liberation-data/fornax4j/blob/main/jbang-catalog.json), and run
+  `org.fornax4j:fornax-cli`, which JBang can also run by those coordinates: `jbang org.fornax4j:fornax-cli:0.3.4 chat qwen3-4b`
   (add `--java 22+ -R--enable-native-access=ALL-UNNAMED`, as the aliases do).
-- **With install.sh** (from Fornax 0.3.0), on Linux x86_64 or an Apple-silicon Mac, for a machine with no JBang, such
+- **With install.sh**, on Linux x86_64 or an Apple-silicon Mac, for a machine with no JBang, such
   as a server. It downloads the `fornax-cli` zip for your platform from the
-  [GitHub release](https://github.com/liberation-data/fornax/releases), checks it against the release's `SHA256SUMS`,
+  [GitHub release](https://github.com/liberation-data/fornax4j/releases), checks it against the release's `SHA256SUMS`,
   unpacks it into `~/.local/share/fornax` and links `~/.local/bin/fornax` to it. It needs no root and edits no shell
-  startup file: if `~/.local/bin` isn't on your `PATH`, it prints the line to add. Read it first, then run it:
-
-  ```sh
-  curl -fsSLO https://fornax4j.org/install.sh
-  less install.sh
-  sh install.sh
-  ```
-
-  Or in one line, if you trust it unread:
+  startup file: if `~/.local/bin` isn't on your `PATH`, it prints the line to add. In one line:
 
   ```sh
   curl -fsSL https://fornax4j.org/install.sh | sh
   ```
 
+  Or read it first:
+
+  ```sh
+  curl -fsSLO https://fornax4j.org/install.sh
+  less install.sh      # press q to continue
+  sh install.sh
+  ```
+
   `fornax` runs on Java 22 or newer (`FORNAX_JAVA`, `JAVA_HOME`, or `java` on `PATH`). The script installs no Java:
   it checks for one, and if there is none it says how to get one (`sdk install java` with
   [SDKMAN](https://sdkman.io), `jbang jdk install 25`, or your package manager). On Linux the engines need the Vulkan
-  loader and your GPU's Vulkan driver ([Installing GPU drivers](/docs/gpu-drivers/)). Run it again to update;
-  `FORNAX_VERSION=0.3.0` installs that release, and `FORNAX_HOME` and `FORNAX_BIN_DIR` move the two folders
+  loader and your GPU's Vulkan driver ([Installing GPU drivers](/docs/gpu-drivers/)): the script says which GPU it sees and whether either
+  looks to be missing, and installs neither. Run it again to update;
+  `FORNAX_VERSION=0.3.4` installs that release, and `FORNAX_HOME` and `FORNAX_BIN_DIR` move the two folders
   (`XDG_DATA_HOME`, if set, moves the first to `$XDG_DATA_HOME/fornax`). To uninstall, delete those two:
   `~/.local/share/fornax` and `~/.local/bin/fornax`.
 - **With Fornax Studio** (coming in the next Fornax Studio release): choose **Install fornax command** from Studio's menu.
@@ -57,17 +58,42 @@ fornax image flux2-klein "a brick kiln at dusk"      # like chat, downloads the 
   run (`JAVA_HOME`, or `java` on `PATH`):
 
   ```sh
-  git clone https://github.com/liberation-data/fornax.git && cd fornax
-  native/build.sh vulkan               # the engines, or skip this and add -Pfornax.cli.nativesVersion=0.2.0 below
+  git clone https://github.com/liberation-data/fornax4j.git && cd fornax4j
+  native/build.sh vulkan               # the engines, or skip this and add -Pfornax.cli.nativesVersion=0.3.4 below
   ./gradlew :fornax-cli:installDist      # -> fornax-cli/build/install/fornax-cli/bin/fornax and lib/
   export PATH="$PWD/fornax-cli/build/install/fornax-cli/bin:$PATH"
   ```
 
-  The distribution's `lib/` holds the Fornax jars and the natives jar for each platform built in `build/native/`.
-  `-Pfornax.cli.nativesVersion=0.2.0` takes this platform's natives jar from Maven Central instead. Copy the
+  The distribution's `lib/` holds the Fornax4j jars and the natives jar for each platform built in `build/native/`.
+  `-Pfornax.cli.nativesVersion=0.3.4` takes this platform's natives jar from Maven Central instead. Copy the
   `fornax-cli` folder anywhere; `bin/fornax` can also be reached through a symlink.
 
 `fornax info` shows which Java, engines and cache it uses.
+
+## When a model may not fit
+
+Before a command loads a model, it compares the model's size with the memory that is free.
+
+- **It can't fit:** a language model is refused when the layers it must put on the GPU are more than the machine has, or
+  more than is free now. `--force` loads it anyway, and `FORNAX_MEMORY_CHECK=off` turns the check off. With `--gpu-layers`
+  it isn't refused: layers on the CPU are read from the file as they're needed.
+- **On a Mac, more than is free now is a notice:** macOS counts the pages of a model file Metal has mapped as in use,
+  though it gives them up when they're wanted, so what reads as free may be less than a model can have. A model over
+  it is loaded, with a notice that says so; only one over all the Mac's memory is refused.
+- **It probably won't fit, or may not:** the command says so, with what its figure is made of, and goes on. "Probably won't"
+  is for a language model whose GPU layers would fit, but are well over what is free once its estimated KV cache is added,
+  and only for common architectures, where the estimate should be about what is allocated. "May not" is for anything closer or
+  less well known. They are judgements, not measured odds. Image, song and Whisper models only ever get "may not", as how
+  much of them is in memory at once isn't known beforehand. Nor is what a large image takes while it is made, so a model
+  that loads can still run out later.
+- **It may not fit on the graphics card:** beside a card with memory of its own, the two memories are added up for what is
+  refused, as what doesn't fit on the card may run from the system's, and slower. A model that wants more than is free on
+  the card has a notice that says so; with `--gpu-layers` there is none, as what goes there isn't known. If the kind of
+  GPU can't be read, it counts as a card, and any notice says that.
+- **It can't tell:** free GPU memory is read on AMD GPUs on Linux, and on Macs. Elsewhere, or where a
+  setting such as `FORNAX_ALLOW_CPU` may keep the model off the GPU, the command says that it couldn't check, and goes on.
+
+A download larger than the machine's memory is noted, and goes on. `fornax server` and `--engine jitllm` don't check yet.
 
 ## Fetching models
 
@@ -88,8 +114,8 @@ An alias is a model set from [the catalogue](/docs/guides/models/#the-catalogue)
 them. `fornax pull` downloads with [`FornaxHub`](/docs/guides/models/): into the Hugging Face cache, in the layout
 `hf download` uses, so `fornax`, `hf`, Fornax Studio and your own app share one copy of each file. Files already in the
 cache, or in a [model folder](/docs/guides/models/#model-folders), are used as they are. An interrupted download
-resumes; each file is checked against the Hub's hash. The progress line shows each file's bytes, the download rate
-and the time left.
+resumes; each file is checked against its hash (for an alias, the one the catalogue pins it to). The progress line
+shows each file's bytes, the download rate and the time left.
 
 A gated repo (`ltx-2.5-distilled`, for one) needs its terms accepted on its huggingface.co page and a token in
 `HF_TOKEN` (or from `hf auth login`). Without them, the pull stops with a message that names the repo and what to do.
@@ -99,7 +125,11 @@ a repo (`org/name`) stops at once, as listing its files needs the Hub.
 ```sh
 fornax list            # each alias: downloaded, partly downloaded or not; sizes; other GGUF models in the cache
 fornax rm flux2-klein  # delete a model's files from the cache, keeping any another downloaded model uses
+fornax rm ace-step --dry-run   # list each file it would delete, and each model it would break
 ```
+
+A model whose files are all another's (`ace-step-turbo`'s are all in `ace-step`) would lose them when that one is
+removed. `fornax rm` names it and asks first; without a terminal it refuses, and `--yes` removes them anyway.
 
 `hf download` works as well: `fornax` sees what it downloads, and the other way round.
 
@@ -130,10 +160,6 @@ model on [jitllm](/docs/guides/jitllm/) instead of llama.cpp, with neither `--gp
 
 ## Making things
 
-:::note[Coming in 0.3.0]
-These commands are on `main` and ship with the next release, 0.3.0. A `fornax` built from source has them now.
-:::
-
 ```sh
 fornax image flux2-klein "a brick kiln at dusk, a fox by the door"
 fornax image flux2-klein "a fox" --width 768 --height 512 --steps 12 --seed 42 --out fox.png
@@ -159,7 +185,8 @@ chat model and names the image models.
 - **image** takes an image alias (`flux2-klein`, `qwen-image`, `qwen-image-edit`, `z-image-turbo`, `ernie-image-turbo`) and draws
   1024x1024 in 20 steps (8 for Z-Image Turbo and ERNIE-Image-Turbo), at the guidance the model is tuned for (4.0 for FLUX.2
   [klein], 2.5 for Qwen-Image, 1.0 for the Turbos). Width and height are
-  multiples of 16. `qwen-image-edit` edits the image given with `--ref`, at that image's size unless told otherwise.
+  multiples of 16. `qwen-image-edit` edits the image given with `--ref`, at that image's size unless told otherwise;
+  `flux2-klein` may have one to compose from, and the other image models refuse a `--ref` rather than drop it.
   The seed is random unless given, and printed, so a good image can be made again.
 - **song** takes a song alias and a description of the style: genre, instruments, voice, mood. `--lyrics` reads the
   words from a file (`-` for stdin), with section tags such as `[Verse]` and `[Chorus]`. Without it, `ace-step`
@@ -196,10 +223,6 @@ Set `FORNAX_VERBOSE=1` to see the engines' own logs.
 
 ## Serving models
 
-:::note[Coming in 0.3.0]
-These commands are on `main` and ship with the next release, 0.3.0. A `fornax` built from source has them now.
-:::
-
 ```sh
 fornax server -m qwen3-4b                                 # http://127.0.0.1:54154/v1
 fornax server -m qwen3-4b -m qwen3-embedding-0.6b --port 8080 --budget-gb 32
@@ -222,7 +245,7 @@ an environment variable, else from a value written into the launcher, else from 
 |---|---|---|---|
 | the `java` to run, Java 22 or newer | `FORNAX_JAVA` | `@FORNAX_JAVA@` | `$JAVA_HOME/bin/java`, else `java` on `PATH` |
 | the folder of jars: `fornax-cli`, the `fornax-*` modules it uses and, for the engines, a `fornax-natives-<os>-<arch>-<backend>` jar | `FORNAX_CLI_LIB` | `@FORNAX_CLI_LIB@` | `../lib` next to the launcher, after following symlinks |
-| a folder of native engine libraries, loaded before any natives jar | `FORNAX_LIBRARY_PATH` | `@FORNAX_LIBRARY_PATH@` | none |
+| the full path of a folder of native engine libraries, loaded before any natives jar | `FORNAX_LIBRARY_PATH` | `@FORNAX_LIBRARY_PATH@` | none |
 
 `FORNAX_OPTS` and `JAVA_OPTS` add JVM options; the launcher always passes `--enable-native-access=ALL-UNNAMED`.
 

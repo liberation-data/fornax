@@ -1,9 +1,14 @@
 package org.liberationdata.fornax.hub;
 
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.liberationdata.fornax.HfCache;
 
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -17,19 +22,49 @@ class HfHomeTest {
 
     /** Prints the cache root and the token file. */
     static final class Print {
-        public static void main(String[] args) {
+        public static void main(String[] args) throws Exception {
             System.out.println("root=" + HfCache.root());
             System.out.println("token=" + HubToken.tokenFile());
             System.out.println("found=/" + HubToken.find().orElse("none"));
+            HubToken.found().ifPresent(f -> System.out.println("shown=/" + f));
+            if (args.length == 0) return;
+            try { FornaxHub.builder().endpoint(URI.create(args[0])).build().plan(ModelSet.of("m", ModelSet.Kind.SONG, "M", "e", ModelSet.Part.of("model", "o/m", "m.gguf"))); }
+            catch (HubException e) { System.out.println("refused=/" + e.getMessage()); }
+            try { FornaxHub.builder().endpoint(URI.create(args[0])).build().resolve(ModelRef.parse("o/m:m.gguf")); }
+            catch (HubException e) { System.out.println("listing=/" + e.getMessage().replace('\n', ' ')); }
+            try { RepoIndex.standard().info("o/m", "main"); }
+            catch (HubException e) { System.out.println("standard=/" + e.getMessage()); }
+            try { FornaxHub.builder().endpoint(URI.create(args[0])).token("hf_secret", " ").build().plan(ModelSet.of("m", ModelSet.Kind.SONG, "M", "e", ModelSet.Part.of("model", "o/m", "m.gguf"))); }
+            catch (HubException e) { System.out.println("unnamed=/" + e.getMessage()); }
         }
     }
 
-    Map<String, Path> run(Map<String, String> env) throws Exception {
+    /**
+     * The standard hub and index, with HF_ENDPOINT as set: the hub's description, a model in the cache, and what a
+     * listing, a plan and a fetch that need the Hub say.
+     */
+    static final class Unusable {
+        public static void main(String[] args) throws Exception {
+            var hub = FornaxHub.builder().modelFolders(ModelFolders.none()).catalogue(List.of()).build();
+            System.out.println("hub=/" + hub);
+            System.out.println("cached=" + hub.fetch("o/m:Q8_0", PullListener.NONE).get("gguf"));
+            try { RepoIndex.standard().info("o/m", "main"); } catch (IllegalArgumentException e) { System.out.println("standard=/" + e.getMessage()); }
+            try { hub.plan(ModelSet.of("n", ModelSet.Kind.SONG, "N", "e", ModelSet.Part.of("model", "o/n", "n.gguf"))); }
+            catch (IllegalArgumentException e) { System.out.println("plan=/" + e.getMessage()); }
+            try { hub.fetch("o/n:Q8_0", PullListener.NONE); } catch (IllegalArgumentException e) { System.out.println("fetch=/" + e.getMessage()); }
+        }
+    }
+
+    Map<String, Path> run(Map<String, String> env, String... args) throws Exception { return run(Print.class, env, args); }
+
+    Map<String, Path> run(Class<?> main, Map<String, String> env, String... args) throws Exception {
         var pb = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                "-Duser.home=" + dir.resolve("home"), "-cp", System.getProperty("java.class.path"), Print.class.getName())
-                .redirectErrorStream(true);
-        for (String k : List.of("HF_HUB_CACHE", "HF_HOME", "XDG_CACHE_HOME", "HF_TOKEN_PATH", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN")) pb.environment().remove(k);
+                "-Duser.home=" + dir.resolve("home"), "-cp", System.getProperty("java.class.path"), main.getName());
+        pb.command().addAll(List.of(args));
+        pb.redirectErrorStream(true);
+        for (String k : List.of("HF_HUB_CACHE", "HF_HOME", "XDG_CACHE_HOME", "HF_TOKEN_PATH", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HF_HUB_OFFLINE")) pb.environment().remove(k);
         pb.environment().putAll(env);
+        if (args.length > 0) pb.environment().put("HF_ENDPOINT", args[0]);
         Process p = pb.start();
         String out = new String(p.getInputStream().readAllBytes());
         assertTrue(p.waitFor(60, TimeUnit.SECONDS));
@@ -68,6 +103,58 @@ class HfHomeTest {
         assertEquals(Path.of("/none"), run(Map.of()).get("found"));
         assertEquals(Path.of("/hf_old"), run(Map.of("HUGGING_FACE_HUB_TOKEN", "hf_old")).get("found"));
         assertEquals(Path.of("/hf_new"), run(Map.of("HF_TOKEN", "hf_new", "HUGGING_FACE_HUB_TOKEN", "hf_old")).get("found"));
+    }
+
+    /** Which token was refused, so that the user knows which to replace; never the token. */
+    @Test void aRefusalSaysWhereTheTokenCameFrom() throws Exception {
+        var hub = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        hub.createContext("/", ex -> { ex.sendResponseHeaders(403, -1); ex.close(); });
+        hub.start();
+        try {
+            String endpoint = "http://127.0.0.1:" + hub.getAddress().getPort();
+            Path file = Files.writeString(dir.resolve("login"), "hf_secret");
+            for (var env : List.of(Map.of("HF_TOKEN", "hf_secret", "HF_TOKEN_PATH", file.toString()),
+                    Map.of("HUGGING_FACE_HUB_TOKEN", "hf_secret"), Map.of("HF_TOKEN_PATH", file.toString()))) {
+                var m = run(env, endpoint);
+                String from = env.containsKey("HF_TOKEN") ? "HF_TOKEN" : env.containsKey("HUGGING_FACE_HUB_TOKEN") ? "HUGGING_FACE_HUB_TOKEN" : "'" + file + "'";
+                String refused = m.get("refused").toString();
+                assertTrue(refused.contains("The token from " + from + " was sent"), refused);
+                assertTrue(m.get("listing").toString().contains("The token from " + from + " was sent"), m.toString());
+                assertTrue(m.get("standard").toString().contains("The token from " + from + " was sent"), m.toString());
+                assertTrue(m.get("unnamed").toString().contains("A token was sent."), m.toString());
+                assertFalse(m.get("listing").toString().contains("hf_secret"), m.toString());
+                assertFalse(refused.contains("hf_secret") || m.get("shown").toString().contains("hf_secret"), m.toString());
+            }
+            String none = run(Map.of(), endpoint).get("refused").toString();
+            assertTrue(none.contains("then set HF_TOKEN"), none);
+
+            // two lines; and the byte order mark some editors put first, which isn't a space to trim
+            for (String text : List.of("hf_secret\nhf_other", "\ufeffhf_secret")) {
+                var bad = run(Map.of("HF_TOKEN_PATH", Files.writeString(file, text).toString()), endpoint);
+                for (String at : List.of("refused", "listing", "standard")) {   // refused with our own message, which doesn't repeat the token
+                    assertTrue(bad.get(at).toString().contains("The token from '" + file + "'"), bad.toString());
+                    assertFalse(bad.get(at).toString().contains("hf_"), bad.toString());
+                }
+            }
+        } finally { hub.stop(0); }
+    }
+
+    /** An HF_ENDPOINT that isn't a URL doesn't stop the standard hub: the cache is served, and the Hub refused unrepeated. */
+    @Test void anUnusableHfEndpointStillServesTheCache() throws Exception {
+        String commit = "0123456789abcdef0123456789abcdef01234567";
+        Path model = dir.resolve("cache/models--o--m/snapshots/" + commit + "/m-Q8_0.gguf");
+        Files.createDirectories(model.getParent());
+        Files.write(model, new byte[] {1});
+        Files.writeString(Files.createDirectories(dir.resolve("cache/models--o--m/refs")).resolve("main"), commit);
+        String password = "pa55-in-the-endpoint";
+        for (String bad : List.of("someone:" + password + "@hub.example", "https://someone:" + password + "@hub example")) {
+            var m = run(Unusable.class, Map.of("HF_HUB_CACHE", dir.resolve("cache").toString()), bad);
+            assertEquals(model, m.get("cached"), m.toString());
+            assertFalse(m.toString().contains(password), m.toString());
+            assertTrue(m.get("hub").toString().contains("an unusable Hub URL"), m.toString());
+            for (String use : List.of("standard", "plan", "fetch"))
+                assertEquals(Path.of("/HF_ENDPOINT isn't a URL; set it to one such as https://huggingface.co"), m.get(use), use + " " + m);
+        }
     }
 
     @Test void aLeadingTildeIsTheHomeDirectory() throws Exception {

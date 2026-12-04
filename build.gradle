@@ -44,8 +44,36 @@ def os = osName.contains('mac') ? 'macos' : osName.contains('win') ? 'windows' :
 def arch = System.getProperty('os.arch').replace('amd64', 'x86_64').replace('aarch64', 'arm64')
 def nativeDir = file("build/native/${os}-${arch}-${findProperty('fornax.backend')}")
 
-// The BOM and the natives POM are POMs, not Java libraries.
-def pomOnly = ['fornax-bom', 'fornax-natives']
+// The BOM and the natives POMs are POMs, not Java libraries.
+def pomOnly = ['fornax-bom', 'fornax-natives', 'fornax-onnxruntime']
+
+// A POM whose profiles depend on the natives jar for the host (fornax-natives, fornax-onnxruntime): Maven activates a
+// dependency's profiles by the building machine's OS and arch, so a Maven build takes the right jar with no profiles of
+// its own; Gradle doesn't, so a Gradle build names its jar. One place for both POMs, so they can't drift apart.
+// Maven's os.name (or family) and os.arch, as the JDK reports them, for each <os>-<arch> a platform starts with (any
+// backend after it). Checked only when a POM is written, so a build with an unknown platform still configures.
+ext.osActivations = [
+    'linux-x86_64' : [name: 'Linux', arch: 'amd64'],
+    'linux-aarch64': [name: 'Linux', arch: 'aarch64'],
+    'macos-aarch64': [family: 'mac', arch: 'aarch64'],
+]
+ext.hostProfiles = { Node pom, String artifactPrefix, Collection<String> platformNames, String artifactVersion ->
+    def activationOf = { String platform -> osActivations[platform.split('-').take(2).join('-')] }
+    def unknown = platformNames.findAll { !activationOf(it) }
+    if (unknown) throw new GradleException("$artifactPrefix: no Maven OS activation for $unknown")
+    def profilesNode = pom.appendNode('profiles')
+    platformNames.each { platform ->
+        def profileNode = profilesNode.appendNode('profile')
+        profileNode.appendNode('id', "fornax-$platform")
+        def osNode = profileNode.appendNode('activation').appendNode('os')
+        activationOf(platform).each { k, v -> osNode.appendNode(k, v) }
+        def dep = profileNode.appendNode('dependencies').appendNode('dependency')
+        dep.appendNode('groupId', 'org.fornax4j')
+        dep.appendNode('artifactId', artifactPrefix + platform)
+        dep.appendNode('version', artifactVersion)
+        dep.appendNode('scope', 'runtime')
+    }
+}
 
 configure(subprojects.findAll { !(it.name in pomOnly) }) {
     apply plugin: 'java-library'
@@ -75,9 +103,10 @@ configure(subprojects.findAll { !(it.name in pomOnly) }) {
         jvmArgs '--enable-native-access=ALL-UNNAMED'
         systemProperty 'fornax.library.path', nativeDir.absolutePath
         testLogging { events 'passed', 'skipped', 'failed'; showStandardStreams = true }
+        environment 'FORNAX_TEST_SECRET', 'not a secret'   // what WorkerTest shows a worker isn't given
     }
 
-    if (name != 'fornax-core' && !name.startsWith('fornax-natives-')) dependencies { api project(':fornax-core') }
+    if (name != 'fornax-core' && !name.startsWith('fornax-natives-') && !name.startsWith('fornax-onnxruntime-')) dependencies { api project(':fornax-core') }
 
     tasks.withType(Jar).configureEach {
         manifest { attributes 'Implementation-Title': project.name, 'Implementation-Version': project.version }
@@ -96,13 +125,14 @@ ext.published = [
     'fornax-yue2'   : 'Fornax YuE2: YuE2 songs through yue2.cpp, in-process via Java FFM',
     'fornax-whisper': 'Fornax Whisper: speech to text with word timings through whisper.cpp, in-process via Java FFM',
     'fornax-demucs' : 'Fornax Demucs: stem separation (vocals, drums, bass, ...) with HTDemucs through stems.cpp, in-process via Java FFM',
+    'fornax-onnx'   : 'Fornax ONNX: ONNX models through ONNX Runtime, in-process via Java FFM: embeddings, a WordPiece tokenizer, a model scan, isolation',
     'fornax-server' : 'Fornax server: an OpenAI-compatible HTTP API (chat, embeddings, images, speech, transcription) over the Fornax engines, JDK only',
     'fornax-cli'    : 'Fornax CLI: the fornax command (chat, image, song, speak, transcribe, see, pull, server), runnable with JBang: jbang fornax@fornax4j',
 ]
-configure(subprojects.findAll { published.containsKey(it.name) || it.name.startsWith('fornax-natives') || it.name == 'fornax-bom' }) { p ->
+configure(subprojects.findAll { published.containsKey(it.name) || it.name.startsWith('fornax-natives') || it.name.startsWith('fornax-onnxruntime') || it.name == 'fornax-bom' }) { p ->
     if (p.name in pomOnly) apply plugin: 'java-platform'  // before the publishing plugin's configure below
     apply plugin: 'com.vanniktech.maven.publish'
-    def natives = p.name.startsWith('fornax-natives-')
+    def natives = p.name.startsWith('fornax-natives-') || p.name.startsWith('fornax-onnxruntime-')
     mavenPublishing {
         configure(p.name in pomOnly ? new JavaPlatform()
                 : natives ? new JavaLibrary(new JavadocJar.Empty(), new SourcesJar.Empty())
@@ -114,9 +144,13 @@ configure(subprojects.findAll { published.containsKey(it.name) || it.name.starts
             name = p.name
             description = p.name == 'fornax-bom' ? 'Fornax BOM: the versions of every Fornax module and natives jar of this release'
                     : p.name == 'fornax-natives' ? "Fornax natives for the host: Maven picks this OS and arch's natives jar"
+                    : p.name == 'fornax-onnxruntime' ? "ONNX Runtime for fornax-onnx, for the host: Maven picks this OS and arch's fornax-onnxruntime jar"
+                    : p.name.startsWith('fornax-onnxruntime-') ? "ONNX Runtime ${gradle.onnxruntime.getProperty('version')} for ${p.name - 'fornax-onnxruntime-'}, for fornax-onnx" +
+                    (gradle.onnxruntimeSource == 'build' ? ', built from source without telemetry' : ", Microsoft's build")
                     : natives ? "Fornax's native engine libraries for ${p.name - 'fornax-natives-'}: llama.cpp, " +
                     'stable-diffusion.cpp, acestep.cpp, yue2.cpp, whisper.cpp and stems.cpp, each built into one self-contained library' : published[p.name]
             if (p.name == 'fornax-natives') withXml { p.nativesProfiles(asNode()) }
+            if (p.name == 'fornax-onnxruntime') withXml { p.onnxruntimeProfiles(asNode()) }
             if (p.name == 'fornax-bom') withXml { p.markNativesPom(asNode()) }
             if (p.name == 'fornax-cli') withXml { p.hostNatives(asNode()) }
             inceptionYear = '2026'
@@ -136,9 +170,9 @@ configure(subprojects.findAll { published.containsKey(it.name) || it.name.starts
                 }
             }
             scm {
-                url = 'https://github.com/liberation-data/fornax'
-                connection = 'scm:git:https://github.com/liberation-data/fornax.git'
-                developerConnection = 'scm:git:ssh://git@github.com/liberation-data/fornax.git'
+                url = 'https://github.com/liberation-data/fornax4j'
+                connection = 'scm:git:https://github.com/liberation-data/fornax4j.git'
+                developerConnection = 'scm:git:ssh://git@github.com/liberation-data/fornax4j.git'
             }
         }
     }
@@ -147,6 +181,63 @@ configure(subprojects.findAll { published.containsKey(it.name) || it.name.starts
 // A natives jar: build/native/<dir>/*.so or *.dylib under org/fornax4j/natives/<os>-<arch>-<backend>/, where
 // NativeLibrary finds them on the classpath (see BundledNatives). settings.gradle includes one per built platform.
 def engineLibraries = ['fornax_llama', 'fornax_tts', 'stable-diffusion', 'fornax_acestep', 'fornax_yue2', 'fornax_whisper', 'fornax_demucs']
+// ONNX Runtime's natives jars (settings.gradle): the library under org/fornax4j/natives/<os>-<arch>/, and its licence,
+// third-party notices and where it came from under META-INF/onnxruntime/.
+configure(subprojects.findAll { it.name.startsWith('fornax-onnxruntime-') }) { p ->
+    def platform = p.name - 'fornax-onnxruntime-'
+    def ort = gradle.onnxruntime
+    def libExt = platform.startsWith('macos-') ? 'dylib' : 'so'
+    def libFile = "libonnxruntime.$libExt"
+    def notes = 'META-INF/onnxruntime'
+    tasks.named('jar', Jar) {
+        manifest { attributes 'Automatic-Module-Name': "org.fornax4j.onnxruntime.${platform.replace('-', '_')}" }
+        from(rootProject.file('native/onnxruntime/LICENSE')) { into notes }
+    }
+    if (gradle.onnxruntimeSource == 'build') {
+        // the onnxruntime workflow leaves the library, ThirdPartyNotices.txt and SOURCE.txt (repository, commit, flags)
+        def dir = gradle.onnxruntimeDirs[platform]
+        tasks.named('jar', Jar) {
+            from(dir) { include libFile; into "org/fornax4j/natives/$platform" }
+            from(dir) { include 'ThirdPartyNotices.txt', 'SOURCE.txt'; into notes }
+            doFirst {
+                ['SOURCE.txt', libFile].each { if (!new File(dir, it).isFile()) throw new GradleException("$platform: no $it in $dir") }
+                def source = new File(dir, 'SOURCE.txt').text
+                if (!source.contains(ort.getProperty('source.commit'))) throw new GradleException("$platform: $dir wasn't built at ${ort.getProperty('source.commit')}")
+            }
+        }
+    } else {
+        // Microsoft's jar from Maven Central, checked against its pinned sha256 before anything is taken from it
+        def ortPlatform = [ 'linux-x86_64': 'linux-x64', 'linux-aarch64': 'linux-aarch64', 'macos-aarch64': 'osx-aarch64' ][platform]
+        configurations { microsoftOrt { transitive = false } }
+        dependencies { microsoftOrt ort.getProperty('microsoft.coordinates') }
+        def source = layout.buildDirectory.file('onnxruntime/SOURCE.txt')
+        def describe = tasks.register('describeOnnxRuntime') {
+            outputs.file(source)
+            doLast {
+                source.get().asFile.text = "ONNX Runtime ${ort.getProperty('version')}: Microsoft's build, from " +
+                        "${ort.getProperty('microsoft.coordinates')} (sha256 ${ort.getProperty('microsoft.sha256')}).\n" +
+                        "Telemetry is on in this build unless ORT_DISABLE_TELEMETRY is set before it loads; fornax-onnx sets it.\n"
+            }
+        }
+        tasks.named('jar', Jar) {
+            dependsOn describe
+            inputs.files(configurations.microsoftOrt)
+            doFirst {
+                def jar = configurations.microsoftOrt.singleFile
+                def sha = java.security.MessageDigest.getInstance('SHA-256').digest(jar.bytes).encodeHex().toString()
+                if (sha != ort.getProperty('microsoft.sha256')) throw new GradleException("$jar has sha256 $sha, not the pinned ${ort.getProperty('microsoft.sha256')}")
+            }
+            from({ zipTree(configurations.microsoftOrt.singleFile) }) {
+                include "ai/onnxruntime/native/$ortPlatform/$libFile"
+                eachFile { it.path = "org/fornax4j/natives/$platform/$libFile" }
+                includeEmptyDirs = false
+            }
+            from({ zipTree(configurations.microsoftOrt.singleFile) }) { include 'ThirdPartyNotices.txt'; into notes }
+            from(source) { into notes }
+        }
+    }
+}
+
 configure(subprojects.findAll { it.name.startsWith('fornax-natives-') }) { p ->
     def platform = p.name - 'fornax-natives-'
     def libs = gradle.nativesDirs[platform]  // from settings.gradle, which maps macos-aarch64 to build.sh's arm64 dir
@@ -279,6 +370,28 @@ project(':fornax-whisper') {
     dependencies { testImplementation project(':fornax-tts') }
 }
 
+project(':fornax-onnx') {
+    // The tests read ONNX Runtime from -Pfornax.onnx.library (a libonnxruntime extracted from the 1.29.0 jar), given
+    // to them as -Dfornax.onnxruntime.lib, where NativeLibrary.locate finds it, and skip without it. ORT's own Java
+    // API, the same jar from Maven Central (published 12 August 2026, sha256 5933bbc0...), is the reference the
+    // binding is checked against: a test dependency only, never shipped.
+    dependencies { testImplementation 'com.microsoft.onnxruntime:onnxruntime:1.29.0' }
+    tasks.withType(Test).configureEach {
+        def cli = gradle.startParameter.projectProperties
+        if (cli.containsKey('fornax.onnx.library')) systemProperty 'fornax.onnxruntime.lib', cli['fornax.onnx.library']
+        if (cli.containsKey('fornax.onnx.require')) systemProperty 'fornax.onnx.require', cli['fornax.onnx.require']
+        // a local directory of Hugging Face's reference tensors for the aerial crops in its parent (not in the repository)
+        if (cli.containsKey('fornax.vision.ref')) systemProperty 'fornax.vision.ref', cli['fornax.vision.ref']
+        environment 'ORT_DISABLE_TELEMETRY', '1'   // for ORT's own Java API in the tests too, which Fornax doesn't load
+    }
+    // With an ONNX Runtime natives jar for this machine in the build, the tests find the library there, as users will.
+    def hostOs = System.getProperty('os.name').toLowerCase().contains('mac') ? 'macos' : 'linux'
+    def hostArch = System.getProperty('os.arch') in ['amd64', 'x86_64'] ? 'x86_64' : 'aarch64'
+    if (findProject(":fornax-onnxruntime-$hostOs-$hostArch")) {
+        dependencies { testRuntimeOnly project(":fornax-onnxruntime-$hostOs-$hostArch") }
+    }
+}
+
 project(':fornax-demucs') {
     // The episode test reads a private song and its reference stems from these paths (-P or the environment), and
     // skips without them: FORNAX_DEMUCS_SONG, FORNAX_DEMUCS_VOCALS, FORNAX_DEMUCS_OUT.
@@ -302,7 +415,7 @@ project(':fornax-server') {
 project(':fornax-cli') {
     apply plugin: 'application'
     // The natives, as the samples take them: a fornax-natives jar, here every one this build has (settings.gradle
-    // includes a platform when native/build.sh has built it). -Pfornax.cli.nativesVersion=0.2.0 takes this platform's
+    // includes a platform when native/build.sh has built it). -Pfornax.cli.nativesVersion=0.3.4 takes this platform's
     // from Maven Central instead, for a build without natives of its own.
     def publishedNatives = findProperty('fornax.cli.nativesVersion')
     def hostPlatform = os != 'macos' ? 'linux-x86_64-vulkan' : 'macos-aarch64-metal'  // no Intel Mac natives (#123)
@@ -449,6 +562,7 @@ project(':fornax-studio-server') {
         implementation project(':fornax-sd')
         implementation project(':fornax-acestep')
         implementation project(':fornax-yue2')
+        implementation project(':fornax-whisper')
     }
     application {
         mainClass = 'org.liberationdata.fornax.studio.StudioServer'

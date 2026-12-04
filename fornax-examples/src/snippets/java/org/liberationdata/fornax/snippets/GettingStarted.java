@@ -11,7 +11,7 @@ import java.util.Optional;
 class GettingStarted {
     void hfCache() {
         // --8<-- [start:hfcache]
-        // The file inside any downloaded snapshot of the repository, if there is one.
+        // The file in a downloaded snapshot, if there is one: a catalogue model's at the version Fornax pins.
         Optional<Path> maybe = HfCache.find("unsloth/Qwen3-4B-Instruct-2507-GGUF", "Qwen3-4B-Instruct-2507-Q4_K_M.gguf");
 
         // The same, or an IllegalStateException that names the hf download command to run.

@@ -42,14 +42,18 @@ final class HubHttp {
     private static final Pattern CONTENT_RANGE = Pattern.compile("bytes (\\d+)-\\d+/(\\d+|\\*)");
     private static final int ATTEMPTS = 5;
 
-    private final URI endpoint;
+    private final RepoIndex.Endpoint endpoint;
     private final String token;
+    /** Where the token came from, in words, or null when nobody said. */
+    private final String tokenFrom;
     private final HttpClient http;
     private final Duration retryDelay;
 
-    HubHttp(URI endpoint, String token, HttpClient http, Duration retryDelay) {
+    /** An {@code endpoint} that was refused is refused again by {@link #head} and {@link #download}, not here. */
+    HubHttp(RepoIndex.Endpoint endpoint, String token, String tokenFrom, HttpClient http, Duration retryDelay) {
         this.endpoint = endpoint;
         this.token = token;
+        this.tokenFrom = tokenFrom;
         this.http = http;
         this.retryDelay = retryDelay;
     }
@@ -58,13 +62,13 @@ final class HubHttp {
         return HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).connectTimeout(Duration.ofSeconds(30)).build();
     }
 
-    URI endpoint() { return endpoint; }
+    RepoIndex.Endpoint endpoint() { return endpoint; }
 
     boolean hasToken() { return token != null; }
 
     /** The file's commit, etag and size, following the Hub's own redirects (a renamed repo) but not the CDN's. */
     RemoteFile head(Source s, Cancel cancel) throws IOException {
-        URI uri = URI.create(endpoint + "/" + s.repo() + "/resolve/" + encode(s.revision()) + "/" + encodePath(s.file()));
+        URI uri = URI.create(endpoint.get() + "/" + s.repo() + "/resolve/" + encode(s.revision()) + "/" + encodePath(s.file()));
         for (int hops = 0; hops < 10; hops++) {
             cancel.check();
             HttpResponse<Void> r = send(request(uri).method("HEAD", HttpRequest.BodyPublishers.noBody()).build(),
@@ -97,7 +101,7 @@ final class HubHttp {
      * etag. A mismatch deletes {@code part}. {@code progress} receives the file's bytes on disk so far.
      */
     void download(RemoteFile f, Path part, LongConsumer progress, Cancel cancel) throws IOException {
-        URI uri = URI.create(endpoint + "/" + f.source().repo() + "/resolve/" + f.commit() + "/" + encodePath(f.source().file()));
+        URI uri = URI.create(endpoint.get() + "/" + f.source().repo() + "/resolve/" + f.commit() + "/" + encodePath(f.source().file()));
         Digest digest = Digest.of(f);
         // a dropped connection resumes from what we have; it gives up after ATTEMPTS drops in a row that got no further
         // than the furthest any try reached (not just the last: a server ignoring Range restarts from zero each time)
@@ -190,11 +194,22 @@ final class HubHttp {
         if (f.size() >= 0 && have < f.size()) throw new IOException("the transfer ended at " + have + " of " + f.size() + " bytes");
     }
 
-    private HttpRequest.Builder request(URI uri) {
+    private HttpRequest.Builder request(URI uri) throws HubException {
         HttpRequest.Builder b = HttpRequest.newBuilder(uri).header("User-Agent", userAgent());
-        if (token != null && sendsToken(uri, endpoint)) b.header("Authorization", "Bearer " + token);
+        if (token != null && sendsToken(uri, endpoint.get())) authorize(b, token, tokenFrom);
         return b;
     }
+
+    /** Adds the token. One no header can carry is refused here, with a message of our own that doesn't repeat it. */
+    static void authorize(HttpRequest.Builder b, String token, String from) throws HubException {
+        try { b.header("Authorization", "Bearer " + token); }
+        catch (IllegalArgumentException e) {   // not as the cause, which would print it too
+            throw new HubException(Reason.ACCESS_DENIED, null, theToken(from) + " can't be sent: it has a character that no HTTP header can carry.");
+        }
+    }
+
+    /** The token a refused request sent, named by where it came from when that is known. */
+    static String theToken(String from) { return from == null ? "A token" : "The token from " + from; }
 
     /**
      * Whether a request to {@code uri} may carry the token: only to the endpoint's own scheme, host and port, so a
@@ -226,7 +241,7 @@ final class HubHttp {
                     + (token == null
                        ? repo + " is gated or private. Accept its terms on " + page + ", then set HF_TOKEN to a token from "
                          + endpoint + "/settings/tokens (or run `hf auth login`)."
-                       : "A token was sent. Check that you accepted " + repo + "'s terms on " + page + " and that the token can read it."));
+                       : theToken(tokenFrom) + " was sent. Check that you accepted " + repo + "'s terms on " + page + " and that the token can read it."));
             case 404 -> new HubException(Reason.NOT_FOUND, repo, what + ": not found on " + endpoint
                     + " (" + (errorCode.equals("RevisionNotFound") ? "no such revision" : "no such file at that revision") + ").");
             case 429 -> new HubException(Reason.RATE_LIMITED, repo, what + ": rate limited (HTTP 429). Try again later"
@@ -273,7 +288,7 @@ final class HubHttp {
 
         /** The digest to check {@code f} against, or null when its etag is neither kind (or a git blob of unknown size). */
         static Digest of(RemoteFile f) {
-            if (f.etag().matches("[0-9a-f]{64}")) return new Digest("sha256", "SHA-256", new byte[0]);
+            if (CacheLayout.isSha256(f.etag())) return new Digest("sha256", "SHA-256", new byte[0]);
             if (f.etag().matches("[0-9a-f]{40}") && f.size() >= 0)
                 return new Digest("git blob sha1", "SHA-1", ("blob " + f.size() + "\0").getBytes(StandardCharsets.US_ASCII));
             return null;

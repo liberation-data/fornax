@@ -1,18 +1,18 @@
 ---
 title: Installing GPU drivers
-description: What to install so Fornax runs on your GPU, step by step for Fedora, Ubuntu, Debian, Arch and openSUSE, and in containers. Macs need nothing.
+description: What to install so Fornax4j runs on your GPU, step by step for Fedora, Ubuntu, Debian, Arch and openSUSE, and in containers. Macs need nothing.
 ---
 
 import { Tabs, TabItem, Aside } from '@astrojs/starlight/components';
 
-Fornax runs its models on your GPU. On Linux, that needs your GPU's **Vulkan driver** and the **Vulkan loader**. Most
+Fornax4j runs its models on your GPU. On Linux, that needs your GPU's **Vulkan driver** and the **Vulkan loader**. Most
 desktop installs already have both. Minimal installs, servers and containers often don't.
 
 <Aside type="tip" title="On a Mac?">
-There's nothing to install. Fornax uses Metal, which is built into macOS. Apple silicon only: Intel Macs aren't supported.
+There's nothing to install. Fornax4j uses Metal, which is built into macOS. Apple silicon only: Intel Macs aren't supported.
 </Aside>
 
-Fornax checks for a GPU when an engine loads. If it finds none, it stops with an error that points here, rather than
+Fornax4j checks for a GPU when an engine loads. If it finds none, it stops with an error that points here, rather than
 quietly running on the CPU, which is many times slower. See [Fornax says it found no GPU](#fornax-says-it-found-no-gpu).
 
 ## 1. Find your GPU
@@ -124,7 +124,7 @@ If the only device is `llvmpipe`, that's Mesa's software renderer running on the
 or your user can't reach the GPU (below). If `vulkaninfo` itself fails with `ERROR_INCOMPATIBLE_DRIVER`, no driver is
 installed at all.
 
-That's it: Fornax will use the GPU that `vulkaninfo` lists.
+That's it: Fornax4j will use the GPU that `vulkaninfo` lists.
 
 ## If the GPU still isn't found
 
@@ -165,7 +165,7 @@ docker run --gpus all -e NVIDIA_DRIVER_CAPABILITIES=compute,utility,graphics my-
 
 ## Fornax says it found no GPU
 
-When an engine built for a GPU loads and the GPU runtime reports no usable GPU, Fornax stops with an error like this:
+When an engine built for a GPU loads and the GPU runtime reports no usable GPU, Fornax4j stops with an error like this:
 
 ```
 Fornax found no GPU for libfornax_llama.so, which is built for Vulkan. Without one, it would run on the CPU,
@@ -181,17 +181,17 @@ To run on the CPU anyway (on a CI machine, for example), allow it:
 java -Dfornax.allowCpu=true ...      # or: export FORNAX_ALLOW_CPU=true
 ```
 
-Fornax then runs, and logs a large warning that it is running on the CPU.
+Fornax4j then runs, and logs a large warning that it is running on the CPU.
 
 If the error says Fornax **has no Vulkan loader** (`libvulkan.so.1`), install the loader package from
 [step 2](#2-amd-or-intel-install-mesas-vulkan-driver) (`vulkan-loader`, `libvulkan1` or `vulkan-icd-loader`).
 
 ## HIP (ROCm) and CUDA
 
-Fornax's published natives use Vulkan, which needs only the drivers above. The HIP and CUDA backends are for building
-Fornax's engines yourself, and need ROCm or the CUDA toolkit; [Set up on your platform](/docs/platforms/) has the steps,
+Fornax4j's published natives use Vulkan, which needs only the drivers above. The HIP and CUDA backends are for building
+Fornax4j's engines yourself, and need ROCm or the CUDA toolkit; [Set up on your platform](/docs/platforms/) has the steps,
 and [Choosing a GPU backend](/docs/guides/gpu-backends/) the details.
-Fornax checks those for a GPU the same way, and its error tells you how to check: `rocminfo` for ROCm, `nvidia-smi`
+Fornax4j checks those for a GPU the same way, and its error tells you how to check: `rocminfo` for ROCm, `nvidia-smi`
 for NVIDIA. For ROCm, your user also needs to be in the `render` and `video` groups.
 
 ## Windows
@@ -200,6 +200,6 @@ There are no Windows natives to download yet: you build them yourself, experimen
 
 A Vulkan build on Windows needs your GPU maker's own driver, which includes Vulkan: AMD Software (Adrenalin Edition),
 NVIDIA's Game Ready or Studio driver, or Intel's Arc and Iris Xe graphics driver. The basic display driver, or an old
-one from Windows Update, may have none. Check with `vulkaninfo --summary`. As on Linux, with no GPU Fornax stops
+one from Windows Update, may have none. Check with `vulkaninfo --summary`. As on Linux, with no GPU Fornax4j stops
 rather than run on the CPU ([above](#fornax-says-it-found-no-gpu)), and `-Dfornax.allowCpu=true` runs it anyway.
 Without the driver's Vulkan loader, `vulkan-1.dll`, the error says so.

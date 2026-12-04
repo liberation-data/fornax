@@ -7,8 +7,11 @@
 #include "mtmd-helper.h"
 #include "sampling.h"
 #include "gguf.h"
+#include "fornax_llama_vocab.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -21,19 +24,80 @@
 namespace {
 thread_local std::string g_err;
 int fail(const std::string & e, int rc) { g_err = e; return rc; }
+
 char * dup(const std::string & s) {
     char * p = (char *) malloc(s.size() + 1);
+    if (!p) throw std::bad_alloc();
     memcpy(p, s.c_str(), s.size() + 1);
     return p;
 }
+
+// Runs what a call does apart from computing (parsing, tokenizing, allocating): an exception there fails the call, where
+// crossing the C boundary would end the process. failed is what the function returns for one.
+template <class R, class F>
+R guarded(const char * what, R failed, F && body) noexcept {
+    try {
+        return body();
+    } catch (const std::exception & e) {
+        try { g_err = std::string(what) + ": " + e.what(); } catch (...) { g_err.clear(); }
+    }
+    return failed;
+}
+
+// Runs what starts or waits for a compute, in a call that isn't a chat: an exception there ends the process, as it always
+// did. After one, the GPU may still be working on this call's buffers, so nothing may be freed, and no other graph started.
+template <class F>
+auto in_compute(F && f) noexcept { return f(); }
+
+struct sampler_deleter {
+    void operator()(llama_sampler * s) const { llama_sampler_free(s); }
+    void operator()(common_sampler * s) const { common_sampler_free(s); }
+};
+using sampler_ptr = std::unique_ptr<llama_sampler, sampler_deleter>;
+using chat_sampler_ptr = std::unique_ptr<common_sampler, sampler_deleter>;
+}  // namespace
+
+namespace {
+// Raw text in whole characters: a token can end part-way through a UTF-8 character (an emoji is often two to four
+// tokens), and its bytes alone are no text. take() gives what a token completes, holding back the rest for the next one.
+// Bytes that can't be UTF-8 at all become U+FFFD, so the text is always UTF-8; what is held when the generation ends was
+// never completed, and is dropped.
+struct whole_characters {
+    std::string held;
+
+    std::string take(const std::string & piece) {
+        held += piece;
+        std::string out;
+        size_t i = 0;
+        while (i < held.size()) {
+            const unsigned char c = (unsigned char) held[i];
+            const size_t n = c == 0 ? 0 : c < 0x80 ? 1 :  // a NUL is no text: a piece, a C string, would end at it
+                              c >= 0xC2 && c < 0xE0 ? 2 : c >= 0xE0 && c < 0xF0 ? 3 : c >= 0xF0 && c < 0xF5 ? 4 : 0;
+            size_t k = 1;
+            for (; k < n && i + k < held.size(); k++) {
+                const unsigned char d = (unsigned char) held[i + k];
+                // the second byte rules out overlong forms, surrogates and code points past U+10FFFF
+                const unsigned char lo = k > 1 ? 0x80 : c == 0xE0 ? 0xA0 : c == 0xF0 ? 0x90 : 0x80;
+                const unsigned char hi = k > 1 ? 0xBF : c == 0xED ? 0x9F : c == 0xF4 ? 0x8F : 0xBF;
+                if (d < lo || d > hi) break;
+            }
+            if (n > 0 && k == n) { out.append(held, i, n); i += n; continue; }
+            if (n > 0 && i + k == held.size()) break;  // so far it is one: wait for the rest
+            out += "\xEF\xBF\xBD";
+            i += k;
+        }
+        held.erase(0, i);
+        return out;
+    }
+};
 }  // namespace
 
 // One sequence of a batched handle (fornax_llama_create_batched): a request from its prompt to its last token.
 struct fornax_llama_slot {
     bool busy = false, cancelled = false;
     std::unique_ptr<common_chat_session> session;  // a chat request; null for a raw prompt
-    common_sampler * chat_smpl = nullptr;           // with a session: its grammar, stops and seed
-    llama_sampler * raw_smpl = nullptr;             // a raw prompt's
+    chat_sampler_ptr chat_smpl;                     // with a session: its grammar, stops and seed
+    sampler_ptr raw_smpl;                           // a raw prompt's
     std::vector<llama_token> prompt;
     size_t fed = 0;                                 // prompt tokens decoded so far
     llama_token next = LLAMA_TOKEN_NULL;            // sampled, to decode in the next step
@@ -41,6 +105,7 @@ struct fornax_llama_slot {
     std::string raw, sent_content, text;            // text: a raw prompt's output
     std::string sent_reasoning;                     // with stream_reasoning: the reasoning handed on so far
     bool stream_reasoning = false;
+    whole_characters whole;                         // a raw prompt's output, in whole characters
 };
 
 struct fornax_llama {
@@ -65,8 +130,9 @@ int require_generative(fornax_llama * h) {
     return 0;
 }
 
-llama_sampler * simple_sampler(float temperature, float top_p, float min_p, uint32_t seed) {
-    llama_sampler * smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
+sampler_ptr simple_sampler(float temperature, float top_p, float min_p, uint32_t seed) {
+    sampler_ptr owned(llama_sampler_chain_init(llama_sampler_chain_default_params()));
+    llama_sampler * smpl = owned.get();
     if (temperature <= 0) {
         llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
     } else {
@@ -75,19 +141,30 @@ llama_sampler * simple_sampler(float temperature, float top_p, float min_p, uint
         llama_sampler_chain_add(smpl, llama_sampler_init_temp(temperature));
         llama_sampler_chain_add(smpl, llama_sampler_init_dist(seed));
     }
-    return smpl;
+    return owned;
 }
 
-// Decodes `cur` (one batch) at positions pos.., with logits for its last token.
-int decode(fornax_llama * h, const llama_token * cur, int n_cur, int pos) {
-    llama_batch_ext_clear(h->batch);
-    for (int i = 0; i < n_cur; i++) {
-        int idx = llama_batch_ext_add_token(h->batch, 0, cur[i]);
-        llama_pos p = pos + i;
-        llama_batch_ext_set_pos(h->batch, idx, &p);
+// Decodes `cur` at positions pos.., with logits for its last token, in as many batches as it takes: the batch holds
+// n_batch tokens, and a token that didn't fit would leave no logits to sample, which aborts.
+// Between batches cb gets an empty piece, and may stop the call there: DECODE_STOPPED.
+const int DECODE_STOPPED = 1 << 20;  // no code of llama_process's
+int decode(fornax_llama * h, const llama_token * cur, int n_cur, int pos, fornax_llama_token_cb cb, void * user) {
+    if (n_cur <= 0) return -1;  // nothing to decode: the logits a caller samples next would be an earlier call's, or none
+    const int n_batch = (int) llama_n_batch(h->ctx);
+    for (int from = 0; from < n_cur; from += n_batch) {
+        if (from > 0 && cb && cb("", user) != 0) return DECODE_STOPPED;
+        const int n = std::min(n_cur - from, n_batch);
+        llama_batch_ext_clear(h->batch);
+        for (int i = 0; i < n; i++) {
+            int idx = llama_batch_ext_add_token(h->batch, 0, cur[from + i]);
+            if (idx < 0) return idx;
+            llama_pos p = pos + from + i;
+            llama_batch_ext_set_pos(h->batch, idx, &p);
+        }
+        if (from + n == n_cur) llama_batch_ext_set_output_logits(h->batch, n - 1, true);
+        if (int r = llama_process(h->ctx, LLAMA_PROCESS_TYPE_DECODE, h->batch); r != 0) return r;
     }
-    llama_batch_ext_set_output_logits(h->batch, n_cur - 1, true);
-    return llama_process(h->ctx, LLAMA_PROCESS_TYPE_DECODE, h->batch);
+    return 0;
 }
 
 // Samples and decodes until end of turn, max_tokens or a full context, starting from logits already computed for
@@ -96,18 +173,16 @@ int decode(fornax_llama * h, const llama_token * cur, int n_cur, int pos) {
 int generate(fornax_llama * h, llama_sampler * smpl, int pos, int cells, int max_tokens, fornax_llama_token_cb cb,
              void * user, std::string & out, int & generated) {
     const int n_ctx = (int) llama_n_ctx(h->ctx);
+    whole_characters text;
     while (max_tokens <= 0 || generated < max_tokens) {
         llama_token tok = llama_sampler_sample(smpl, h->ctx, -1);
         if (llama_vocab_is_eog(h->vocab, tok)) break;
-        char buf[256];
-        int m = llama_token_to_piece(h->vocab, tok, buf, sizeof buf, 0, true);
-        if (m < 0) return fail("token_to_piece failed", 4);
-        std::string piece(buf, m);
+        std::string piece = text.take(common_token_to_piece(h->vocab, tok, true));  // a token of any length
         out += piece;
         generated++;
         if (cb && cb(piece.c_str(), user) != 0) break;
         if (cells + 1 > n_ctx) break;  // context full: return what we have
-        if (int r = decode(h, &tok, 1, pos); r != 0) return fail("llama_process failed: " + std::to_string(r), 3);
+        if (int r = decode(h, &tok, 1, pos, nullptr, nullptr); r != 0) return fail("llama_process failed: " + std::to_string(r), 3);
         pos++;
         cells++;
     }
@@ -157,12 +232,47 @@ const std::string & private_marker() {
     return m;
 }
 
+// mtmd_tokenize asserts that a clip holds more than one sample (mtmd.cpp, GGML_ASSERT(buf.size() > sizeof(float))), which
+// aborts the process, so one sample is refused here (#205). Counted at the model's rate: a few at 44.1 kHz become one.
+const size_t MIN_AUDIO_SAMPLES = 2;
+
+// A shorter clip gets silence up to this. Each audio encoder has a minimum of its own, and some assert it instead of
+// failing (mtmd's conformer needs more than one mel frame), which aborts the process; a tenth of a second is past all
+// of them (the longest hops are 20 ms, and Higgs Audio needs three frames).
+size_t padded_audio_samples(const fornax_llama * h) {
+    const int rate = mtmd_get_audio_sample_rate(h->mctx);
+    return rate > 0 ? (size_t) rate / 10 : 0;
+}
+
+// Samples an encoder can take: numbers, and none so large that its power isn't one. mtmd's encoders check neither. 2^32 is
+// past any integer sample taken for a float, and, by arithmetic rather than by test, safe: the largest step is a power
+// spectrum of 2048 samples scaled by 2^15 (ZONOS3's), (2^32 * 2^15 * 2^11)^2 = 2^116 over 2^10 bins, under a float's 2^128.
+const float LARGEST_SAMPLE = 4294967296.f;
+const char * const NOT_SOUND = " has samples that aren't numbers, or are far too large: they should be from -1 to 1";
+
+bool sound(const float * pcm, size_t n) {
+    return std::all_of(pcm, pcm + n, [](float f) { return std::isfinite(f) && std::fabs(f) <= LARGEST_SAMPLE; });
+}
+
+// A clip of n samples (at least MIN_AUDIO_SAMPLES) as an mtmd audio bitmap, with silence after it if it's very short.
+mtmd_bitmap * audio_bitmap(const fornax_llama * h, const float * pcm, size_t n) {
+    const size_t least = h->mctx ? padded_audio_samples(h) : 0;
+    if (n >= least) return mtmd_bitmap_init_from_audio(n, pcm);
+    std::vector<float> padded(least, 0.0f);
+    std::copy(pcm, pcm + n, padded.begin());
+    return mtmd_bitmap_init_from_audio(padded.size(), padded.data());
+}
+
 // Mono float PCM buffers, at the model's sample rate, as mtmd audio bitmaps, in order.
-std::vector<mtmd::bitmap_ptr> pcm_bitmaps(const float ** pcm, const uint32_t * n_samples, int n) {
+std::vector<mtmd::bitmap_ptr> pcm_bitmaps(fornax_llama * h, const float ** pcm, const uint32_t * n_samples, int n) {
     std::vector<mtmd::bitmap_ptr> out;
     for (int i = 0; i < n; i++) {
         if (!pcm[i] || n_samples[i] == 0) throw std::invalid_argument("audio " + std::to_string(i) + " is empty");
-        out.emplace_back(mtmd_bitmap_init_from_audio(n_samples[i], pcm[i]));
+        if (n_samples[i] < MIN_AUDIO_SAMPLES)
+            throw std::invalid_argument("audio " + std::to_string(i) + " is too short: one sample at the model's rate");
+        if (!sound(pcm[i], n_samples[i]))
+            throw std::invalid_argument("audio " + std::to_string(i) + NOT_SOUND);
+        out.emplace_back(audio_bitmap(h, pcm[i], n_samples[i]));
     }
     return out;
 }
@@ -173,21 +283,51 @@ struct request_media {
     std::vector<mtmd_bitmap *> all;
 };
 
+// What mtmd may do with a media file: decode it itself. Left to itself, it hands whatever it can't decode to ffprobe and
+// ffmpeg, and a playlist or a manifest has those open the files and URLs it names. Fornax builds mtmd without them
+// (MTMD_VIDEO=OFF, which alone covers WebP); in a build that has them, a decoder that refuses everything is asked instead.
+mtmd_helper_init_opt no_video() {
+    static const mtmd_helper_video_decoder refuses = [] {
+        mtmd_helper_video_decoder d = {};
+        d.open = [](void *, const char *, const unsigned char *, size_t, mtmd_helper_video_stream_info *) -> void * { return nullptr; };
+        d.read_frame = [](void *, unsigned char *, uint32_t, uint32_t) { return false; };
+        d.close = [](void *) {};
+        return d;
+    }();
+    mtmd_helper_init_opt opt = mtmd_helper_init_opt_default();
+    opt.video_params.decoder = &refuses;
+    return opt;
+}
+
 // A media file decoded by mtmd (images: PNG, JPEG, ...; audio: WAV, MP3, FLAC), refused if it isn't the kind the
 // part said it was: an image_url that holds audio would otherwise reach the model as audio, and the reverse.
 mtmd_bitmap * decode_media(fornax_llama * h, const std::string & bytes, bool audio, const char * part) {
     auto w = mtmd_helper_bitmap_init_from_buf(h->mctx, (const unsigned char *) bytes.data(), bytes.size(), false,
-                                              mtmd_helper_init_opt_default());
+                                              no_video());
     if (w.video_ctx) {  // a video's bitmap reads its frames from video_ctx as it's tokenized: freed together, unused
         if (w.bitmap) mtmd_bitmap_free(w.bitmap);
         mtmd_helper_video_free(w.video_ctx);
         throw std::invalid_argument(std::string("an ") + part + " part holds a video, which isn't supported");
     }
     if (!w.bitmap)
-        throw std::invalid_argument(std::string("could not decode an ") + part + (audio ? " audio file" : " image"));
+        throw std::invalid_argument(std::string("could not decode an ") + part + (audio
+            ? " audio file: it must be WAV, MP3 or FLAC, so convert it to one first"
+            : " image: it must be PNG, JPEG, GIF or BMP, so convert it to one first (WebP, HEIC and AVIF aren't read)"));
     if (mtmd_bitmap_is_audio(w.bitmap) != audio) {
         mtmd_bitmap_free(w.bitmap);
         throw std::invalid_argument(std::string("an ") + part + " part holds " + (audio ? "an image" : "audio"));
+    }
+    if (audio && mtmd_bitmap_get_n_bytes(w.bitmap) < MIN_AUDIO_SAMPLES * sizeof(float)) {
+        mtmd_bitmap_free(w.bitmap);
+        throw std::invalid_argument(std::string("an ") + part + " part's audio is too short: under two samples at the model's rate");
+    }
+    if (audio && !sound((const float *) mtmd_bitmap_get_data(w.bitmap), mtmd_bitmap_get_n_bytes(w.bitmap) / sizeof(float))) {
+        mtmd_bitmap_free(w.bitmap);
+        throw std::invalid_argument(std::string("an ") + part + " part's audio" + NOT_SOUND);
+    }
+    if (audio && mtmd_bitmap_get_n_bytes(w.bitmap) < padded_audio_samples(h) * sizeof(float)) {
+        mtmd::bitmap_ptr clip(w.bitmap);
+        return audio_bitmap(h, (const float *) mtmd_bitmap_get_data(w.bitmap), mtmd_bitmap_get_n_bytes(w.bitmap) / sizeof(float));
     }
     return w.bitmap;
 }
@@ -214,8 +354,8 @@ void take_media(fornax_llama * h, common_json & messages, const std::vector<mtmd
                                                     : "this model takes no audio (load it with its mmproj)");
             if (type == "image" || type == "audio") {
                 const auto & given = type == "image" ? images : audio;
-                int i = p.at("index").get<int>();
-                if (i < 0 || i >= (int) given.size())
+                int64_t i = p.at("index").get<int64_t>();
+                if (i < 0 || i >= (int64_t) given.size())
                     throw std::invalid_argument(type + " index " + std::to_string(i) + " out of range (" +
                                                 std::to_string(given.size()) + " given)");
                 out.all.push_back(given[i]);
@@ -274,6 +414,10 @@ int tokenize_chat(fornax_llama * h, const common_chat_prompt & prompt, const std
 // everything through the language model), leaving the logits of its last token. *out_pos is the position after it, and
 // *out_n_prompt the number of tokens (context cells) it took.
 int eval_chunks(fornax_llama * h, const mtmd_input_chunks * chunks, int * out_pos, int * out_n_prompt) {
+    if (mtmd_input_chunks_size(chunks) == 0) return fail("empty prompt", 1);  // it would leave nothing to sample from
+    // only a text chunk leaves logits: sampling after an image would read another call's, or abort
+    if (mtmd_input_chunk_get_type(mtmd_input_chunks_get(chunks, mtmd_input_chunks_size(chunks) - 1)) != MTMD_INPUT_CHUNK_TYPE_TEXT)
+        return fail("the prompt ends with an image or audio: this model needs text after it", 1);
     const int n_ctx = (int) llama_n_ctx(h->ctx);
     const int n = (int) mtmd_helper_get_n_tokens(chunks);
     if (n >= n_ctx) return fail("prompt (" + std::to_string(n) + " tokens) exceeds context " + std::to_string(n_ctx), 2);
@@ -312,13 +456,20 @@ common_chat_templates_inputs chat_inputs(const common_json & req) {
     return in;
 }
 
+// An integer of the request's, or dflt. Read whole: a number past 32 bits is held at the nearest, where converting it to
+// an int would wrap it round to another number.
+int request_int(const common_json & req, const char * key, int dflt) {
+    if (!req.contains(key) || req.at(key).is_null()) return dflt;
+    return (int) std::clamp(req.at(key).get<int64_t>(), (int64_t) INT32_MIN, (int64_t) INT32_MAX);
+}
+
 // A request's sampling options, with the session's grammar (tools, a JSON schema) and its triggers.
 common_params_sampling chat_sampling(const common_json & req, const common_chat_session & session) {
     common_params_sampling sp;
     sp.temp  = (float) req.value("temperature", 0.7);
     sp.top_p = (float) req.value("top_p", 0.95);
     sp.min_p = (float) req.value("min_p", 0.05);
-    sp.top_k = req.value("top_k", 40);
+    sp.top_k = request_int(req, "top_k", 40);
     int64_t seed = req.value("seed", (int64_t) -1);
     sp.seed = seed < 0 ? LLAMA_DEFAULT_SEED : (uint32_t) seed;
     session.apply_sampling(sp);
@@ -393,8 +544,8 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
                    char ** out_response_json) {
     *out_response_json = nullptr;
     if (int rc = require_generative(h); rc != 0) return rc;
-    common_sampler * smpl = nullptr;
-    try {
+    chat_sampler_ptr smpl;
+    return guarded("chat", 7, [&]() -> int {
         common_json req = common_json::parse(request_json);
         request_media media;
         if (req.contains("messages")) take_media(h, req.at("messages"), images, audio, media);
@@ -412,57 +563,50 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
         } else {
             prompt = chat_tokens(h->vocab, session);
             n_prompt = (int) prompt.size();
+            if (n_prompt == 0) return fail("the chat template made an empty prompt", 2);  // nothing to sample from
         }
         if (n_prompt >= n_ctx)
             return fail("prompt (" + std::to_string(n_prompt) + " tokens) exceeds context " + std::to_string(n_ctx), 2);
 
         common_params_sampling sp = chat_sampling(req, session);
-        smpl = common_sampler_init(h->model, sp);
+        smpl.reset(common_sampler_init(h->model, sp));
         if (!smpl) return fail("failed to initialise the sampler (bad grammar?)", 6);
 
-        const int max_tokens = req.value("max_tokens", -1);
+        const int max_tokens = request_int(req, "max_tokens", -1);
         llama_memory_clear(llama_get_memory(h->ctx), true);
         std::string finish = "stop", raw, sent_content, sent_reasoning;
         std::string * reasoning = req.value("stream_reasoning", false) ? &sent_reasoning : nullptr;
         int pos = 0, generated = 0, cells = 0;  // cells: of the context used (more than pos after an M-RoPE image)
         std::vector<llama_token> cur = prompt;  // empty when the prompt went in with its media
         if (with_media) {
-            if (int rc = eval_chunks(h, chunks.get(), &pos, &cells); rc != 0) {
-                common_sampler_free(smpl);
-                return rc;
-            }
+            if (int rc = eval_chunks(h, chunks.get(), &pos, &cells); rc != 0) return rc;
         }
         while (true) {
             if (max_tokens > 0 && generated >= max_tokens) { finish = "length"; break; }
             if (!cur.empty()) {
                 if (cells + (int) cur.size() > n_ctx) { finish = "length"; break; }
-                if (int r = decode(h, cur.data(), (int) cur.size(), pos); r != 0) {
-                    common_sampler_free(smpl);
-                    return fail("llama_process failed: " + std::to_string(r), 3);
-                }
+                int r = decode(h, cur.data(), (int) cur.size(), pos, cb, user);
+                if (r == DECODE_STOPPED) break;
+                if (r != 0) return fail("llama_process failed: " + std::to_string(r), 3);
                 pos += (int) cur.size();
                 cells += (int) cur.size();
             }
-            llama_token tok = common_sampler_sample(smpl, h->ctx, -1);
-            common_sampler_accept(smpl, tok, true);
+            llama_token tok = common_sampler_sample(smpl.get(), h->ctx, -1);
+            common_sampler_accept(smpl.get(), tok, true);
             if (llama_vocab_is_eog(h->vocab, tok)) break;
             generated++;
             // an empty piece (no new content: reasoning, a tool call) still lets the caller stop
             if (chat_feed(h->vocab, session, tok, raw, sent_content, reasoning, [&](const char * p) { return cb ? cb(p, user) : 0; })) break;
             cur.assign(1, tok);
         }
-        common_sampler_free(smpl);
-        smpl = nullptr;
 
         *out_response_json = dup(chat_response(session, finish, n_prompt, generated));
         return 0;
-    } catch (const std::exception & e) {
-        if (smpl) common_sampler_free(smpl);
-        return fail(std::string("chat: ") + e.what(), 7);
-    }
+    });
 }
 
-// Process-wide setup (once), then the model's weights. The caller creates the context.
+// Process-wide setup (once), then the model's weights. The caller creates the context. A model whose vocabulary would
+// end the process (fornax_llama_vocab.h) is refused: before llama.cpp loads it, when its header says so, or after.
 fornax_llama * load_model(const char * model_path, int n_gpu_layers) {
     static bool inited = false;
     if (!inited) {
@@ -472,10 +616,10 @@ fornax_llama * load_model(const char * model_path, int n_gpu_layers) {
                 if (level >= GGML_LOG_LEVEL_ERROR) fputs(text, stderr);
             }, nullptr);
         }
-        ggml_backend_load_all();
         llama_backend_init();
         inited = true;
     }
+    if (std::string why = fornax_vocab::header_refusal(model_path); !why.empty()) { g_err = why; return nullptr; }
     auto * h = new fornax_llama();
     llama_model_params mp = llama_model_default_params();
     mp.n_gpu_layers = n_gpu_layers < 0 ? 999 : n_gpu_layers;
@@ -483,6 +627,12 @@ fornax_llama * load_model(const char * model_path, int n_gpu_layers) {
     h->model = llama_model_load_from_file(model_path, mp);
     if (!h->model) { g_err = std::string("unable to load model: ") + model_path; delete h; return nullptr; }
     h->vocab = llama_model_get_vocab(h->model);
+    if (std::string why = fornax_vocab::loaded_refusal(h->vocab, model_path); !why.empty()) {
+        g_err = why;
+        llama_model_free(h->model);
+        delete h;
+        return nullptr;
+    }
     return h;
 }
 
@@ -492,7 +642,12 @@ constexpr int POOLED_START = 512;
 // A pooled handle's context of n tokens: as llama-embedding's, one unified KV cache over as many sequences as llama.cpp
 // allows, and the whole batch in one ubatch (pooling needs every token of a sequence at once), so one input can be up
 // to n tokens.
+//
+// In whole steps of 256: llama.cpp rounds the context itself up to one, and reserves its graph for a batch rounded up to a
+// multiple of n_seq_max (256 here), so a batch that isn't one leaves mean pooling two sizes that don't match, which
+// aborts. pooled_max is still what an input may be.
 llama_context * pooled_context(llama_model * model, uint32_t n) {
+    n = (n + 255) / 256 * 256;
     llama_context_params cp = llama_context_default_params();
     cp.n_ctx        = n;
     cp.embeddings   = true;
@@ -530,6 +685,7 @@ int run_pooled(fornax_llama * h, const std::vector<std::vector<llama_token>> & i
         llama_context * bigger = pooled_context(h->model, n);
         if (!bigger) return fail("failed to grow the context to " + std::to_string(n) + " tokens", 5);
         llama_batch_ext_free(h->batch);
+        h->batch = nullptr;
         llama_free(h->ctx);
         h->ctx = bigger;
         h->batch = llama_batch_ext_init(h->ctx);
@@ -573,8 +729,6 @@ int run_pooled(fornax_llama * h, const std::vector<std::vector<llama_token>> & i
 // Frees a slot's sampler and its cells in the context, ready for the next request.
 void release_slot(fornax_llama * h, int seq) {
     fornax_llama_slot & s = h->slots[seq];
-    if (s.chat_smpl) common_sampler_free(s.chat_smpl);
-    if (s.raw_smpl) llama_sampler_free(s.raw_smpl);
     llama_memory_seq_rm(llama_get_memory(h->ctx), seq, -1, -1);
     s = fornax_llama_slot();
 }
@@ -619,13 +773,9 @@ int free_slot(fornax_llama * h) {
 int start_slot(fornax_llama * h, int seq, fornax_llama_slot && s) {
     const int n_ctx_seq = (int) llama_n_ctx_seq(h->ctx);
     if ((int) s.prompt.size() >= n_ctx_seq) {
-        if (s.chat_smpl) common_sampler_free(s.chat_smpl);
-        if (s.raw_smpl) llama_sampler_free(s.raw_smpl);
         return fail("prompt (" + std::to_string(s.prompt.size()) + " tokens) exceeds a slot's context " + std::to_string(n_ctx_seq), 2);
     }
     if (s.prompt.empty()) {
-        if (s.chat_smpl) common_sampler_free(s.chat_smpl);
-        if (s.raw_smpl) llama_sampler_free(s.raw_smpl);
         return fail("empty prompt", 1);
     }
     s.busy = true;
@@ -659,9 +809,10 @@ fornax_llama * fornax_llama_create(const char * model_path, int n_gpu_layers, in
 int fornax_llama_complete(fornax_llama * h, const char * prompt, int max_tokens, float temperature, float top_p,
                         float min_p, uint32_t seed, fornax_llama_token_cb cb, void * user, char ** out_text,
                         int * out_n_prompt, int * out_n_generated) {
+    return guarded("complete", 7, [&]() -> int {
     *out_text = nullptr;
     if (int rc = require_generative(h); rc != 0) return rc;
-    llama_memory_clear(llama_get_memory(h->ctx), true);
+    in_compute([&] { llama_memory_clear(llama_get_memory(h->ctx), true); return 0; });
 
     const int len = (int) strlen(prompt);
     int n = -llama_tokenize(h->vocab, prompt, len, nullptr, 0, true, true);
@@ -671,36 +822,36 @@ int fornax_llama_complete(fornax_llama * h, const char * prompt, int max_tokens,
     if (n >= n_ctx) return fail("prompt (" + std::to_string(n) + " tokens) exceeds context " + std::to_string(n_ctx), 2);
     if (out_n_prompt) *out_n_prompt = n;
 
-    llama_sampler * smpl = simple_sampler(temperature, top_p, min_p, seed);
+    sampler_ptr smpl = simple_sampler(temperature, top_p, min_p, seed);
 
     std::string out;
+    whole_characters text;
     int pos = 0, generated = 0, rc = 0;
     const llama_token * cur = toks.data();
     int n_cur = n;
     llama_token tok;
     while (max_tokens <= 0 || generated < max_tokens) {
         if (pos + n_cur > n_ctx) break;  // context full: return what we have
-        if (int r = decode(h, cur, n_cur, pos); r != 0) {
+        int r = in_compute([&] { return decode(h, cur, n_cur, pos, cb, user); });
+        if (r == DECODE_STOPPED) break;
+        if (r != 0) {
             rc = fail("llama_process failed: " + std::to_string(r), 3);
             break;
         }
         pos += n_cur;
-        tok = llama_sampler_sample(smpl, h->ctx, -1);
+        tok = in_compute([&] { return llama_sampler_sample(smpl.get(), h->ctx, -1); });
         if (llama_vocab_is_eog(h->vocab, tok)) break;
-        char buf[256];
-        int m = llama_token_to_piece(h->vocab, tok, buf, sizeof buf, 0, true);
-        if (m < 0) { rc = fail("token_to_piece failed", 4); break; }
-        std::string piece(buf, m);
+        std::string piece = text.take(common_token_to_piece(h->vocab, tok, true));  // a token of any length
         out += piece;
         generated++;
         if (cb && cb(piece.c_str(), user) != 0) break;
         cur = &tok;
         n_cur = 1;
     }
-    llama_sampler_free(smpl);
     if (out_n_generated) *out_n_generated = generated;
     *out_text = dup(out);
     return rc;
+    });
 }
 
 int fornax_llama_chat_json(fornax_llama * h, const char * request_json, fornax_llama_token_cb cb, void * user,
@@ -746,6 +897,7 @@ int fornax_llama_complete_images(fornax_llama * h, const char * prompt, const un
                                const uint32_t * heights, int n_images, int max_tokens, float temperature, float top_p,
                                float min_p, uint32_t seed, fornax_llama_token_cb cb, void * user, char ** out_text,
                                int * out_n_prompt, int * out_n_generated) {
+    return guarded("complete", 7, [&]() -> int {
     *out_text = nullptr;
     if (int rc = require_generative(h); rc != 0) return rc;
     if (!h->mctx || !mtmd_support_vision(h->mctx))
@@ -764,42 +916,46 @@ int fornax_llama_complete_images(fornax_llama * h, const char * prompt, const un
     std::vector<const mtmd_bitmap *> cptrs(ptrs.begin(), ptrs.end());
     mtmd_input_text text = {prompt, strlen(prompt), true, true};
     mtmd::input_chunks_ptr chunks(mtmd_input_chunks_init());
-    int r = mtmd_tokenize(h->mctx, chunks.get(), &text, cptrs.data(), cptrs.size());
+    int r = in_compute([&] { return mtmd_tokenize(h->mctx, chunks.get(), &text, cptrs.data(), cptrs.size()); });
     if (r != 0) return fail("tokenizing the prompt with images failed: " + std::to_string(r), 10);
     int pos = 0, n_prompt = 0;
-    if (int rc = eval_chunks(h, chunks.get(), &pos, &n_prompt); rc != 0) return rc;
+    if (int rc = in_compute([&] { return eval_chunks(h, chunks.get(), &pos, &n_prompt); }); rc != 0) return rc;
     if (out_n_prompt) *out_n_prompt = n_prompt;
-    llama_sampler * smpl = simple_sampler(temperature, top_p, min_p, seed);
+    sampler_ptr smpl = simple_sampler(temperature, top_p, min_p, seed);
     std::string out;
     int generated = 0;
-    int rc = generate(h, smpl, pos, n_prompt, max_tokens, cb, user, out, generated);
-    llama_sampler_free(smpl);
+    int rc = in_compute([&] { return generate(h, smpl.get(), pos, n_prompt, max_tokens, cb, user, out, generated); });
     if (out_n_generated) *out_n_generated = generated;
     *out_text = dup(out);
     return rc;
+    });
 }
 
 int fornax_llama_chat_json_images(fornax_llama * h, const char * request_json, const unsigned char ** rgb,
                                 const uint32_t * widths, const uint32_t * heights, int n_images,
                                 fornax_llama_token_cb cb, void * user, char ** out_response_json) {
+    return guarded("chat", 7, [&]() -> int {
     *out_response_json = nullptr;
     std::vector<mtmd::bitmap_ptr> bmps;
     try { bmps = rgb_bitmaps(rgb, widths, heights, n_images); }
     catch (const std::exception & e) { return fail(e.what(), 11); }
     return chat_json_impl(h, request_json, raw(bmps), {}, cb, user, out_response_json);
+    });
 }
 
 int fornax_llama_chat_json_media(fornax_llama * h, const char * request_json, const unsigned char ** rgb,
                                const uint32_t * widths, const uint32_t * heights, int n_images, const float ** pcm,
                                const uint32_t * n_samples, int n_audio, fornax_llama_token_cb cb, void * user,
                                char ** out_response_json) {
+    return guarded("chat", 7, [&]() -> int {
     *out_response_json = nullptr;
     std::vector<mtmd::bitmap_ptr> imgs, sounds;
     try {
         imgs = rgb_bitmaps(rgb, widths, heights, n_images);
-        sounds = pcm_bitmaps(pcm, n_samples, n_audio);
+        sounds = pcm_bitmaps(h, pcm, n_samples, n_audio);
     } catch (const std::exception & e) { return fail(e.what(), 11); }
     return chat_json_impl(h, request_json, raw(imgs), raw(sounds), cb, user, out_response_json);
+    });
 }
 
 fornax_llama * fornax_llama_create_pooled(const char * model_path, int n_gpu_layers, int n_ctx, int rerank) {
@@ -808,6 +964,7 @@ fornax_llama * fornax_llama_create_pooled(const char * model_path, int n_gpu_lay
     // n_ctx is the largest the context grows to; it starts at POOLED_START (or n_ctx, if smaller) and grows to fit
     // what it's given (run_pooled), so short inputs don't reserve the compute buffer of long ones.
     h->pooled_max = n_ctx > 0 ? n_ctx : (int) llama_model_n_ctx_train(h->model);
+    if (h->pooled_max <= 0) { g_err = "the model gives no context size: set one"; fornax_llama_destroy(h); return nullptr; }
     h->ctx = pooled_context(h->model, (uint32_t) std::min(h->pooled_max, POOLED_START));
     if (!h->ctx) { g_err = "failed to create llama_context"; fornax_llama_destroy(h); return nullptr; }
     h->pooling = llama_pooling_type(h->ctx);
@@ -896,6 +1053,7 @@ fornax_llama * fornax_llama_create_batched(const char * model_path, int n_gpu_la
         return nullptr;
     }
     if (n_ctx_slot <= 0) { g_err = "a batched model needs a context size for each slot"; return nullptr; }
+    if ((int64_t) n_ctx_slot * n_slots > INT32_MAX) { g_err = "the slots' contexts come to more tokens than a context can hold"; return nullptr; }
     auto * h = load_model(model_path, n_gpu_layers);
     if (!h) return nullptr;
     llama_context_params cp = llama_context_default_params();
@@ -923,6 +1081,7 @@ int fornax_llama_n_slots(fornax_llama * h) { return (int) h->slots.size(); }
 int fornax_llama_n_ctx_slot(fornax_llama * h) { return h->slots.empty() ? (int) llama_n_ctx(h->ctx) : (int) llama_n_ctx_seq(h->ctx); }
 
 int fornax_llama_batch_add_json(fornax_llama * h, const char * request_json, int * out_seq) {
+    return guarded("chat", 7, [&]() -> int {
     *out_seq = -1;
     const int seq = free_slot(h);
     if (seq < 0) return -seq;
@@ -931,10 +1090,10 @@ int fornax_llama_batch_add_json(fornax_llama * h, const char * request_json, int
         common_json req = common_json::parse(request_json);
         s.session = std::make_unique<common_chat_session>(h->tmpls.get(), h->vocab, chat_inputs(req));
         s.prompt = chat_tokens(h->vocab, *s.session);
-        s.max_tokens = req.value("max_tokens", -1);  // before the sampler, which nothing frees if this throws
+        s.max_tokens = request_int(req, "max_tokens", -1);
         s.stream_reasoning = req.value("stream_reasoning", false);
         common_params_sampling sp = chat_sampling(req, *s.session);
-        s.chat_smpl = common_sampler_init(h->model, sp);
+        s.chat_smpl.reset(common_sampler_init(h->model, sp));
         if (!s.chat_smpl) return fail("failed to initialise the sampler (bad grammar?)", 6);
     } catch (const std::exception & e) {
         return fail(std::string("chat: ") + e.what(), 7);
@@ -942,10 +1101,12 @@ int fornax_llama_batch_add_json(fornax_llama * h, const char * request_json, int
     if (int rc = start_slot(h, seq, std::move(s)); rc != 0) return rc;
     *out_seq = seq;
     return 0;
+    });
 }
 
 int fornax_llama_batch_add_raw(fornax_llama * h, const char * prompt, int max_tokens, float temperature, float top_p,
                                float min_p, uint32_t seed, int * out_seq) {
+    return guarded("complete", 7, [&]() -> int {
     *out_seq = -1;
     const int seq = free_slot(h);
     if (seq < 0) return -seq;
@@ -959,6 +1120,7 @@ int fornax_llama_batch_add_raw(fornax_llama * h, const char * prompt, int max_to
     if (int rc = start_slot(h, seq, std::move(s)); rc != 0) return rc;
     *out_seq = seq;
     return 0;
+    });
 }
 
 void fornax_llama_batch_cancel(fornax_llama * h, int seq) {
@@ -985,6 +1147,10 @@ int fornax_llama_batch_step(fornax_llama * h, fornax_llama_piece_cb on_piece, fo
             continue;
         }
         int idx = llama_batch_ext_add_token(h->batch, i, s.next);
+        if (idx < 0) {
+            fail_slot(h, i, fail("llama_batch_ext_add_token failed: " + std::to_string(idx), 3), on_done, user);
+            continue;
+        }
         llama_pos p = s.pos;
         llama_batch_ext_set_pos(h->batch, idx, &p);
         llama_batch_ext_set_output_logits(h->batch, idx, true);
@@ -1000,8 +1166,15 @@ int fornax_llama_batch_step(fornax_llama * h, fornax_llama_piece_cb on_piece, fo
         int idx = -1;
         for (int k = 0; k < take; k++) {
             idx = llama_batch_ext_add_token(h->batch, i, s.prompt[s.fed + k]);
+            if (idx < 0) break;
             llama_pos p = s.pos + k;
             llama_batch_ext_set_pos(h->batch, idx, &p);
+        }
+        if (idx < 0) {  // tokens of its are in the batch: none of it can be decoded
+            const std::string e = "llama_batch_ext_add_token failed: " + std::to_string(idx);
+            for (int j = 0; j < n_slots; j++)
+                if (h->slots[j].busy && (j == i || h->slots[j].n_adding > 0)) { fail(e, 3); fail_slot(h, j, 3, on_done, user); }
+            return -fail(e, 3);
         }
         if (s.fed + take == s.prompt.size()) {
             llama_batch_ext_set_output_logits(h->batch, idx, true);
@@ -1033,10 +1206,10 @@ int fornax_llama_batch_step(fornax_llama * h, fornax_llama_piece_cb on_piece, fo
         try {
             llama_token tok;
             if (s.session) {
-                tok = common_sampler_sample(s.chat_smpl, h->ctx, idx);
-                common_sampler_accept(s.chat_smpl, tok, true);
+                tok = common_sampler_sample(s.chat_smpl.get(), h->ctx, idx);
+                common_sampler_accept(s.chat_smpl.get(), tok, true);
             } else {
-                tok = llama_sampler_sample(s.raw_smpl, h->ctx, idx);
+                tok = llama_sampler_sample(s.raw_smpl.get(), h->ctx, idx);
             }
             if (llama_vocab_is_eog(h->vocab, tok)) { finish_slot(h, i, "stop", on_done, user); continue; }
             s.generated++;
@@ -1045,7 +1218,7 @@ int fornax_llama_batch_step(fornax_llama * h, fornax_llama_piece_cb on_piece, fo
             if (s.session) {
                 stop = chat_feed(h->vocab, *s.session, tok, s.raw, s.sent_content, s.stream_reasoning ? &s.sent_reasoning : nullptr, emit);
             } else {
-                std::string piece = common_token_to_piece(h->vocab, tok, true);
+                std::string piece = s.whole.take(common_token_to_piece(h->vocab, tok, true));
                 s.text += piece;
                 stop = emit(piece.c_str()) != 0;
             }
@@ -1061,8 +1234,10 @@ int fornax_llama_batch_step(fornax_llama * h, fornax_llama_piece_cb on_piece, fo
 }
 
 int64_t fornax_llama_kv_bytes(const char * model_path, int n_ctx) {
+    return guarded("the GGUF header", (int64_t) -1, [&]() -> int64_t {
     gguf_init_params gp = {/*no_alloc*/ true, /*ctx*/ nullptr};
-    gguf_context * g = gguf_init_from_file(model_path, gp);
+    std::unique_ptr<gguf_context, decltype(&gguf_free)> owned(gguf_init_from_file(model_path, gp), &gguf_free);
+    gguf_context * g = owned.get();
     if (!g) { g_err = std::string("can't read the GGUF header of ") + model_path; return -1; }
     auto u32 = [&](const std::string & key, int64_t dflt) -> int64_t {
         int64_t id = gguf_find_key(g, key.c_str());
@@ -1074,13 +1249,13 @@ int64_t fornax_llama_kv_bytes(const char * model_path, int n_ctx) {
         }
     };
     int64_t arch_id = gguf_find_key(g, "general.architecture");
-    std::string a = arch_id >= 0 ? gguf_get_val_str(g, arch_id) : "llama";
+    std::string a = arch_id >= 0 && gguf_get_kv_type(g, arch_id) == GGUF_TYPE_STRING ? gguf_get_val_str(g, arch_id) : "llama";
     const int64_t n_layer = u32(a + ".block_count", 0), n_embd = u32(a + ".embedding_length", 0);
     const int64_t n_head = u32(a + ".attention.head_count", 1), n_head_kv = u32(a + ".attention.head_count_kv", n_head);
     const int64_t head = n_head > 0 ? n_embd / n_head : 0;
     const int64_t k_len = u32(a + ".attention.key_length", head), v_len = u32(a + ".attention.value_length", head);
-    gguf_free(g);
     return n_layer * (int64_t) n_ctx * n_head_kv * (k_len + v_len) * 2;   // F16 keys and values, as llama.cpp's default
+    });
 }
 
 void fornax_llama_free(void * p) { free(p); }

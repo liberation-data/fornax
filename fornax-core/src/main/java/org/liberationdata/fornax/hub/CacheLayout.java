@@ -1,10 +1,15 @@
 package org.liberationdata.fornax.hub;
 
+import org.liberationdata.fornax.HfCache;
 import org.liberationdata.fornax.hub.ModelSet.Source;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessDeniedException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -15,6 +20,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.LongConsumer;
 import java.util.stream.Stream;
 
 /**
@@ -24,15 +30,20 @@ import java.util.stream.Stream;
  * &lt;root&gt;/models--org--name/
  *   blobs/&lt;etag&gt;                   file contents, named by the sha256 (LFS files) or git blob id (others)
  *   blobs/&lt;etag&gt;.incomplete        a download in progress; resumed from where it stopped
- *   snapshots/&lt;commit&gt;/&lt;path&gt;     relative symlinks into blobs/
+ *   snapshots/&lt;commit&gt;/&lt;path&gt;     relative symlinks into blobs/ (copies of them where links fail)
+ *   snapshots/&lt;commit&gt;/&lt;path&gt;.copying   Fornax's: a copy not yet whole, moved into place when it is
  *   refs/&lt;branch&gt;                  the commit the branch pointed at when last downloaded
  * &lt;root&gt;/.locks/models--org--name/&lt;etag&gt;.lock      held while a blob is downloaded
- * &lt;root&gt;/.locks/models--org--name/&lt;etag&gt;.pending   Fornax's: which file an .incomplete blob is, for status
+ * &lt;root&gt;/.locks/models--org--name/&lt;etag&gt;.pending   Fornax's: which file a blob being fetched is (downloaded,
+ *                                                      or copied into its snapshot), for status and evict
  * </pre>
- * The lock files are where {@code huggingface_hub} keeps its own, and its cache scan skips {@code .locks/}.
+ * The lock files are where {@code huggingface_hub} keeps its own, and its cache scan skips {@code .locks/}. Whether
+ * links work is found once per cache, in a {@code .fornax-links-*} folder in the root that is deleted at once.
  */
 final class CacheLayout {
     private final Path root;
+    /** Whether links work here; null until {@link #links()} has tried. */
+    private volatile Boolean links;
 
     CacheLayout(Path root) { this.root = root; }
 
@@ -41,6 +52,9 @@ final class CacheLayout {
     static String folderName(String repo) { return "models--" + repo.replace("/", "--"); }
 
     static boolean isCommit(String revision) { return revision.matches("[0-9a-f]{40}"); }
+
+    /** An LFS file's etag, and so its blob's name: the sha256 of its contents. */
+    static boolean isSha256(String s) { return s.matches("[0-9a-f]{64}"); }
 
     Path repoDir(String repo) { return root.resolve(folderName(repo)); }
 
@@ -74,41 +88,129 @@ final class CacheLayout {
     }
 
     /** Points {@code snapshots/<commit>/<path>} at {@code blobs/<etag>} with a relative symlink, or a copy where links fail. */
-    Path link(String repo, String commit, String path, String etag) throws IOException {
+    Path link(String repo, String commit, String path, String etag) throws IOException { return link(repo, commit, path, etag, n -> {}); }
+
+    /**
+     * {@link #link(String, String, String, String)}, with {@code copied} told the bytes copied so far when links fail
+     * here and the blob is copied instead. A copy is made beside the entry and moved into place, so an interrupted one
+     * is never taken for the file. A whole copy already there (a pull this one waited for made it) is kept, not made again.
+     */
+    Path link(String repo, String commit, String path, String etag, LongConsumer copied) throws IOException {
         Path file = snapshotFile(repo, commit, path), blob = blob(repo, etag);
+        if (Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) && Files.size(file) == Files.size(blob)) return file;
         Files.createDirectories(file.getParent());
         Files.deleteIfExists(file);
-        try {
-            Files.createSymbolicLink(file, file.getParent().relativize(blob));
-        } catch (UnsupportedOperationException | FileSystemException e) {
-            Files.copy(blob, file, StandardCopyOption.REPLACE_EXISTING);
+        for (int tries = 0; tries < 2 && links(); tries++) {
+            beforeLinking.run();
+            try {
+                Files.createSymbolicLink(file, file.getParent().relativize(blob));
+                return file;
+            } catch (FileAlreadyExistsException e) {   // another process (huggingface_hub) made it meanwhile: links work
+                Files.deleteIfExists(file);              // once more, then this one file is copied
+            } catch (UnsupportedOperationException | FileSystemException e) {
+                links = false;
+            }
         }
+        Path part = copying(file);
+        try (InputStream in = Files.newInputStream(blob); OutputStream out = Files.newOutputStream(part)) {
+            byte[] buf = new byte[FornaxHub.COPY_CHUNK];
+            long done = 0;
+            for (int n; (n = in.read(buf)) > 0; ) {
+                out.write(buf, 0, n);
+                copied.accept(done += n);
+            }
+        } catch (IOException | RuntimeException e) {
+            Files.deleteIfExists(part);
+            throw e;
+        }
+        Files.move(part, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         return file;
     }
 
+    /** Where {@link #link} copies a snapshot entry before moving it into place; a JVM killed mid-copy leaves it. */
+    static Path copying(Path entry) { return entry.resolveSibling(entry.getFileName() + HfCache.COPYING); }
+
     /**
-     * The file in a snapshot of the source's repo. A commit revision is that snapshot only. A branch prefers the
-     * snapshot its ref names, then {@code main}'s, then any other, as {@link org.liberationdata.fornax.HfCache#find}
-     * accepts any: an older snapshot's file is still the model, and offline it is the only one there is.
+     * Whether a snapshot entry here can be a symbolic link to its blob. Not on Windows without Developer Mode, where
+     * {@link #link} copies the blob instead, so a file takes its size twice: a pull counts it when it checks free space.
+     * Found once, by making a link in the cache.
+     */
+    boolean links() throws IOException {
+        Boolean l = links;
+        if (l != null) return l;
+        Path dir;
+        try {
+            Files.createDirectories(root);
+            dir = Files.createTempDirectory(root, ".fornax-links-");
+        } catch (IOException e) {
+            throw new HubException(HubException.Reason.CACHE_NOT_WRITABLE, null, "the cache can't be written: " + root + ": " + why(e));
+        }
+        try {
+            Path target = Files.createFile(dir.resolve("target"));
+            try {
+                Files.createSymbolicLink(dir.resolve("link"), target.getFileName());
+                l = true;
+            } catch (UnsupportedOperationException | FileSystemException e) {
+                l = false;
+            }
+        } finally {
+            Files.deleteIfExists(dir.resolve("link"));
+            Files.deleteIfExists(dir.resolve("target"));
+            Files.deleteIfExists(dir);
+        }
+        links = l;
+        return l;
+    }
+
+    /** What a local IO failure was, in words: an {@link AccessDeniedException}'s message is only its path. */
+    private static String why(IOException e) {
+        if (e instanceof AccessDeniedException) return "permission denied";
+        if (e instanceof FileSystemException f && f.getReason() != null) return f.getReason();
+        return e.toString();
+    }
+
+    /** For tests: as on a disk where links fail. */
+    void copyInsteadOfLinking() { links = false; }
+
+    /** For tests: run before each try at linking a snapshot entry, as another process could make it then. */
+    volatile Runnable beforeLinking = () -> {};
+
+    /**
+     * The file in a snapshot of the source's repo. A commit revision is that snapshot only, unless the source has the
+     * file's sha256: then another snapshot's file is it too when it links to the blob of that name (the repo moved on, the
+     * file didn't). A branch prefers the snapshot its ref names, then {@code main}'s, then any other, as
+     * {@link org.liberationdata.fornax.HfCache#find} accepts any: an older snapshot's file is still the model, and offline
+     * it is the only one there is.
      */
     Optional<Path> find(Source s) {
-        if (isCommit(s.revision())) {
+        boolean commit = isCommit(s.revision());
+        if (commit) {
             Path p = snapshotFile(s.repo(), s.revision(), s.file());
-            return Files.isRegularFile(p) ? Optional.of(p) : Optional.empty();
+            if (Files.isRegularFile(p)) return Optional.of(p);
+            if (s.sha256() == null) return Optional.empty();
         }
         Path snaps = snapshots(s.repo());
         if (!Files.isDirectory(snaps)) return Optional.empty();
         List<String> order = new ArrayList<>();
-        ref(s.repo(), s.revision()).ifPresent(order::add);
-        ref(s.repo(), "main").ifPresent(order::add);
+        if (!commit) {
+            ref(s.repo(), s.revision()).ifPresent(order::add);
+            ref(s.repo(), "main").ifPresent(order::add);
+        }
         try (Stream<Path> l = Files.list(snaps)) {
             l.map(p -> p.getFileName().toString()).sorted().forEach(order::add);
         } catch (IOException e) { throw new UncheckedIOException(e); }
-        for (String commit : order) {
-            Path p = snapshotFile(s.repo(), commit, s.file());
-            if (Files.isRegularFile(p)) return Optional.of(p);   // follows the link; a dangling one doesn't count
+        for (String c : order) {
+            Path p = snapshotFile(s.repo(), c, s.file());
+            if (!Files.isRegularFile(p)) continue;   // follows the link; a dangling one doesn't count
+            if (!commit || isBlob(s.repo(), p, s.sha256())) return Optional.of(p);
         }
         return Optional.empty();
+    }
+
+    /** Whether the snapshot entry links to the blob named {@code sha256} (a copy, where links failed, isn't known to be it). */
+    private boolean isBlob(String repo, Path entry, String sha256) {
+        try { return blob(repo, sha256).toAbsolutePath().normalize().equals(blobOf(repo, entry)); }
+        catch (IOException e) { return false; }
     }
 
     /** A download in progress for {@code path} of {@code repo}: its etag and expected size, from the .pending note. */

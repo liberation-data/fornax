@@ -11,16 +11,24 @@ public final class HubException extends IOException {
     private static final long serialVersionUID = 1L;
 
     public enum Reason {
-        /** HTTP 401 or 403: a gated or private repo, and no token, or a token without access. */
+        /** HTTP 401 or 403: a gated or private repo, and no token, or a token without access. Or a token that can't be sent at all. */
         ACCESS_DENIED,
         /** HTTP 404: no such repo, revision or file. */
         NOT_FOUND,
         /** HTTP 429. */
         RATE_LIMITED,
-        /** The downloaded bytes' hash isn't the one the Hub gave; the partial file was deleted. */
+        /**
+         * The downloaded bytes' hash isn't the one the Hub gave, and the partial file was deleted; or the Hub's hash for a
+         * file isn't the sha256 its {@link ModelSet.Source} names, and nothing was downloaded.
+         */
         CHECKSUM_MISMATCH,
         /** Not enough free disk for what is to be downloaded; nothing was downloaded. */
         DISK_SPACE,
+        /**
+         * The cache's folder can't be written (read-only, or not its owner's), and a file is missing; nothing was
+         * downloaded. A pull of files all in the cache needs no write.
+         */
+        CACHE_NOT_WRITABLE,
         /** {@code HF_HUB_OFFLINE} is set and a file is missing. */
         OFFLINE,
         /** Any other answer the Hub shouldn't give. */
@@ -38,6 +46,6 @@ public final class HubException extends IOException {
 
     public Reason reason() { return reason; }
 
-    /** The repo the failure is about, or null when it is about none (the disk). */
+    /** The repo the failure is about, or null when it is about none (the disk, the token). */
     public String repo() { return repo; }
 }

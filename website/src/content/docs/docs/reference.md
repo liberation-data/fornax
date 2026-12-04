@@ -1,9 +1,9 @@
 ---
 title: API overview
-description: The public classes of each Fornax module, what they're for, and how to build the Javadoc.
+description: The public classes of each Fornax4j module, what they're for, and how to build the Javadoc.
 ---
 
-Fornax's public API is small: one model class per engine, plus a few shared helpers. This page lists it by module.
+Fornax4j's public API is small: one model class per engine, plus a few shared helpers. This page lists it by module.
 For every method and parameter, build the Javadoc from a clone:
 
 ```sh
@@ -21,16 +21,19 @@ Package `org.liberationdata.fornax`. The engine modules depend on it.
 | Type | |
 |---|---|
 | `HfCache` | finds files in the Hugging Face cache: `root()`, `home()`, `find(repo, path)`, `require(repo, path)`, `requireAny(repo, path, ...)`, and the cache's contents: `repos(root)`, `files(root, repo)` |
-| `hub.FornaxHub` | pulls, finds, reports and evicts model sets: `standard()`, `builder()`, `pull(set, listener)`, `pullAsync`, `plan`, `status`, `find`, `require`, `evict`, `fetch(reference, listener)`, `isReference`. See [Downloading models](/docs/guides/models/) |
+| `hub.FornaxHub` | pulls, finds, reports and evicts model sets: `standard()`, `builder()`, `pull(set, listener)`, `pullAsync`, `plan`, `status`, `find`, `require`, `evict`, `planEviction`, `fetch(reference, listener)`, `isReference`. See [Downloading models](/docs/guides/models/) |
 | `hub.ModelRef` | a model reference, `owner/repo[@revision][:tag]`: `parse`, `tryParse`, `pick`. See [By reference](/docs/guides/models/#by-reference) |
 | `hub.ModelReferences` | what an engine's constructor does with a path or reference: `locate(model, engine)`, `path(model, engine)` for one file, `set(name, engine, runs)` for a catalogue set, `check(model, engine)` (its refusals, before any request), `isPath`, `file` |
 | `hub.ModelSet` | a model as a set of files by role: `id`, `kind`, `title`, `engine`, `parts`, `license`, `gated`, `aliases`; `Part` (role and sources), `Source` (repo, file, revision) |
-| `hub.ModelCatalog` | the models Fornax's examples, CLI and Studio use: `all()`, `of(kind)`, `byName`, `require` |
+| `hub.ModelCatalog` | the models Fornax4j's examples, CLI and Studio use: `all()`, `of(kind)`, `byName`, `require` |
 | `hub.ModelFolders` | folders searched after the cache (a ComfyUI `models/`): `configured()`, `find(part)` |
-| `hub.PullProgress`, `PullTask`, `PullPlan`, `ModelStatus`, `Eviction`, `HubException`, `HubToken` | a pull's progress, a background pull, its sizes, what is on disk, what eviction did, failures by reason, and where the token comes from |
+| `hub.PullProgress`, `PullTask`, `PullPlan`, `ModelStatus`, `Eviction`, `EvictionPlan`, `HubException`, `HubToken` | a pull's progress, a background pull, its sizes, what is on disk, what eviction did or would do, failures by reason, and where the token comes from |
 | `ModelPool` | keeps models loaded within a memory budget: `acquire(key, sizeBytes, loader)` returns a `Lease`; `unload`, `unloadAll`, `entries`, `loadedBytes`, `sizeOf(Path...)`. See [ModelPool and memory](/docs/guides/model-pool/) |
 | `ModelPool.Lease<M>` | a borrowed model: `model()`; `close()` gives it back |
 | `ModelPool.Entry` | a snapshot of one pooled model: `key`, `sizeBytes`, `loaded`, `inUse`, `lastUsed` |
+| `MemoryCheck` | asked before a model is loaded, whether it fits in free memory: `languageModel`, `files`, `most()`. What can't fit throws `NotEnoughMemoryException`, or its `ModelTooLargeException` when the machine can't hold it; what may not fit is a notice, as is more than is free on a Mac. Only the `fornax` commands ask it. See [When a model may not fit](/docs/guides/cli/#when-a-model-may-not-fit) |
+| `MemoryReader` | what memory the machine has and its GPUs use, read by a reader picked for its OS and GPU at start: `thisMachine()`, `installed()`, `gpus()` (amdgpu's counters, each card's). `linux(root)` reads a copy of `/proc` and `/sys` under `root` |
+| `MemoryReader.GpuCounters` | one GPU's counters, in bytes, each null where its driver doesn't give it: `card`, `vramUsed`, `vramTotal`, `gttUsed`, `gttTotal` |
 | `Audio` | stereo float PCM in [-1, 1]: `left`, `right`, `sampleRate`, `seconds()`, `writeWav(File)` (16-bit), `readWav(File)`, `ofMono`, `mono()`, `resample(rate)`, `section(start, seconds)`, `splitAtPauses(maxSeconds)` (pieces cut where it's quietest, for a model with a fixed context) |
 | `NativeLibrary` | finds and binds a native library, and sets the engines' tunables before the first one loads. You won't usually call it |
 | `ModelThread` | what each model uses to run its calls one at a time, on the caller's thread or its own, and to cancel and close them. You won't usually call it |
@@ -65,10 +68,12 @@ Package `org.liberationdata.fornax.llama`. See [Language models](/docs/guides/la
 | `LlamaModel.EmbedOptions` | `prefix`, `normalize`; `DEFAULT`, `query(task)` (Qwen3-Embedding's instruction format), `gemmaQuery(task)` and `gemmaDocument()` (EmbeddingGemma's prefixes), `withPrefix`, `withNormalize` |
 | `LlamaModel.Message` | `role`, `content`, `images` and `audio`; `system(...)`, `user(...)`, `user(text, images...)`, `user(text, audio...)`, `assistant(...)` |
 | `LlamaModel.Image` | packed RGB: `of(BufferedImage)`, `read(Path)`, `decode(bytes)` |
-| `LlamaModel.Weights` | the models Fornax knows by name: `QWEN3_4B`, `QWEN3_VL_4B`, `PADDLEOCR_VL`, `MEDGEMMA_4B`, `OCRIA_1`, `QWEN3_5_4B`, `QWEN3_5_9B`, `GEMMA4_26B`, `INKLING_2_MINI`, `GPT_OSS_120B`, `QWEN3_EMBEDDING_0_6B`, `EMBEDDINGGEMMA_2`, `QWEN3_RERANKER_0_6B`, `QWEN3_RERANKER_4B`, `QWEN3_ASR_0_6B`, `QWEN3_ASR_1_7B`; `named(...)`, `vision()`, `audio()`, `model()`, `mmproj()`, `downloaded()`, `downloadCommand()` |
+| `LlamaModel.Weights` | the models Fornax4j knows by name: `QWEN3_4B`, `QWEN3_VL_4B`, `PADDLEOCR_VL`, `MEDGEMMA_4B`, `OCRIA_1`, `QWEN3_5_4B`, `QWEN3_5_9B`, `GEMMA4_26B`, `INKLING_2_MINI`, `GPT_OSS_120B`, `QWEN3_EMBEDDING_0_6B`, `EMBEDDINGGEMMA_2`, `QWEN3_RERANKER_0_6B`, `QWEN3_RERANKER_4B`, `QWEN3_ASR_0_6B`, `QWEN3_ASR_1_7B`; `named(...)`, `vision()`, `audio()`, `model()`, `mmproj()`, `downloaded()`, `downloadCommand()` |
 | `Json` | just enough JSON to read `chatJson` replies: `parse`, `get(doc, path...)`, `quote` |
 | `LlamaModel.Options` | `maxTokens`, `temperature`, `topP`, `minP`, `seed`, `thinking`, `reasoningEffort`; `DEFAULT`, `withSeed`, `withMaxTokens`, `withTemperature`, `withThinking`, `withReasoningEffort` |
 | `LlamaModel.Result` | `text` (the answer alone), `promptTokens`, `generatedTokens`, `reasoning` (the model's reasoning, apart from the answer; empty when none) |
+| `SpeechRecognition` | speech to text with Qwen3-ASR, as `fornax transcribe` and Fornax Studio run it: `transcribe(model, audio, listener)`, `transcribe(pieces, hear, listener)`, `pieces(audio, sampleRate)`, `tooShort(audio)`, `cutShort(result)`, and its settings `ASK`, `OPTIONS`, `CONTEXT`, `PIECE_SECONDS`, `MIN_SECONDS`. See [Speech to text](/docs/guides/speech-to-text/#qwen3-asr-through-llamacpp) |
+| `SpeechRecognition.Transcript`, `SpeechRecognition.Listener` | `text`, `pieces`; told about each piece as it is transcribed |
 
 ## fornax-tts
 
@@ -80,7 +85,7 @@ Package `org.liberationdata.fornax.tts`. See [Speech](/docs/guides/speech/).
 | `speak(text, voice)`, `(text, voice, onChunk)`, `(text, voice, options, onChunk)` | speech as `Audio`, optionally streamed in chunks; a voice of `@clip.wav` speaks like that clip |
 | `voices()`, `sampleRate()`, `cancel()` | the built-in voices (the default first), the output rate, and stopping a streaming call |
 | `speakAsync(text, voice, options[, subscriber])`, `speakStream(text, voice, options)` | `speak` on the model's own thread, optionally streaming chunks to a `Flow.Subscriber`; `streamOn(executor, bufferSize)` |
-| `TtsModel.Weights` | the models Fornax knows by name: `KOKORO`, `ZONOS3`, `LFM3_AUDIO`, `TINY_VOCA`, `CHATTERBOX_TURBO`, `SOPRANO`, `VOXCPM2`, `QWEN3_TTS`; `named(...)`, `vision()`, `model()`, `mmproj()`, `downloaded()`, `downloadCommand()` |
+| `TtsModel.Weights` | the models Fornax4j knows by name: `KOKORO`, `ZONOS3`, `LFM3_AUDIO`, `TINY_VOCA`, `CHATTERBOX_TURBO`, `SOPRANO`, `VOXCPM2`, `QWEN3_TTS`; `named(...)`, `vision()`, `model()`, `mmproj()`, `downloaded()`, `downloadCommand()` |
 | `TtsModel.Options` | `lang`, `temperature`, `seed`, `speed`, `maxFrames`; `DEFAULT` and a `with...` for each |
 
 ## fornax-sd
@@ -137,7 +142,7 @@ Package `org.liberationdata.fornax.whisper`. See [Speech to text](/docs/guides/s
 | `WhisperModel` | a Whisper model: `new WhisperModel(Weights)`, `(path)`, `(path, alignment)` or `(path, alignment, gpu)`; a path or model reference |
 | `transcribe(audio[, options][, listener])` | a `Transcript` from `Audio` at any rate, or from 16 kHz mono `float[]` |
 | `multilingual()`, `type()`, `cancel()` | English-only or not, the model size, and stopping a call from another thread |
-| `WhisperModel.Weights` | the models Fornax knows by name: `LARGE_V3_TURBO`, `LARGE_V3_TURBO_Q8_0`, `BASE_EN`; `named(...)`, `path()`, `downloaded()`, `alignment` |
+| `WhisperModel.Weights` | the models Fornax4j knows by name: `LARGE_V3_TURBO`, `LARGE_V3_TURBO_Q8_0`, `BASE_EN`; `named(...)`, `path()`, `downloaded()`, `alignment` |
 | `WhisperModel.Alignment` | the DTW alignment heads for a model size (`LARGE_V3_TURBO`, `BASE_EN`, ...), or `NONE` |
 | `WhisperModel.Options` | `language`, `translate`, `initialPrompt`, `threads`, `beamSize`, `temperature`, `conditionOnPreviousText`, `suppressNonSpeech`, `temperatureIncrement`, `entropyThreshold`, `logProbThreshold`, `noSpeechThreshold`, `vad`; `DEFAULT` and a `with...` for each |
 | `WhisperModel.Vad` | voice activity detection: `Vad.of(path)` or `Vad.of(VadWeights)`, then `withThreshold`, `withMinSpeechMs`, `withMinSilenceMs`, `withMaxSpeechSeconds`, `withSpeechPadMs`, `withOverlapSeconds` |
@@ -156,7 +161,7 @@ Package `org.liberationdata.fornax.demucs`. See [Stem separation](/docs/guides/s
 | `separate(audio[, options][, progress])` | `Stems` from `Audio` at any rate, at its rate and length |
 | `separateAsync(audio[, options, progress])`, `cancel()` | the same on the model's own thread, as a `CompletableFuture`; `cancel()` stops it between segments (it throws `CancellationException`) |
 | `name()`, `backend()`, `sources()`, `sampleRate()` | the checkpoint, the ggml backend, the stem names in order, and the model's own rate (44100) |
-| `DemucsModel.Weights` | the models Fornax knows by name: `HTDEMUCS`, `HTDEMUCS_F16`, `HTDEMUCS_6S`, `HTDEMUCS_FT`; `named(...)`, `path()`, `downloaded()` |
+| `DemucsModel.Weights` | the models Fornax4j knows by name: `HTDEMUCS`, `HTDEMUCS_F16`, `HTDEMUCS_6S`, `HTDEMUCS_FT`; `named(...)`, `path()`, `downloaded()` |
 | `DemucsModel.Options` | `shifts`, `overlap`, `seed`; `DEFAULT` and a `with...` for each |
 | `DemucsModel.Progress` | `update(done, total)`, segment passes, as the separation runs |
 | `Stems` | `names()`, `get(name)`, `vocals()`, `backing()` (every stem but the vocals), `mix()`, `asMap()`, `sampleRate()` |
@@ -188,6 +193,7 @@ used end to end.
 | `-Dfornax.cache.dir`, `FORNAX_CACHE_DIR` | where natives jars' libraries are extracted to |
 | `-Dfornax.gpu.graphs` | ggml's CUDA and HIP graphs; `false` by default |
 | `-Dfornax.vulkan.maxNodesPerSubmit` | graph nodes per Vulkan submission |
+| `-Dfornax.memoryCheck`, `FORNAX_MEMORY_CHECK` | `off` loads a model without checking that it fits in memory first (see [When a model may not fit](/docs/guides/cli/#when-a-model-may-not-fit)) |
 | `FORNAX_VERBOSE` | the engines' own logs; `debug` for everything from stable-diffusion.cpp |
 | `FORNAX_ACESTEP_VAE_CHUNK` | ACE-Step's VAE decode tile, in frames (512) |
 | `SD_FA_CHUNK_FLOPS` | stable-diffusion.cpp's largest flash-attention node, in FLOPs, before it splits by query rows (1e12 on Vulkan, off elsewhere unless set; `0`, negative or unparsable never splits) |

@@ -14,7 +14,8 @@ public record PullPlan(ModelSet set, List<Item> items) {
 
     /**
      * One part. A present part has {@code present} set and nothing else; a needed one has the Hub's commit, etag
-     * (its blob name and hash) and size, and how much an earlier, interrupted pull left on disk.
+     * (its blob name and hash) and size, and how much an earlier, interrupted pull left on disk. A pinned source whose
+     * blob is already in the cache has its own commit and sha256 instead, and is all on disk: the pull only links it.
      */
     public record Item(Part part, Path present, Source source, String commit, String etag, long size, long bytesOnDisk) {
         public boolean needed() { return present == null; }

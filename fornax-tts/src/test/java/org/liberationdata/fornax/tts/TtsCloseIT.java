@@ -17,7 +17,7 @@ class TtsCloseIT {
 
     @Test
     void closeTwiceIsSafe() {
-        assumeTrue(W.downloaded(), "model not downloaded: hf download " + W.repo);
+        assumeTrue(W.downloaded(), "model not downloaded: " + W.downloadCommand());
         var m = new TtsModel(W);
         m.close();
         m.close();
@@ -30,7 +30,7 @@ class TtsCloseIT {
      */
     @Test
     void closeDuringACallThatCannotStopWaitsForIt() throws Exception {
-        assumeTrue(W.downloaded(), "model not downloaded: hf download " + W.repo);
+        assumeTrue(W.downloaded(), "model not downloaded: " + W.downloadCommand());
         var m = new TtsModel(W);
         var f = m.speakAsync(TEXT, "af_heart", TtsModel.Options.DEFAULT);
         var queued = m.speakAsync("Queued.", "af_heart", TtsModel.Options.DEFAULT);

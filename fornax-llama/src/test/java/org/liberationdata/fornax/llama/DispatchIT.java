@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.llama;
 
+import org.liberationdata.fornax.HfCache;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
@@ -43,7 +44,7 @@ class DispatchIT {
     @BeforeAll
     static void start() {
         var path = LlamaIsolatedIT.gguf();
-        assumeTrue(path.isPresent(), "model not downloaded: hf download " + LlamaIsolatedIT.REPO + " " + LlamaIsolatedIT.FILE);
+        assumeTrue(path.isPresent(), "model not downloaded: " + HfCache.downloadCommand(LlamaIsolatedIT.REPO, LlamaIsolatedIT.FILE));
         Path gguf = path.get();
         long size = ModelPool.sizeOf(gguf);
         var o = Dispatch.Options.of(2, size + size / 2 + 2 * (100L << 20));   // room for one copy, and two workers

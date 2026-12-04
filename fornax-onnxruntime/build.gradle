@@ -1,0 +1,11 @@
+// org.fornax4j:fornax-onnxruntime: a POM whose profiles depend on ONNX Runtime's natives jar for the host
+// (fornax-onnxruntime-<os>-<arch>), as fornax-natives does for the engines', so a Maven build that adds it beside
+// fornax-onnx gets the right jar. Gradle doesn't activate a dependency's profiles: a Gradle build names its jar.
+plugins { id 'java-platform' }
+
+// Gradle Module Metadata would describe a platform with no dependencies; without it Gradle reads the POM.
+tasks.withType(GenerateModuleMetadata).configureEach { enabled = false }
+
+ext.onnxruntimeProfiles = { Node project ->
+    rootProject.hostProfiles(project, 'fornax-onnxruntime-', gradle.onnxruntime.getProperty('platforms').split(',')*.trim(), version.toString())
+}

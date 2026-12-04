@@ -29,10 +29,14 @@ class ModelsTest {
         return FornaxHub.builder().cacheRoot(cache).modelFolders(ModelFolders.none()).offline(true).build();
     }
 
-    /** A file in the hub layout: a blob, and a snapshot link to it. */
+    /**
+     * A file in the hub layout: a blob, and a snapshot link to it. A catalogue file's blob is named its sha256, so the
+     * catalogue's pin takes the link for it, from whichever commit.
+     */
     static void put(Path cache, String repo, String file) throws Exception {
         Path repoDir = cache.resolve("models--" + repo.replace("/", "--"));
-        Path blob = repoDir.resolve("blobs/" + file + ".blob");
+        String name = org.liberationdata.fornax.hub.ModelCatalog.source(repo, file).map(s -> s.sha256()).orElse(file + ".blob");
+        Path blob = repoDir.resolve("blobs/" + name);
         Files.createDirectories(blob.getParent());
         Files.writeString(blob, file);
         Path snap = repoDir.resolve("snapshots/abc/" + file);
@@ -233,5 +237,18 @@ class ModelsTest {
         assertFalse(s.contains("Qwen/Qwen3-0.6B-GGUF:"), s);   // a catalogue model shows by its alias
         assertFalse(s.contains("mmproj"), s);
         assertTrue(s.contains("Not downloaded (fornax pull <alias>): ") && s.contains("flux2-klein"), s);
+    }
+
+    /** A detection or segmentation model has no command to run it: listed under its kind, as one run from Java. */
+    @Test
+    void listShowsDetectionAndSegmentationModelsAsRunFromJava() throws Exception {
+        var hub = hub();
+        put(hub.cacheRoot(), "onnx-community/grounding-dino-tiny-ONNX", "tokenizer.json");
+        put(hub.cacheRoot(), "onnx-community/sam2.1-hiera-tiny-ONNX", "onnx/vision_encoder.onnx");
+        var out = new ByteArrayOutputStream();
+        assertEquals(0, Listing.run(hub, new PrintStream(out, true, StandardCharsets.UTF_8)));
+        String s = out.toString(StandardCharsets.UTF_8);
+        assertTrue(s.contains("Detection (from Java):\n  grounding-dino-tiny"), s);
+        assertTrue(s.contains("Segmentation (from Java):\n  sam2.1-tiny"), s);
     }
 }

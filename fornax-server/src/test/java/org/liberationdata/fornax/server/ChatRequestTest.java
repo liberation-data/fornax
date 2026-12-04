@@ -192,4 +192,28 @@ class ChatRequestTest {
         ApiError t = assertThrows(ApiError.class, () -> of(tools.formatted(optional(300))));
         assertEquals("tools", t.param);
     }
+
+    /** The engine allocates a GIF's screen, whatever the size of its first frame, which is all ImageIO tells. */
+    @Test void aGifCountsAsItsScreen() throws Exception {
+        for (int[] screen : new int[][] {{4, 3}, {1, 1}, {65535, 2000}, {65535, 65535}, {256, 1}, {1, 256}}) {
+            byte[] gif = Base64.getDecoder().decode(encoded("gif", BufferedImage.TYPE_INT_RGB));
+            gif[6] = (byte) screen[0];
+            gif[7] = (byte) (screen[0] >> 8);
+            gif[8] = (byte) screen[1];
+            gif[9] = (byte) (screen[1] >> 8);
+            assertEquals(Math.max(12, (long) screen[0] * screen[1]), ChatRequest.pixels(Base64.getEncoder().encodeToString(gif)), screen[0] + "x" + screen[1]);
+        }
+    }
+
+    /** On both sides of what the engine's 32 bits hold. */
+    @Test void countsTheEngineCantHoldAreRefused() {
+        for (String key : List.of("max_tokens", "max_completion_tokens", "top_k")) {
+            assertDoesNotThrow(() -> of("{" + MSG + ", \"" + key + "\": 2147483647}"), key);
+            for (String n : List.of("2147483648", "4294967295", "4294967296", "4294967297", "9223372036854775807")) {
+                ApiError e = assertThrows(ApiError.class, () -> of("{" + MSG + ", \"" + key + "\": " + n + "}"), key + " " + n);
+                assertEquals(400, e.status);
+                assertEquals(key, e.param);
+            }
+        }
+    }
 }

@@ -9,7 +9,7 @@ vectors, and more accurate. Together they are the retrieval half of RAG: embed y
 question, take the nearest few dozen passages, and rerank those.
 
 Both are a `LlamaModel` loaded in another `Mode`. They run through llama.cpp's pooled embeddings output, the way
-`llama-embedding` and `llama-server --embedding` / `--reranking` run them, and Fornax's embeddings match
+`llama-embedding` and `llama-server --embedding` / `--reranking` run them, and Fornax4j's embeddings match
 `llama-embedding`'s for the same model and text.
 
 ## Embed
@@ -95,10 +95,10 @@ try (var emb = new LlamaModel(Weights.EMBEDDINGGEMMA_2, Mode.EMBED)) {
   (`Vectors.normalize(Arrays.copyOf(v, 256))`), and cut queries and documents to the same length.
 - **Not in float16.** Google warns that the model's numbers overflow float16, so use the Q8_0 (or BF16) GGUF, not the
   F16 one. The Q8_0 gives finite vectors that match `llama-embedding`'s on Vulkan.
-- **Text only.** The repo's `mmproj` files are for embedding images, video and audio in the same space, which Fornax
+- **Text only.** The repo's `mmproj` files are for embedding images, video and audio in the same space, which Fornax4j
   doesn't do yet.
 
-On Fornax's own docs (375 passages of about 800 characters, 16 questions whose answering page is known), the two
+On Fornax4j's own docs (375 passages of about 800 characters, 16 questions whose answering page is known), the two
 embedders find the right page about equally well. EmbeddingGemma 2 put it in the top five for all 16 questions and
 first for 11 (mean reciprocal rank 0.83); Qwen3-Embedding 0.6B put it in the top five for 15 and first for 11
 (0.82). EmbeddingGemma 2 was faster: 4.3 against 6.9 seconds for the 375 passages on a Radeon 8060S (Vulkan). To run
@@ -123,7 +123,7 @@ try (var rr = new LlamaModel(Weights.QWEN3_RERANKER_0_6B, Mode.RERANK)) {
 }
 ```
 
-`rerank` returns every document's score, best first; `index` is the document's position in the list you passed. Fornax
+`rerank` returns every document's score, best first; `index` is the document's position in the list you passed. Fornax4j
 builds each pair's prompt as `llama-server`'s `/rerank` does, from the reranker GGUF's own `rerank` template, and for
 Qwen3-Reranker a score is the probability, 0 to 1, that the document answers the query (a near-even one moves by a few
 hundredths depending on what else is in the batch). As in `llama-server`, the filled-in prompt is parsed for special
@@ -144,7 +144,7 @@ hf download Voodisss/Qwen3-Reranker-4B-GGUF-llama_cpp Qwen3-Reranker-4B.Q8_0.ggu
 ```
 
 Qwen publishes no GGUF of it, so this is a community conversion with llama.cpp's own script; it has the classifier
-head and the `rerank` template the 0.6B has, and its scores match `llama-embedding`'s on the same file. On Fornax's
+head and the `rerank` template the 0.6B has, and its scores match `llama-embedding`'s on the same file. On Fornax4j's
 own docs it didn't beat the 0.6B: reranking Qwen3-Embedding's nearest 20 for 16 questions, the 0.6B put the answering
 page first for 12 (mean reciprocal rank 0.87) and the 4B for 11 (0.83), in 9.7 and 49.8 seconds on a Radeon 8060S.
 Questions that easy leave little to gain; try both on your own documents (`scripts/RetrievalEval.java rerank`, with

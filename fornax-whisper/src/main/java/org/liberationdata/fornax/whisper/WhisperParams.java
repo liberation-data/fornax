@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.whisper;
 
+import org.liberationdata.fornax.NativeLibrary;
 import org.liberationdata.fornax.whisper.WhisperModel.Options;
 import org.liberationdata.fornax.whisper.WhisperModel.Vad;
 
@@ -46,7 +47,7 @@ final class WhisperParams {
         p.set(JAVA_INT, offset("max_text_ctx"), o.conditionOnPreviousText() ? -1 : 0);
         p.set(JAVA_INT, offset("suppress_nst"), o.suppressNonSpeech() ? 1 : 0);
         Vad v = o.vad();
-        p.set(ADDRESS, offset("vad_model_path"), v == null ? MemorySegment.NULL : a.allocateFrom(v.modelPath()));
+        p.set(ADDRESS, offset("vad_model_path"), v == null ? MemorySegment.NULL : NativeLibrary.cString(a, v.modelPath()));
         if (v != null) {
             p.set(JAVA_FLOAT, offset("vad_threshold"), v.threshold());
             p.set(JAVA_INT, offset("vad_min_speech_ms"), v.minSpeechMs());
@@ -69,5 +70,5 @@ final class WhisperParams {
 
     static long offset(String field) { return LAYOUT.byteOffset(MemoryLayout.PathElement.groupElement(field)); }
 
-    static MemorySegment cstr(Arena a, String s) { return s == null ? MemorySegment.NULL : a.allocateFrom(s); }
+    static MemorySegment cstr(Arena a, String s) { return s == null ? MemorySegment.NULL : NativeLibrary.cString(a, s); }
 }

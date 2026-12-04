@@ -119,13 +119,13 @@ test('with GitHub out of reach the page gets no release, no Studio link and no s
     const { repoStars, studioRelease, studioRepoPublic } = await load();
     assert.equal(await studioRepoPublic(), false);
     assert.equal(await studioRelease(), undefined);
-    assert.equal(await repoStars('liberation-data/fornax'), undefined);
+    assert.equal(await repoStars('liberation-data/fornax4j'), undefined);
 });
 
 test('star counts are what GitHub says, and none when it answers with an error', async () => {
-    github({ 'repos/liberation-data/fornax': PUBLIC });
+    github({ 'repos/liberation-data/fornax4j': PUBLIC });
     const { repoStars } = await load();
-    assert.equal(await repoStars('liberation-data/fornax'), 42);
+    assert.equal(await repoStars('liberation-data/fornax4j'), 42);
     assert.equal(await repoStars('liberation-data/missing'), undefined);
 });
 
@@ -135,4 +135,24 @@ test('GITHUB_TOKEN, where it is set, goes with every request', async () => {
     const { studioRepoPublic } = await load();
     await studioRepoPublic();
     assert.equal(asked[0].headers.Authorization, 'Bearer secret');
+});
+
+const CLI = 'repos/liberation-data/fornax4j/releases/latest';
+const cliBody = { tag_name: 'v0.3.2', html_url: 'https://example.test/r', assets: [asset('fornax-cli-0.3.2-linux-x86_64-vulkan.zip'), asset('SHA256SUMS')] };
+
+test('the fornax command has its latest release\'s version, asked for once', async () => {
+    const asked = github({ [CLI]: [200, cliBody] });
+    const { cliRelease } = await load();
+    assert.deepEqual(await cliRelease(), { version: '0.3.2', url: 'https://example.test/r' });
+    await cliRelease();
+    assert.equal(asked.length, 1);
+});
+
+test('the fornax command has no version without its zips, its tag or its page, or if GitHub fails', async () => {
+    for (const body of [{ ...cliBody, assets: [asset('SHA256SUMS')] }, { ...cliBody, assets: undefined }, { ...cliBody, tag_name: undefined }, { ...cliBody, html_url: undefined }]) {
+        github({ [CLI]: [200, body] });
+        assert.equal(await (await load()).cliRelease(), undefined);
+    }
+    github({ [CLI]: [500, {}] });
+    assert.equal(await (await load()).cliRelease(), undefined);
 });

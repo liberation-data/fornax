@@ -24,7 +24,7 @@ import java.util.function.Consumer;
 /** {@code fornax chat}: one-shot or interactive streaming chat with a GGUF model. */
 final class Chat {
     static final Set<String> OPTIONS = Set.of("system", "max-tokens", "temperature", "seed", "ctx", "gpu-layers", "engine", "effort");
-    static final Set<String> FLAGS = Set.of("think", "no-think");
+    static final Set<String> FLAGS = Set.of("think", "no-think", Fit.FLAG);
 
     static final String USAGE = """
             usage: fornax chat <model> ["prompt"] [options]
@@ -51,7 +51,8 @@ final class Chat {
                                    it doesn't by default, as it can reason until --max-tokens runs out)
               --no-think           answer without reasoning (Qwen3.5, Qwen3's hybrids; others ignore it)
               --effort E           low, medium or high: how long gpt-oss reasons (default its own, medium; llama.cpp
-                                   only, refused with jitllm)""";
+                                   only, refused with jitllm)
+              --force              load it even if it looks too big for the memory there is""";
 
     static Options options(Args a) {
         try {
@@ -104,6 +105,7 @@ final class Chat {
         boolean think = a.has("think");
         Options o = forModel(given, fetched.set() == null ? null : fetched.set().id(), think);
 
+        if (engine != Engine.JITLLM) Fit.llama(a, gguf, null, a.intOption("gpu-layers", -1), a.intOption("ctx", 8192), err);
         err.println("[fornax] loading " + gguf);
         long t0 = System.nanoTime();
         try (var model = engine.load(gguf.toString(), a.intOption("gpu-layers", -1), a.intOption("ctx", 8192))) {

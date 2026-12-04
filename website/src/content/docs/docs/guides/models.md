@@ -3,12 +3,12 @@ title: Downloading models
 description: Pull a model's files into the Hugging Face cache, find weights you already have in a ComfyUI folder, see what is on disk, and evict what you no longer need.
 ---
 
-A Fornax model is often several files. FLUX.2 [klein] is a diffusion model, a VAE and a text encoder, from three
+A Fornax4j model is often several files. FLUX.2 [klein] is a diffusion model, a VAE and a text encoder, from three
 Hugging Face repos; LTX-2.5 is five files. `FornaxHub`, in `fornax-core`, handles a model's files as one **model set**:
 it downloads what is missing, finds what is already on the machine, reports what is there, and removes it again.
 
 Files go into the Hugging Face cache, in the layout `huggingface_hub` uses. `hf`, transformers and diffusers see what
-Fornax downloads, and Fornax sees what they download. Nothing is stored twice.
+Fornax4j downloads, and Fornax4j sees what they download. Nothing is stored twice.
 
 ## From the command line
 
@@ -17,7 +17,7 @@ The quickest way to fetch a model is the [`fornax` command](/docs/guides/cli/), 
 ```sh
 fornax pull flux2-klein     # an alias from the catalogue: all three files
 fornax list                 # what of each model is on disk
-fornax rm flux2-klein       # evict it again
+fornax rm flux2-klein       # evict it again (--dry-run to see what would go)
 ```
 
 To get `fornax`, choose **Install fornax command** from Fornax Studio's menu (coming in the next Fornax Studio release), or
@@ -81,14 +81,16 @@ A pull:
   the other started.
 - **verifies.** Each file is checked against the hash the Hub gives for it: the SHA-256 of an LFS file (the
   `X-Linked-Etag` header), or the git blob hash of a small file. If the hash does not match, the file is deleted and the
-  pull fails with `HubException` (reason `CHECKSUM_MISMATCH`).
+  pull fails with `HubException` (reason `CHECKSUM_MISMATCH`). A `Source` with its own SHA-256 (every catalogue file
+  has one) is checked against that instead: if the Hub gives another, the pull fails with the same reason before it
+  downloads anything.
 - **checks free space first.** Before it downloads anything, the pull adds up what it still needs to fetch. If that
   would leave less than 1 GB free on the cache's disk, it fails with reason `DISK_SPACE`. Change the margin with
   `FornaxHub.builder().reserveBytes(...)`.
 - **waits for another pull of the same file.** Each file is downloaded under a lock file,
   `.locks/models--org--name/<hash>.lock` in the cache. A second pull of the same file, from another thread or another
   process, waits until the first finishes and then uses its file. It does not download the file a second time.
-  `hf download` uses the same lock file but a different kind of lock, so the lock does not hold between Fornax and `hf`:
+  `hf download` uses the same lock file but a different kind of lock, so the lock does not hold between Fornax4j and `hf`:
   don't download the same file with both at once.
 - **sends a token for gated repos.** See [Gated repos](#gated-repos).
 
@@ -99,7 +101,7 @@ It has what a progress bar needs:
 
 | Field | |
 |---|---|
-| `phase()` | `CHECKING` (asking the Hub for the file's size and hash), `PRESENT` (already on disk), `WAITING` (another pull is downloading this file), `DOWNLOADING`, `DONE` |
+| `phase()` | `CHECKING` (asking the Hub for the file's size and hash), `PRESENT` (already on disk), `WAITING` (another pull is downloading this file), `DOWNLOADING`, `COPYING` (copying the file into its snapshot, on a disk where it can't be a link, such as Windows without Developer Mode), `DONE` |
 | `part()`, `index()`, `count()` | which part, and how many there are |
 | `bytesDone()`, `bytesTotal()` | this part's bytes on disk, and its size |
 | `setBytesDone()`, `setBytesTotal()` | the same for all the parts this pull downloads. Parts that were already on disk are not counted |
@@ -123,7 +125,8 @@ Cancelling closes the connection immediately. The partial file stays on disk, so
 `task.result()` then completes with a `CancellationException`. A blocking `pull` is cancelled by interrupting its
 thread.
 
-To show the download size before the user starts a pull, call `plan`. It makes one HEAD request for each missing part:
+To show the download size before the user starts a pull, call `plan`. It makes one HEAD request for each missing part
+(none for a pinned one whose blob is already in the cache):
 
 <!-- snippet: Models#plan -->
 ```java
@@ -153,7 +156,9 @@ it and did not finish; its `size()` is then the full size, recorded when the pul
 `find(part)` looks for a part's file:
 
 1. In the Hugging Face cache: in the snapshot that the source's branch (usually `main`) points to, then in any other
-   snapshot. An older snapshot's file still loads, and when you are offline it is the only one there is.
+   snapshot. An older snapshot's file still loads, and when you are offline it is the only one there is. A source
+   pinned to a commit (every catalogue file is) looks in that commit's snapshot only, unless it names the file's SHA-256:
+   then another snapshot's file is it too when it links to the blob of that hash.
 2. In the configured model folders, in order.
 
 `require(set)` returns every part's file, by role, or throws an exception that names the missing parts.
@@ -166,13 +171,14 @@ source when none of them is on disk.
 
 A machine that has run ComfyUI already has many of these weights in `ComfyUI/models/`. List such folders in the system
 property `fornax.modelDirs` or the environment variable `FORNAX_MODEL_DIRS`, separated by `:` (`;` on Windows). Fornax
-Studio's earlier setting, `FORNAX_STUDIO_MODEL_DIRS`, is still read.
+Studio's earlier names for it, `fornax.studio.modelDirs` and `FORNAX_STUDIO_MODEL_DIRS`, are still read. When several
+are set, all their folders are searched, in the order named here.
 
 ```sh
 export FORNAX_MODEL_DIRS=~/ComfyUI/models:/mnt/models
 ```
 
-For a part whose file is `split_files/vae/flux2-vae.safetensors`, Fornax looks in each folder for:
+For a part whose file is `split_files/vae/flux2-vae.safetensors`, Fornax4j looks in each folder for:
 
 1. `split_files/vae/flux2-vae.safetensors`, the file's path in the repo;
 2. `vae/flux2-vae.safetensors`, the same path without the `split_files/` prefix that Comfy-Org's repos use;
@@ -180,22 +186,29 @@ For a part whose file is `split_files/vae/flux2-vae.safetensors`, Fornax looks i
    and `checkpoints/` for a diffusion model; `text_encoders/` and `clip/` for a text encoder; `vae/` for a VAE;
    `latent_upscale_models/` for an upscaler; `loras/` for a LoRA.
 
-A folder that contains a `models/` directory (the ComfyUI folder itself) is searched there too. Fornax only reads model
+Before those, it looks in a folder named for the file's repo: `<org>/<repo>/<file>`, then `<repo>/<file>`
+(and before them `<file>` itself, when the model folder is the `<repo>` one). A vision projector whose name doesn't say
+which model it is for, such as the `mmproj-F16.gguf` several repos have, is found only there, so that one model never
+gets another's: put MedGemma's in `unsloth/medgemma-1.5-4b-it-GGUF/`.
+
+A folder that contains a `models/` directory (the ComfyUI folder itself) is searched there too. Fornax4j only reads model
 folders. It never writes to them or deletes anything from them.
 
 ## Gated repos
 
 Some repos, such as `Lightricks/LTX-2.5`, ask you to accept their terms before you can download from them. Accept the
 terms on the repo's page while signed in to Hugging Face, then create a token (Settings, Access Tokens; read access is
-enough). Give the token to Fornax in one of these ways:
+enough). Give the token to Fornax4j in one of these ways:
 
-- set `HF_TOKEN` (or `HUGGING_FACE_HUB_TOKEN`, its older name, which Fornax reads after it, as `hf` does);
-- run `hf auth login`, which saves it where Fornax looks for it (`HF_TOKEN_PATH`, else `$HF_HOME/token`, else
+- set `HF_TOKEN` (or `HUGGING_FACE_HUB_TOKEN`, its older name, which Fornax4j reads after it, as `hf` does);
+- run `hf auth login`, which saves it where Fornax4j looks for it (`HF_TOKEN_PATH`, else `$HF_HOME/token`, else
   `$XDG_CACHE_HOME/huggingface/token`, else `~/.cache/huggingface/token`);
-- pass it to the builder: `FornaxHub.builder().token("hf_...").build()`.
+- pass it to the builder: `FornaxHub.builder().token("hf_...").build()`, or `.token("hf_...", "the app's settings")` to name
+  where it came from.
 
 Without a token, or with a token that has not accepted the terms, the pull fails with `HubException` (reason
-`ACCESS_DENIED`). The message names the repo and the page where you accept its terms. `ModelSet.gated()` tells an app
+`ACCESS_DENIED`). The message names the repo and the page where you accept its terms, and where the token came
+from, if one was sent and Fornax4j knows. `ModelSet.gated()` tells an app
 in advance which models need a token.
 
 The token is sent to the Hub's own host only. It is not sent to the CDN that the Hub redirects downloads to.
@@ -204,13 +217,17 @@ The token is sent to the Hub's own host only. It is not sent to the CDN that the
 
 <!-- snippet: Models#evict -->
 ```java
+EvictionPlan plan = hub.planEviction(flux);
+plan.files();    // what it would delete, and plan.bytes() their size
+plan.breaks();   // other downloaded models that would lose a file: name them, and ask
 Eviction e = hub.evict(flux);
 e.bytesFreed();
 e.kept();   // parts left in place because another model on disk uses the same file
 ```
 
 `evict` removes the set's files from the Hugging Face cache: the file's entry in every snapshot of its repo, then the
-blob that entry pointed to, and any partial download of it. A part that more than one repo publishes is removed only
+blob that entry pointed to (for a pinned file, the blob of its sha256, even where the entry is a copy), and any partial
+download of it or copy a stopped pull left. A part that more than one repo publishes is removed only
 from the repo it was found in (the one `find` and `status` report): evicting `qwen-image` removes its text encoder
 from the Qwen-Image repo, and leaves the copy in the HunyuanVideo repo, which other tools may use. It keeps:
 
@@ -220,11 +237,16 @@ from the Qwen-Image repo, and leaves the copy in the HunyuanVideo repo, which ot
   `evict(set, others)`;
 - a file that another pull is downloading right now.
 
+A file is kept for another model only while that model has files of its own on disk. A model all of whose files this
+one shares loses them: ACE-Step turbo's are all in ACE-Step, so evicting ACE-Step leaves turbo to be pulled again, and
+two models that share every file can still be removed. `planEviction` says beforehand what `evict` would delete and,
+in `breaks()`, which models complete on disk would lose a file, deleting nothing; `fornax rm` names them and asks.
+
 When a repo has no snapshots or blobs left, its folder is removed. Files in model folders are never deleted.
 
 ## The catalogue
 
-`ModelCatalog` lists the models Fornax's examples, the CLI and Fornax Studio use, so that all of them offer the same
+`ModelCatalog` lists the models Fornax4j's examples, the CLI and Fornax Studio use, so that all of them offer the same
 models with the same files:
 
 | Kind | Sets |
@@ -236,12 +258,15 @@ models with the same files:
 | `IMAGE` | `flux2-klein`, `qwen-image`, `qwen-image-edit`, `z-image-turbo`, `ernie-image-turbo` |
 | `SONG` | `ace-step-turbo`, `ace-step` (turbo with the 4B lyric LM), `ace-step-xl-turbo`, `ace-step-xl`, `yue2` |
 | `VIDEO` | `ltx-2.5-distilled`, `ltx-2.5-dev` (gated) |
+| `DETECTION` | `grounding-dino-tiny` (ONNX Runtime) |
+| `SEGMENTATION` | `sam2.1-tiny`, `sam2.1-small` (ONNX Runtime) |
 
 `ModelCatalog.byName` also accepts Fornax Studio's ids, such as `image:flux2-klein`. A set's `license()` is filled in
 where the weights' license limits what you may do with them or with what they make: YuE2 is CC BY-NC 4.0, MedGemma
 comes with Google's Health AI Developer Foundations terms, and OCRia-1's license is not open source: only personal or
 research use for organisations over US$2M in revenue or funding, and none in a service that competes with LlamaParse
-or LlamaCloud.
+or LlamaCloud. It is also filled in where the repo states no license of its own: onnx-community's conversions of Grounding DINO
+and SAM 2.1 carry the original models' Apache-2.0.
 
 Your own models are model sets too:
 
@@ -254,6 +279,25 @@ hub.pull(mine, PullListener.NONE);
 ```
 
 A `Source` can pin a revision: `new ModelSet.Source(repo, file, "<40-character commit>")`. Without one, it uses `main`.
+Give the file's sha256 at that commit as well, `new ModelSet.Source(repo, file, commit, sha256)`, and a download is
+checked against it, and the file already in the cache from another commit of the repo, with that hash, isn't downloaded
+again.
+The catalogue's models are all pinned so, so a download is the same file every time.
+
+## Trusting a model file
+
+A model file is read by native code in your process, so trust it as you would a native library: a file from a source
+you don't know can end the process. Two things protect you:
+
+- **Pin what you load.** A revision that is a commit, `owner/repo@<commit>` or `new ModelSet.Source(repo, file, commit)`,
+  fixes the file's contents, and each download is checked against the hash the Hub gives for it. Without a revision, a
+  model follows the repo's `main`, which the repo's owner can change; the catalogue's sets do too.
+- **Load files you don't trust in a worker.** With [isolation](/docs/guides/isolation/), the worst such a file can do is
+  fail its own call, and the next call starts a new worker. A worker runs as your user, with your files and network:
+  it contains a crash, and it isn't a sandbox.
+
+A server that loads models its callers name, as [`fornax-server --allow-downloads`](/docs/guides/openai-server/#models)
+does, should run them in workers unless you trust every caller.
 
 ## Settings
 

@@ -3,7 +3,7 @@
 ## Reporting a vulnerability
 
 Report it privately through GitHub:
-[**Report a vulnerability**](https://github.com/liberation-data/fornax/security/advisories/new) (the Security tab, then
+[**Report a vulnerability**](https://github.com/liberation-data/fornax4j/security/advisories/new) (the Security tab, then
 "Report a vulnerability"). Please don't open a public issue, discussion or pull request for it.
 
 Include what you found, the version or commit, and how to reproduce it: a crafted file, a command, or a test. We'll
@@ -15,6 +15,9 @@ rather we didn't.
 Fixes go into the latest release and `main`. Older releases don't get patches.
 
 ## Scope
+
+The rule that a request opens no files, and what it doesn't cover yet, is in
+[docs/decisions/0001](docs/decisions/0001-requests-open-no-files.md).
 
 Fornax loads model files and runs native code in your JVM's process, so a bug that would be a crash elsewhere can be
 memory corruption here. In scope:

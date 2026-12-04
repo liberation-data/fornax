@@ -40,12 +40,15 @@ final class Info {
         List<String> dirs = NativeLibrary.searchDirs();
         List<String> jars = nativesJars();
         out.println("Natives   searched " + (dirs.isEmpty() ? "(no fornax.library.path or FORNAX_LIBRARY_PATH)" : String.join(", ", dirs))
-                + ", then " + (jars.isEmpty() ? "a fornax-natives jar (none on the classpath)" : String.join(", ", jars))
-                + ", then the platform loader");
+                + ", then " + (jars.isEmpty() ? "a fornax-natives jar (none on the classpath)" : String.join(", ", jars)));
         String backend = null;
         int found = 0;
         for (String[] lib : LIBRARIES) {
-            Optional<Path> p = NativeLibrary.locate(lib[0]);
+            Optional<Path> p;
+            try { p = NativeLibrary.locate(lib[0]); } catch (UnsatisfiedLinkError e) {   // a relative path: what to do about it
+                out.println("  " + e.getMessage());
+                break;
+            }
             if (p.isPresent() && Files.isRegularFile(p.get())) {
                 found++;
                 if (backend == null) backend = backend(p.get());
@@ -63,7 +66,10 @@ final class Info {
         out.println("Cache     " + root + " (" + source() + ")"
                 + (Files.isDirectory(root) ? ": " + repos.size() + " repos, " + Fmt.bytes(bytes) : ": doesn't exist yet"));
         if (!hub.modelFolders().dirs().isEmpty()) out.println("Folders   " + hub.modelFolders().dirs() + " (FORNAX_MODEL_DIRS)");
-        out.println("Hub       " + RepoIndex.endpoint() + ", token " + (HubToken.find().isPresent()
+        String endpoint;   // one that isn't usable is said so, never repeated: it may hold a password
+        try { endpoint = RepoIndex.endpoint().toString(); }
+        catch (IllegalArgumentException e) { endpoint = "unusable: " + e.getMessage() + " (models on disk still work)"; }
+        out.println("Hub       " + endpoint + ", token " + (HubToken.find().isPresent()
                 ? "set (HF_TOKEN or " + HubToken.tokenFile() + ")" : "not set (HF_TOKEN, or `hf auth login`)"));
         return 0;
     }

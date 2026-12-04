@@ -202,7 +202,8 @@ public final class LlamaModel implements AutoCloseable {
         /**
          * A user message with audio, for example {@code Message.user("Transcribe audio to text", Audio.readWav(file))}.
          * Audio at any sample rate and with any channels will do: the model mixes it to mono and resamples it to the
-         * rate its audio encoder takes.
+         * rate its audio encoder takes. Audio that comes to fewer than two samples at that rate is refused, as llama.cpp
+         * can't take it; some encoders need more than that.
          */
         public static Message user(String c, Audio... audio) { return new Message("user", c, List.of(), List.of(audio)); }
         public static Message assistant(String c) { return new Message("assistant", c); }
@@ -368,9 +369,9 @@ public final class LlamaModel implements AutoCloseable {
             return HfCache.find(repo, modelFile).isPresent() && (mmprojFile == null || HfCache.find(repo, mmprojFile).isPresent());
         }
 
-        /** The {@code hf download} command that fetches these weights. */
+        /** The {@code hf download} command that fetches these weights: at the commit the catalogue pins, for its models. */
         public String downloadCommand() {
-            return "hf download " + repo + " " + modelFile + (mmprojFile == null ? "" : " " + mmprojFile);
+            return mmprojFile == null ? HfCache.downloadCommand(repo, modelFile) : HfCache.downloadCommand(repo, modelFile, mmprojFile);
         }
 
         /** By name, ignoring case and '-' or '.' vs '_': "qwen3-vl-4b", "paddleocr-vl", "qwen3-embedding-0.6b". */
@@ -620,7 +621,7 @@ public final class LlamaModel implements AutoCloseable {
         remote = null;
         if (slots > 1) {
             try (Arena a = Arena.ofConfined()) {
-                handle = (MemorySegment) N.CREATE_BATCHED.invokeExact(a.allocateFrom(ggufPath), gpuLayers, contextSize, slots);
+                handle = (MemorySegment) N.CREATE_BATCHED.invokeExact(NativeLibrary.cString(a, ggufPath), gpuLayers, contextSize, slots);
                 if (handle.equals(MemorySegment.NULL)) throw new IllegalStateException("fornax_llama_create_batched: " + error());
             } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
             vision = takesAudio = false;
@@ -641,13 +642,13 @@ public final class LlamaModel implements AutoCloseable {
         batcher = null;
         try (Arena a = Arena.ofConfined()) {
             if (mode != Mode.CHAT) {
-                handle = (MemorySegment) N.CREATE_POOLED.invokeExact(a.allocateFrom(ggufPath), gpuLayers, contextSize,
+                handle = (MemorySegment) N.CREATE_POOLED.invokeExact(NativeLibrary.cString(a, ggufPath), gpuLayers, contextSize,
                         mode == Mode.RERANK ? 1 : 0);
                 if (handle.equals(MemorySegment.NULL)) throw new IllegalStateException("fornax_llama_create_pooled: " + error());
             } else {
                 handle = mmprojPath == null
-                        ? (MemorySegment) N.CREATE.invokeExact(a.allocateFrom(ggufPath), gpuLayers, contextSize)
-                        : (MemorySegment) N.CREATE_MM.invokeExact(a.allocateFrom(ggufPath), a.allocateFrom(mmprojPath), gpuLayers, contextSize);
+                        ? (MemorySegment) N.CREATE.invokeExact(NativeLibrary.cString(a, ggufPath), gpuLayers, contextSize)
+                        : (MemorySegment) N.CREATE_MM.invokeExact(NativeLibrary.cString(a, ggufPath), NativeLibrary.cString(a, mmprojPath), gpuLayers, contextSize);
                 if (handle.equals(MemorySegment.NULL))
                     throw new IllegalStateException((mmprojPath == null ? "fornax_llama_create: " : "fornax_llama_create_mm: ") + error());
             }
@@ -816,13 +817,13 @@ public final class LlamaModel implements AutoCloseable {
     /**
      * About how much memory the KV cache of {@code contextTokens} tokens takes for this GGUF (F16 keys and values in
      * every layer, as llama.cpp's default), read from its header without loading it: what a model with slots adds,
-     * {@code slots} times its context, besides its weights. Models with sliding-window or recurrent layers take less.
+     * {@code slots} times its context, besides its weights. Models whose layers are recurrent or share theirs take less.
      * It loads the engine library in this JVM, as {@link #mediaMarker()} does, even when every model is isolated.
      * @throws IllegalStateException if the file can't be read as a GGUF
      */
     public static long kvCacheBytes(String ggufPath, int contextTokens) {
         try (Arena a = Arena.ofConfined()) {
-            long n = (long) N.KV_BYTES.invokeExact(a.allocateFrom(ggufPath), contextTokens);
+            long n = (long) N.KV_BYTES.invokeExact(NativeLibrary.cString(a, ggufPath), contextTokens);
             if (n < 0) throw new IllegalStateException(error());
             return n;
         } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
@@ -932,7 +933,7 @@ public final class LlamaModel implements AutoCloseable {
      * {@link Result#reasoning()} (see {@link #chat(List, Options, Consumer, Consumer)} to stream it too). A GGUF with
      * no chat template is formatted as ChatML. Messages with images or audio need a model loaded with an mmproj that
      * takes them, and the prompt token count includes their tokens. Audio is mixed to mono and resampled to
-     * {@link #audioSampleRate()} first.
+     * {@link #audioSampleRate()} first, and refused if that leaves fewer than two samples.
      */
     public Result chat(List<Message> messages, Options o, Consumer<String> onPiece) {
         return thread.run(c -> chatOn(c, messages, o, onPiece, null));
@@ -997,7 +998,7 @@ public final class LlamaModel implements AutoCloseable {
         try (Arena a = Arena.ofConfined()) {
             MemorySegment out = a.allocate(ADDRESS);
             MemorySegment cb = callback(a, call, onContent);
-            int rc = (int) N.CHAT_JSON.invokeExact(handle, a.allocateFrom(requestJson), cb, MemorySegment.NULL, out);
+            int rc = (int) N.CHAT_JSON.invokeExact(handle, NativeLibrary.cString(a, requestJson), cb, MemorySegment.NULL, out);
             return json(out, rc, call);
         } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
         finally { SINK.remove(); }
@@ -1022,7 +1023,8 @@ public final class LlamaModel implements AutoCloseable {
      * ({@link #supportsAudio}). In a message's content array, {@code {"type": "audio", "index": i}} stands for
      * {@code audio.get(i)}, mixed to mono and resampled to {@link #audioSampleRate()}; an OpenAI
      * {@code {"type": "input_audio", "input_audio": {"data": "<base64>", "format": "wav"}}} part works too (WAV, MP3 or
-     * FLAC, decoded and resampled by llama.cpp, as llama-mtmd-cli reads an audio file), and needs no list here:
+     * FLAC, decoded and resampled by llama.cpp, as llama-mtmd-cli reads an audio file), and needs no list here. Either is
+     * refused if it holds fewer than two samples at that rate:
      * <pre>
      * {"messages": [{"role": "user", "content": [{"type": "audio", "index": 0}, {"type": "text", "text": "Transcribe audio to text"}]}],
      *  "temperature": 0}
@@ -1041,7 +1043,7 @@ public final class LlamaModel implements AutoCloseable {
             NativeAudio snd = new NativeAudio(a, audio);
             MemorySegment out = a.allocate(ADDRESS);
             MemorySegment cb = callback(a, call, onContent);
-            int rc = (int) N.CHAT_JSON_MEDIA.invokeExact(handle, a.allocateFrom(requestJson), img.rgb, img.widths, img.heights,
+            int rc = (int) N.CHAT_JSON_MEDIA.invokeExact(handle, NativeLibrary.cString(a, requestJson), img.rgb, img.widths, img.heights,
                     img.n, snd.pcm, snd.samples, snd.n, cb, MemorySegment.NULL, out);
             return json(out, rc, call);
         } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
@@ -1056,7 +1058,7 @@ public final class LlamaModel implements AutoCloseable {
     /** a mixed to mono, then resampled to rate (as the shim takes audio: mtmd doesn't resample raw PCM). */
     static float[] pcm(Audio a, int rate) {
         float[] mono = a.mono();
-        return a.sampleRate() == rate ? mono : Audio.resample(mono, a.sampleRate(), rate);
+        return Audio.requireSound(a.sampleRate() == rate ? mono : Audio.resample(mono, a.sampleRate(), rate));
     }
 
     private void requireAudio() {
@@ -1108,7 +1110,7 @@ public final class LlamaModel implements AutoCloseable {
             NativeImages img = new NativeImages(a, images);
             Out out = new Out(a);
             MemorySegment cb = callback(a, call, onPiece);
-            int rc = (int) N.COMPLETE_IMAGES.invokeExact(handle, a.allocateFrom(prompt), img.rgb, img.widths, img.heights, img.n,
+            int rc = (int) N.COMPLETE_IMAGES.invokeExact(handle, NativeLibrary.cString(a, prompt), img.rgb, img.widths, img.heights, img.n,
                     o.maxTokens(), o.temperature(), o.topP(), o.minP(), o.seed(), cb, MemorySegment.NULL,
                     out.text, out.nPrompt, out.nGen);
             return out.result(rc, call);
@@ -1151,7 +1153,7 @@ public final class LlamaModel implements AutoCloseable {
             pcm = a.allocate(ADDRESS, Math.max(1, n));
             samples = a.allocate(JAVA_INT, Math.max(1, n));
             for (int i = 0; i < n; i++) {
-                float[] mono = audio.get(i).left();
+                float[] mono = Audio.requireSound(audio.get(i).left());
                 pcm.setAtIndex(ADDRESS, i, a.allocateFrom(JAVA_FLOAT, mono));
                 samples.setAtIndex(JAVA_INT, i, mono.length);
             }
@@ -1170,7 +1172,7 @@ public final class LlamaModel implements AutoCloseable {
         try (Arena a = Arena.ofConfined()) {
             Out out = new Out(a);
             MemorySegment cb = callback(a, call, onPiece);
-            int rc = (int) N.COMPLETE.invokeExact(handle, a.allocateFrom(prompt), o.maxTokens(), o.temperature(),
+            int rc = (int) N.COMPLETE.invokeExact(handle, NativeLibrary.cString(a, prompt), o.maxTokens(), o.temperature(),
                     o.topP(), o.minP(), o.seed(), cb, MemorySegment.NULL, out.text, out.nPrompt, out.nGen);
             return out.result(rc, call);
         } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
@@ -1253,7 +1255,7 @@ public final class LlamaModel implements AutoCloseable {
             MemorySegment docs = strings(a, documents, null);
             MemorySegment out = a.allocate(JAVA_FLOAT, n);
             MemorySegment cb = callback(a, call, null);
-            int rc = (int) N.RERANK.invokeExact(handle, a.allocateFrom(query), docs, n, out, cb, MemorySegment.NULL);
+            int rc = (int) N.RERANK.invokeExact(handle, NativeLibrary.cString(a, query), docs, n, out, cb, MemorySegment.NULL);
             pooledResult(rc, call, "rerank");
             return Vectors.rank(out.toArray(JAVA_FLOAT));
         } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
@@ -1265,7 +1267,7 @@ public final class LlamaModel implements AutoCloseable {
         MemorySegment arr = a.allocate(ADDRESS, texts.size());
         for (int i = 0; i < texts.size(); i++) {
             String t = Objects.requireNonNull(texts.get(i), "text " + i);
-            arr.setAtIndex(ADDRESS, i, a.allocateFrom(prefix == null ? t : prefix + t));
+            arr.setAtIndex(ADDRESS, i, NativeLibrary.cString(a, prefix == null ? t : prefix + t));
         }
         return arr;
     }
@@ -1325,14 +1327,14 @@ public final class LlamaModel implements AutoCloseable {
     private int addJson(String requestJson) {
         try (Arena a = Arena.ofConfined()) {
             MemorySegment seq = a.allocate(JAVA_INT);
-            return added((int) N.BATCH_ADD_JSON.invokeExact(handle, a.allocateFrom(requestJson), seq), seq);
+            return added((int) N.BATCH_ADD_JSON.invokeExact(handle, NativeLibrary.cString(a, requestJson), seq), seq);
         } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
     }
 
     private int addRaw(String prompt, Options o) {
         try (Arena a = Arena.ofConfined()) {
             MemorySegment seq = a.allocate(JAVA_INT);
-            return added((int) N.BATCH_ADD_RAW.invokeExact(handle, a.allocateFrom(prompt), o.maxTokens(), o.temperature(),
+            return added((int) N.BATCH_ADD_RAW.invokeExact(handle, NativeLibrary.cString(a, prompt), o.maxTokens(), o.temperature(),
                     o.topP(), o.minP(), o.seed(), seq), seq);
         } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
     }
