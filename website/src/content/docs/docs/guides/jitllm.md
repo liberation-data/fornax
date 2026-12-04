@@ -78,7 +78,7 @@ jitllm runs text in and text out. These stay with llama.cpp, and the server answ
 - `--gpu-layers`: jitllm runs every layer on the GPU
 - `--effort` in `fornax chat`: jitllm doesn't pass a reasoning effort on
 
-It samples with temperature and top-p: `min_p` and `top_k` are ignored, as are `reasoning_effort` but `none` and `minimal` (and `Options.reasoningEffort` from Java) and
+It samples with temperature and top-p: `min_p` and `top_k` are ignored, as are `Options.reasoningEffort` from Java, `reasoning_effort` other than `none` and `minimal`, and
 any `chat_template_kwargs` but `enable_thinking`. From Java, a `Message` with images or audio is refused.
 
 An embedding model's context is at most 2048 tokens (less if `--ctx` is smaller). jitllm reserves its memory for the
