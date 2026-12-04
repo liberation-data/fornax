@@ -14,6 +14,12 @@ public record Mask(int width, int height, BitSet pixels) {
         if (pixels.length() > (long) width * height) throw new IllegalArgumentException("a pixel lies outside the mask");
     }
 
+    /** Its pixels, a copy: changing it doesn't change the mask. */
+    @Override
+    public BitSet pixels() {
+        return (BitSet) pixels.clone();
+    }
+
     public boolean get(int x, int y) {
         return pixels.get(y * width + x);
     }

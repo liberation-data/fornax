@@ -163,6 +163,8 @@ class VisionTest {
         var m = new Mask(2, 2, bits);
         bits.set(1);
         assertEquals(1, m.count());
+        m.pixels().set(2);   // nor does changing what it hands out change it
+        assertEquals(1, m.count());
     }
 
     static byte[] png(int w, int h) throws Exception {

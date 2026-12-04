@@ -131,6 +131,18 @@ public final class ModelCatalog {
      */
     public static boolean takesRefImages(ModelSet m) { return needsRefImage(m) || m.id().equals("flux2-klein"); }
 
+    /**
+     * Whether fornax server's OpenAI-compatible API has an endpoint for this kind (chat, embeddings, images, speech,
+     * transcriptions). Songs, video, detection and segmentation have none, so the server neither lists nor loads them,
+     * and {@code fornax server} refuses one before downloading it; they run from Java.
+     */
+    public static boolean hasServerEndpoint(Kind kind) {
+        return switch (kind) {
+            case CHAT, VISION, SPEECH, TRANSCRIPTION, IMAGE -> true;
+            case SONG, VIDEO, DETECTION, SEGMENTATION -> false;
+        };
+    }
+
     private static boolean distilled(ModelSet m) { return m.id().equals("z-image-turbo") || m.id().equals("ernie-image-turbo"); }
 
     private static List<ModelSet> build() {
