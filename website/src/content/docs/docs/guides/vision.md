@@ -11,6 +11,10 @@ user messages can carry images. It runs through llama.cpp's `mtmd` library, the 
 Everything on the [Language models](/docs/guides/language-models/) page still applies: options, streaming,
 `cancel()`, `chatJson`, JSON schemas and tool calls all work with images.
 
+To find things in an image and measure them (a box round each roof or pool, its exact outline, its area in square
+metres), use an object detector and a segmentation model instead: see
+[Detection and segmentation](/docs/guides/detection/), with Grounding DINO and SAM 2.1.
+
 ## Ask about an image
 
 ```sh
