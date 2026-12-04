@@ -4,19 +4,22 @@ import java.io.BufferedInputStream;
 import java.io.DataInputStream;
 import java.io.EOFException;
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
 /**
- * A GGUF file's metadata, read from its header without loading the model: the scalar and string values by key
- * (arrays, such as a tokenizer's vocabulary, are skipped). Enough to tell what a file is, as {@link #onlySpeech} and
- * {@link #embedding} do.
+ * A GGUF file's header, read without loading the model: its metadata, the scalar and string values by key (arrays,
+ * such as a tokenizer's vocabulary, are skipped), and with {@link #contents} its tensors' names, types and offsets.
+ * Enough to tell what a file is, as {@link #onlySpeech} and {@link #embedding} do, or what its weights take. The one
+ * GGUF parser in Fornax's Java: any other reader of headers goes through it.
  */
 public final class GgufHeader {
     private GgufHeader() {}
@@ -24,28 +27,55 @@ public final class GgufHeader {
     // GGUF value types (gguf.h): their sizes in bytes, or 0 for a string (8) or an array (9).
     private static final int STRING = 8, ARRAY = 9;
     private static final int[] SIZE = {1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8};
-    // A key or string longer than this is a corrupt or hostile header, not metadata.
+    // A key longer than this is a corrupt or hostile header; a string value this long isn't metadata, and is passed over.
     private static final long MAX_STRING = 1 << 20;
+    // More tensors than this, or a name as long as ggml's GGML_MAX_NAME (64), is a corrupt or hostile header.
+    private static final long MAX_TENSORS = 1 << 20, MAX_NAME = 64;
 
     /** The file's scalar and string metadata by key: none if it isn't a GGUF, what comes before any damage if it is. */
     public static Map<String, Object> read(Path file) {
         Map<String, Object> out = new LinkedHashMap<>();
-        try (var in = new DataInputStream(new BufferedInputStream(Files.newInputStream(file), 1 << 16))) {
-            byte[] magic = in.readNBytes(4);
-            if (!new String(magic, StandardCharsets.US_ASCII).equals("GGUF")) return out;
-            in.readInt();                       // version
-            readU64(in);                        // tensor count
-            long keys = readU64(in);
-            for (long k = 0; k < keys; k++) {
-                String key = readString(in);
-                int type = Integer.reverseBytes(in.readInt());
-                Object v = readValue(in, type);
-                if (v != null) out.put(key, v);
-            }
+        try (var in = new Reader(file)) {
+            if (in.isGguf()) in.metadata(out, new HashSet<>());
         } catch (IOException | IllegalArgumentException | ArithmeticException e) {
             // A truncated, corrupt or unreadable file: whatever was read before it.
         }
         return out;
+    }
+
+    /** A tensor as the header lists it: its ggml type, and where its data starts after {@link Contents#dataStart}. */
+    public record Tensor(String name, long type, long offset) {}
+
+    /**
+     * A whole header. [metadata] is as {@link #read} gives it; [arrays], the keys whose values are arrays (skipped, so
+     * not in [metadata]); [dataStart], where the tensors' data begins in the file, aligned as {@code general.alignment} says.
+     */
+    public record Contents(Map<String, Object> metadata, Set<String> arrays, List<Tensor> tensors, long dataStart) {}
+
+    /**
+     * The file's whole header, its tensors' table included.
+     * @throws IOException if it isn't a GGUF, or its header is cut short or damaged
+     */
+    public static Contents contents(Path file) throws IOException {
+        try (var in = new Reader(file)) {
+            if (!in.isGguf()) throw new IOException(file.getFileName() + " isn't a GGUF");
+            Map<String, Object> metadata = new LinkedHashMap<>();
+            Set<String> arrays = new HashSet<>();
+            long count = in.metadata(metadata, arrays);
+            List<Tensor> tensors = new ArrayList<>();
+            for (long t = 0; t < count; t++) {
+                long name = in.length();
+                if (name >= MAX_NAME) throw new IOException("a tensor name of " + name + " bytes");
+                String n = in.string(name);
+                in.skip(Math.multiplyExact(in.u32(), 8L));   // the dimensions
+                tensors.add(new Tensor(n, in.u32(), in.length()));
+            }
+            long align = metadata.get("general.alignment") instanceof Number a ? a.longValue() : 32;
+            if (align <= 0) throw new IOException("an alignment of " + align);
+            return new Contents(metadata, arrays, tensors, Math.ceilDiv(in.at, align) * align);
+        } catch (IllegalArgumentException e) {
+            throw new IOException(e.getMessage(), e);
+        }
     }
 
     // Projectors of models that speak aloud and also chat in text (LFM3-Audio): Chat keeps them.
@@ -66,8 +96,10 @@ public final class GgufHeader {
      * chats. A projector with audio alone names its type {@code clip.projector_type}; one with several modalities names
      * each, as {@code clip.audio.projector_type}.
      */
-    public static boolean onlySpeech(Path mmproj) {
-        Map<String, Object> h = read(mmproj);
+    public static boolean onlySpeech(Path mmproj) { return onlySpeech(read(mmproj)); }
+
+    /** {@link #onlySpeech(Path)} for a projector's metadata already {@link #read}, as a caller that keeps headers has it. */
+    public static boolean onlySpeech(Map<String, Object> h) {
         if (Boolean.TRUE.equals(h.get("clip.has_gen_audio_encoder")))
             return !CHATTY_VOICES.contains(String.valueOf(h.get("clip.gen.audio.projector_type")));
         Object hears = h.getOrDefault("clip.audio.projector_type", h.get("clip.projector_type"));
@@ -86,63 +118,97 @@ public final class GgufHeader {
      * embedding pooling type says yes, one with another says no, and one without (or a file that can't be read as a
      * GGUF) says nothing, for the caller to decide some other way.
      */
-    public static Optional<Boolean> embedding(Path gguf) {
-        Map<String, Object> h = read(gguf);
+    public static Optional<Boolean> embedding(Path gguf) { return embedding(read(gguf)); }
+
+    /** {@link #embedding(Path)} for a model's metadata already {@link #read}, as a caller that keeps headers has it. */
+    public static Optional<Boolean> embedding(Map<String, Object> h) {
         Object pooling = h.get(h.get("general.architecture") + ".pooling_type");
         return pooling instanceof Number n ? Optional.of(EMBEDDING_POOLING.contains(n.longValue())) : Optional.empty();
     }
 
-    private static Object readValue(DataInputStream in, int type) throws IOException {
-        return switch (type) {
-            case 0 -> in.readUnsignedByte();
-            case 1 -> (int) in.readByte();
-            case 2 -> (int) Short.reverseBytes(in.readShort()) & 0xffff;
-            case 3 -> (int) Short.reverseBytes(in.readShort());
-            case 4 -> Integer.toUnsignedLong(Integer.reverseBytes(in.readInt()));
-            case 5 -> Integer.reverseBytes(in.readInt());
-            case 6 -> Float.intBitsToFloat(Integer.reverseBytes(in.readInt()));
-            case 7 -> in.readUnsignedByte() != 0;
-            case STRING -> readString(in);
-            case ARRAY -> { skipArray(in); yield null; }
-            case 10, 11 -> readU64(in);
-            case 12 -> Double.longBitsToDouble(Long.reverseBytes(in.readLong()));
-            default -> throw new IllegalArgumentException("unknown GGUF value type " + type);
-        };
-    }
+    /** The header as it is read, and how far into the file that is. */
+    private static final class Reader implements AutoCloseable {
+        private final DataInputStream in;
+        long at;
 
-    private static void skipArray(DataInputStream in) throws IOException {
-        int type = Integer.reverseBytes(in.readInt());
-        long n = length(in);
-        // llama.cpp rejects nested arrays too; following them would let a hostile file overflow the stack.
-        if (type < 0 || type >= SIZE.length || type == ARRAY) throw new IllegalArgumentException("GGUF array of type " + type);
-        if (type == STRING) for (long i = 0; i < n; i++) skip(in, length(in));
-        else skip(in, Math.multiplyExact(n, SIZE[type]));
-    }
+        Reader(Path file) throws IOException { in = new DataInputStream(new BufferedInputStream(Files.newInputStream(file), 1 << 16)); }
 
-    private static String readString(DataInputStream in) throws IOException {
-        long n = length(in);
-        if (n > MAX_STRING) throw new IllegalArgumentException("GGUF string of " + n + " bytes");
-        byte[] b = new byte[(int) n];
-        in.readFully(b);                    // readNBytes would hand back a string cut short by the end of the file
-        return new String(b, StandardCharsets.UTF_8);
-    }
-
-    private static long length(DataInputStream in) throws IOException {
-        long n = readU64(in);
-        if (n < 0) throw new IllegalArgumentException("GGUF length " + Long.toUnsignedString(n));
-        return n;
-    }
-
-    private static long readU64(DataInputStream in) throws IOException { return Long.reverseBytes(in.readLong()); }
-
-    private static void skip(InputStream in, long n) throws IOException {
-        while (n > 0) {
-            long s = in.skip(n);
-            if (s <= 0) {
-                if (in.read() < 0) throw new EOFException();
-                s = 1;
-            }
-            n -= s;
+        boolean isGguf() throws IOException {
+            byte[] magic = in.readNBytes(4);
+            at += magic.length;
+            return new String(magic, StandardCharsets.US_ASCII).equals("GGUF");
         }
+
+        /** Reads the version, the counts and every key into out (an array's key into arrays); gives the tensor count. */
+        long metadata(Map<String, Object> out, Set<String> arrays) throws IOException {
+            u32();                              // version
+            long tensors = length(), keys = length();
+            if (tensors > MAX_TENSORS) throw new IOException(tensors + " tensors");
+            for (long k = 0; k < keys; k++) {
+                String key = string(length());
+                int type = (int) u32();
+                if (type == ARRAY) arrays.add(key);
+                Object v = value(type);
+                if (v != null) out.put(key, v);
+            }
+            return tensors;
+        }
+
+        private Object value(int type) throws IOException {
+            return switch (type) {
+                case 0 -> { at += 1; yield in.readUnsignedByte(); }
+                case 1 -> { at += 1; yield (int) in.readByte(); }
+                case 2 -> { at += 2; yield (int) Short.reverseBytes(in.readShort()) & 0xffff; }
+                case 3 -> { at += 2; yield (int) Short.reverseBytes(in.readShort()); }
+                case 4 -> u32();
+                case 5 -> { at += 4; yield Integer.reverseBytes(in.readInt()); }
+                case 6 -> { at += 4; yield Float.intBitsToFloat(Integer.reverseBytes(in.readInt())); }
+                case 7 -> { at += 1; yield in.readUnsignedByte() != 0; }
+                case STRING -> {   // a value too long to be metadata is passed over, not kept; a key that long stops the read
+                    long n = length();
+                    if (n <= MAX_STRING) yield string(n);
+                    skip(n);
+                    yield null;
+                }
+                case ARRAY -> { skipArray(); yield null; }
+                case 10, 11 -> u64();
+                case 12 -> { at += 8; yield Double.longBitsToDouble(Long.reverseBytes(in.readLong())); }
+                default -> throw new IllegalArgumentException("unknown GGUF value type " + type);
+            };
+        }
+
+        private void skipArray() throws IOException {
+            int type = (int) u32();
+            long n = length();
+            // llama.cpp rejects nested arrays too; following them would let a hostile file overflow the stack.
+            if (type < 0 || type >= SIZE.length || type == ARRAY) throw new IllegalArgumentException("GGUF array of type " + type);
+            if (type == STRING) for (long i = 0; i < n; i++) skip(length());
+            else skip(Math.multiplyExact(n, SIZE[type]));
+        }
+
+        long u32() throws IOException { at += 4; return Integer.toUnsignedLong(Integer.reverseBytes(in.readInt())); }
+
+        private long u64() throws IOException { at += 8; return Long.reverseBytes(in.readLong()); }
+
+        long length() throws IOException {
+            long n = u64();
+            if (n < 0) throw new IllegalArgumentException("GGUF length " + Long.toUnsignedString(n));
+            return n;
+        }
+
+        String string(long n) throws IOException {
+            if (n > MAX_STRING) throw new IllegalArgumentException("GGUF string of " + n + " bytes");
+            byte[] b = new byte[(int) n];
+            in.readFully(b);                    // readNBytes would hand back a string cut short by the end of the file
+            at += n;
+            return new String(b, StandardCharsets.UTF_8);
+        }
+
+        void skip(long n) throws IOException {
+            try { in.skipNBytes(n); } catch (EOFException e) { throw new IOException("cut short", e); }
+            at += n;
+        }
+
+        @Override public void close() throws IOException { in.close(); }
     }
 }

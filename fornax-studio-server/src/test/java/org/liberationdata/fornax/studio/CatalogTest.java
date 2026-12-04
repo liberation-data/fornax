@@ -97,6 +97,25 @@ class CatalogTest {
                 new Catalog(root).chatModels().stream().map(Catalog.Model::id).toList());
     }
 
+    /** A listing reads a file's header once, and again only when its size or modified time says it changed. */
+    @Test void aHeaderIsReadAgainOnlyWhenItsFileChanges() throws Exception {
+        bytes("some/Neutral-GGUF", "a", "Neutral-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 3L));
+        Path file = root.resolve("models--some--Neutral-GGUF/snapshots").resolve(pinned("some/Neutral-GGUF", "Neutral-Q8_0.gguf", "a"))
+                .resolve("Neutral-Q8_0.gguf");
+        var catalog = new Catalog(root);
+        assertEquals(List.of(), catalog.chatModels(), "an embedder isn't a chat model");
+        var then = Files.getLastModifiedTime(file);
+        // the same size and time, but not a pooling type any more: the header kept from the first listing still says embedder
+        byte[] chat = GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.notpool_type", 3L);
+        assertEquals(Files.size(file), chat.length);
+        Files.write(file, chat);
+        Files.setLastModifiedTime(file, then);
+        assertEquals(List.of(), catalog.chatModels(), "not read again");
+        Files.setLastModifiedTime(file, java.nio.file.attribute.FileTime.fromMillis(then.toMillis() + 60_000));
+        assertEquals(List.of("chat:some/Neutral-GGUF/Neutral-Q8_0.gguf"), catalog.chatModels().stream().map(Catalog.Model::id).toList(),
+                "read again once it changed");
+    }
+
     private void bytes(String repo, String snapshot, String path, byte[] content) throws Exception {
         Path p = root.resolve("models--" + repo.replace("/", "--")).resolve("snapshots").resolve(pinned(repo, path, snapshot)).resolve(path);
         Files.createDirectories(p.getParent());

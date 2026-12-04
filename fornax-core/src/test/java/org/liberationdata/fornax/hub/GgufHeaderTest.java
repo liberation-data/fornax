@@ -166,6 +166,12 @@ public class GgufHeaderTest {
         assertEquals(Map.of("general.architecture", "llama"), GgufHeader.read(write("long.gguf", whole)));
     }
 
+    /** A string value too long to be metadata is passed over, and the keys after it are still read. */
+    @Test void aStringValuePastTheLimitIsPassedOver() throws Exception {
+        assertEquals(Map.of("general.architecture", "qwen3"), GgufHeader.read(write("long.gguf",
+                gguf("general.name", "x".repeat((1 << 20) + 1), "general.architecture", "qwen3"))));
+    }
+
     @Test void anAbsurdStringLengthStopsTheRead() throws Exception {
         byte[] b = gguf("k", "v");
         // The key's length (bytes 24..31) claims 2^40 bytes.

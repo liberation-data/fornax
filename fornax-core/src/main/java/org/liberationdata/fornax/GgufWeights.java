@@ -1,12 +1,9 @@
 package org.liberationdata.fornax;
 
 import org.liberationdata.fornax.hub.GgufFiles;
+import org.liberationdata.fornax.hub.GgufHeader;
 
-import java.io.BufferedInputStream;
-import java.io.DataInputStream;
-import java.io.EOFException;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -35,11 +32,7 @@ final class GgufWeights {
     /** A sliding window (gemma3, gpt-oss) makes no difference: llama.cpp's default, which Fornax keeps, is a full cache for it. */
     private static final Set<String> KV_OF_EVERY_LAYER = Set.of("llama", "qwen2", "qwen2moe", "qwen3", "qwen3moe", "qwen3vl", "mistral3",
             "gemma3", "gpt-oss");
-    private static final int STRING = 8, ARRAY = 9;
-    private static final int[] SIZE = {1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8};
-    private static final long MAX_STRING = 1 << 20, MAX_TENSORS = 1 << 20, LARGEST = 1L << 30, LAZY = 4L << 30;
-    /** ggml's GGML_MAX_NAME: a tensor's name must be shorter, which also bounds what the names kept here take. */
-    private static final long MAX_NAME = 64;
+    private static final long LARGEST = 1L << 30, LAZY = 4L << 30;
     private static final Pattern LAYER = Pattern.compile("blk\\.(\\d{1,9})\\..*");
 
     /** Every file of the model gguf is, or is the first of. */
@@ -93,102 +86,31 @@ final class GgufWeights {
 
     private record Tensor(String name, long bytes) {}
 
+    /** The file's tensors into out, with the bytes each takes on the GPU; its layer counts into layers, as onGpu says. */
     private static void read(Path file, List<Tensor> out, long[] layers) throws IOException {
         long size = Files.size(file);
-        try (var in = new Counted(new DataInputStream(new BufferedInputStream(Files.newInputStream(file), 1 << 16)))) {
-            if (in.u32() != 0x46554747L) throw new IOException("not a GGUF");
-            in.u32();
-            long tensors = in.length(), keys = in.length(), align = 32;
-            if (tensors > MAX_TENSORS) throw new IOException(tensors + " tensors");
-            for (long k = 0; k < keys; k++) {
-                String key = in.string();
-                int type = (int) in.u32();
-                if (type == 4 || type == 5) {
-                    long v = in.u32();
-                    if (key.equals("general.alignment")) align = v;
-                    else if (ofModel(key, ".block_count")) layers[0] = v;
-                    else if (ofModel(key, ".nextn_predict_layers")) layers[1] = v;
-                } else if (type == STRING && key.equals("general.architecture")) {
-                    long n = in.length();
-                    if (n > 64) in.skip(n);
-                    else if (KV_OF_EVERY_LAYER.contains(in.string(n))) layers[2] = 1;
-                } else {
-                    if (type == ARRAY && (ofModel(key, ".attention.head_count") || ofModel(key, ".attention.head_count_kv"))) layers[3] = 1;
-                    in.skipValue(type);
-                }
-            }
-            List<String> names = new ArrayList<>();
-            List<Long> offsets = new ArrayList<>(), types = new ArrayList<>();
-            for (long t = 0; t < tensors; t++) {
-                long name = in.length();
-                if (name >= MAX_NAME) throw new IOException("a tensor name of " + name + " bytes");
-                names.add(in.string(name));
-                in.skip(Math.multiplyExact(in.u32(), 8L));   // the dimensions
-                types.add(in.u32());
-                offsets.add(in.length());
-            }
-            long data = Math.ceilDiv(in.at, align) * align;
-            long[] sorted = offsets.stream().mapToLong(o -> o).sorted().toArray();
-            for (int t = 0; t < names.size(); t++) {
-                long from = offsets.get(t);
-                int next = java.util.Arrays.binarySearch(sorted, from) + 1;
-                long to = next < sorted.length ? sorted[next] : size - data;
-                if (to < from || to > size - data) throw new IOException("a tensor past the end of the file");
-                boolean alone = (next < 2 || sorted[next - 2] < from) && (next >= sorted.length || to > from);   // no other starts here
-                out.add(new Tensor(names.get(t), alone && ON_GPU.contains(types.get(t)) ? to - from : 0));
-            }
+        GgufHeader.Contents h = GgufHeader.contents(file);
+        for (var e : h.metadata().entrySet()) {
+            String key = e.getKey();
+            if (!(e.getValue() instanceof Number n) || e.getValue() instanceof Float || e.getValue() instanceof Double) continue;
+            if (ofModel(key, ".block_count")) layers[0] = n.longValue();
+            else if (ofModel(key, ".nextn_predict_layers")) layers[1] = n.longValue();
+        }
+        if (KV_OF_EVERY_LAYER.contains(String.valueOf(h.metadata().get("general.architecture")))) layers[2] = 1;
+        for (String key : h.arrays())
+            if (ofModel(key, ".attention.head_count") || ofModel(key, ".attention.head_count_kv")) layers[3] = 1;
+        long data = h.dataStart();
+        long[] sorted = h.tensors().stream().mapToLong(GgufHeader.Tensor::offset).sorted().toArray();
+        for (GgufHeader.Tensor t : h.tensors()) {
+            long from = t.offset();
+            int next = java.util.Arrays.binarySearch(sorted, from) + 1;
+            long to = next < sorted.length ? sorted[next] : size - data;
+            if (to < from || to > size - data) throw new IOException("a tensor past the end of the file");
+            boolean alone = (next < 2 || sorted[next - 2] < from) && (next >= sorted.length || to > from);   // no other starts here
+            out.add(new Tensor(t.name(), alone && ON_GPU.contains(t.type()) ? to - from : 0));
         }
     }
 
     /** Whether the key is the architecture's own, and not a part's ({@code lfm2.decision.block_count}). */
     private static boolean ofModel(String key, String name) { return key.endsWith(name) && key.indexOf('.') == key.length() - name.length(); }
-
-    /** The header's values, and how far into the file they are. */
-    private static final class Counted implements AutoCloseable {
-        private final DataInputStream in;
-        long at;
-
-        Counted(DataInputStream in) { this.in = in; }
-
-        long u32() throws IOException { at += 4; return Integer.toUnsignedLong(Integer.reverseBytes(in.readInt())); }
-
-        long length() throws IOException {
-            at += 8;
-            long n = Long.reverseBytes(in.readLong());
-            if (n < 0) throw new IOException("a length of " + Long.toUnsignedString(n));
-            return n;
-        }
-
-        String string() throws IOException { return string(length()); }
-
-        String string(long n) throws IOException {
-            if (n > MAX_STRING) throw new IOException("a string of " + n + " bytes");
-            byte[] b = new byte[(int) n];
-            in.readFully(b);
-            at += n;
-            return new String(b, StandardCharsets.UTF_8);
-        }
-
-        void skipValue(int type) throws IOException {
-            if (type == STRING) { skip(length()); return; }
-            if (type != ARRAY) { skip(size(type)); return; }
-            int of = (int) u32();
-            long n = length();
-            if (of == ARRAY) throw new IOException("an array of arrays");
-            if (of == STRING) for (long i = 0; i < n; i++) skip(length());
-            else skip(Math.multiplyExact(n, (long) size(of)));
-        }
-
-        private static int size(int type) throws IOException {
-            if (type < 0 || type >= SIZE.length) throw new IOException("a value of type " + type);
-            return SIZE[type];
-        }
-
-        void skip(long n) throws IOException {
-            try { in.skipNBytes(n); } catch (EOFException e) { throw new IOException("cut short", e); }
-            at += n;
-        }
-
-        @Override public void close() throws IOException { in.close(); }
-    }
 }
