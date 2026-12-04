@@ -38,12 +38,17 @@ class MemoryTest {
         if (format >= 0) Files.write(root.resolve(d + "gpu_metrics"), new byte[] {8, 1, (byte) format, 0, 99});
     }
 
-    void room(long free, long total, boolean gpu) { assertEquals(Optional.of(new Memory.Room(free * GB, total * GB)), sum(Memory.room(root, gpu))); }
+    void room(long free, long total, boolean gpu) { assertEquals(Optional.of(new Memory.Room(free * GB, total * GB)), sum(MemoryReader.linux(root).room(gpu))); }
 
     /** The room without what of it is graphics memory. */
     static Optional<Memory.Room> sum(Optional<Memory.Room> room) { return room.map(r -> new Memory.Room(r.free(), r.total(), r.easily(), r.limited())); }
 
-    Memory.Room gpuRoom() { return Memory.room(root, true).orElseThrow(); }
+    /** A Mac's room, from these sysctls. */
+    static Optional<Memory.Room> mac(java.util.function.Function<String, Long> sysctl) {
+        return new MacMemory(sysctl).read().map(SystemReader.Reading::limited);
+    }
+
+    Memory.Room gpuRoom() { return MemoryReader.linux(root).room(true).orElseThrow(); }
 
     static Memory.Answer answer(double atLeast, double likely, double onGpu, Memory.Room room) {
         return Memory.answer(new Memory.Need((long) (atLeast * GB), (long) (likely * GB), (long) (onGpu * GB)), Optional.of(room));
@@ -197,17 +202,17 @@ class MemoryTest {
 
     @Test void aGpuThatCantBeReadIsUnknown() throws IOException {
         system(30, 64);
-        assertEquals(Optional.empty(), Memory.room(root, true));   // no drm at all
+        assertEquals(Optional.empty(), MemoryReader.linux(root).room(true));   // no drm at all
         put("sys/class/drm/card0-HDMI-A-1/status", "connected");
-        assertEquals(Optional.empty(), Memory.room(root, true));   // a connector is no card
+        assertEquals(Optional.empty(), MemoryReader.linux(root).room(true));   // a connector is no card
         card(0, 3, 0, 4, 0, 60);
         put("sys/class/drm/card1/device/vendor", "0x10de");
-        assertEquals(Optional.empty(), Memory.room(root, true));   // NVIDIA beside it
+        assertEquals(Optional.empty(), MemoryReader.linux(root).room(true));   // NVIDIA beside it
         Files.delete(root.resolve("sys/class/drm/card1/device/vendor"));
         for (String f : new String[] {"vram_used", "vram_total", "gtt_used", "gtt_total"}) {
             card(1, 3, 0, 4, 0, 60);
             put("sys/class/drm/card1/device/mem_info_" + f, "what");
-            assertEquals(Optional.empty(), Memory.room(root, true), f);
+            assertEquals(Optional.empty(), MemoryReader.linux(root).room(true), f);
         }
         room(30, 64, false);
     }
@@ -218,7 +223,7 @@ class MemoryTest {
         card(0, 3, 0, 1, 0, 30);
         room(1 + 30, 1 + 30, true);
         put("proc/driver/nvidia/version", "NVRM version");
-        assertEquals(Optional.empty(), Memory.room(root, true));
+        assertEquals(Optional.empty(), MemoryReader.linux(root).room(true));
         room(30, 64, false);
     }
 
@@ -238,11 +243,11 @@ class MemoryTest {
     }
 
     @Test void noMeminfoIsUnknown() throws IOException {
-        assertEquals(Optional.empty(), Memory.room(root, false));
+        assertEquals(Optional.empty(), MemoryReader.linux(root).room(false));
         put("proc/meminfo", "MemTotal: 64 kB\n");   // no MemAvailable
-        assertEquals(Optional.empty(), Memory.room(root, false));
+        assertEquals(Optional.empty(), MemoryReader.linux(root).room(false));
         put("proc/meminfo", "MemTotal: x kB\nMemAvailable: 3 kB\n");
-        assertEquals(Optional.empty(), Memory.room(root, false));
+        assertEquals(Optional.empty(), MemoryReader.linux(root).room(false));
     }
 
     @Test void aCgroupsLimitHoldsAndTheOnesAboveIt() throws IOException {
@@ -282,11 +287,11 @@ class MemoryTest {
         put("proc/self/cgroup", "0::/\n");
         put("sys/fs/cgroup/memory.max", 10 * GB);
         put("sys/fs/cgroup/memory.current", 0);
-        var apu = Memory.room(root, true);
+        var apu = MemoryReader.linux(root).room(true);
         assertEquals(Optional.of(new Memory.Room(64 * GB, 64 * GB, 14 * GB, true)), apu);
         assertEquals(Memory.Answer.JUST, Memory.answer(new Memory.Need(30 * GB, 30 * GB), apu));
         card(0, 1, 4, 16, 0, 60);
-        assertEquals(Optional.of(new Memory.Room(72 * GB, 80 * GB, 22 * GB, true)), sum(Memory.room(root, true)));
+        assertEquals(Optional.of(new Memory.Room(72 * GB, 80 * GB, 22 * GB, true)), sum(MemoryReader.linux(root).room(true)));
         put("sys/fs/cgroup/memory.max", 50 * GB);
         card(0, 3, 0, 4, 0, 30);
         room(34, 34, true);   // the driver's limit is the lower
@@ -296,18 +301,18 @@ class MemoryTest {
         system(20, 64);
         put("proc/spl/kstat/zfs/arcstats", "c_min 4 " + 2 * GB + "\nsize 4 " + 30 * GB + "\n");
         card(0, 3, 0, 4, 0, 60);
-        assertEquals(Optional.of(new Memory.Room(52 * GB, 64 * GB, 24 * GB)), Memory.room(root, true));
+        assertEquals(Optional.of(new Memory.Room(52 * GB, 64 * GB, 24 * GB)), MemoryReader.linux(root).room(true));
         card(0, 1, 0, 16, 0, 60);
-        assertEquals(Optional.of(new Memory.Room(64 * GB, 80 * GB, 36 * GB)), sum(Memory.room(root, true)));
+        assertEquals(Optional.of(new Memory.Room(64 * GB, 80 * GB, 36 * GB)), sum(MemoryReader.linux(root).room(true)));
     }
 
     @Test void whatZfsCachesIsFreeButNotEasily() throws IOException {
         system(20, 64);
         put("proc/spl/kstat/zfs/arcstats", "9 1 0x01 147 39984 1 2\nname  type data\nc_min  4  " + 2 * GB + "\nsize   4  " + 30 * GB + "\n");
-        assertEquals(Optional.of(new Memory.Room(48 * GB, 64 * GB, 20 * GB)), Memory.room(root, false));
+        assertEquals(Optional.of(new Memory.Room(48 * GB, 64 * GB, 20 * GB)), MemoryReader.linux(root).room(false));
         put("proc/meminfo", Files.readString(root.resolve("proc/meminfo")) + "SwapFree:  " + 8 * GB / 1024 + " kB\n");
         put("proc/spl/kstat/zfs/arcstats", "size 4 " + 60 * GB + "\n");
-        assertEquals(Optional.of(new Memory.Room(64 * GB, 64 * GB, 20 * GB)), Memory.room(root, false));   // never more than there is
+        assertEquals(Optional.of(new Memory.Room(64 * GB, 64 * GB, 20 * GB)), MemoryReader.linux(root).room(false));   // never more than there is
         put("proc/spl/kstat/zfs/arcstats", "c_min 4 " + 2 * GB + "\nsize 4 " + GB + "\n");
         room(20, 64, false);   // a cache that hasn't grown to its least has nothing to give, and takes nothing
         put("proc/spl/kstat/zfs/arcstats", "size 4 what\n");
@@ -319,14 +324,14 @@ class MemoryTest {
         var need = new Memory.Need(40 * GB, 40 * GB);
         system(100, 121);
         card(1, 3, 0, 4, 44, 60);
-        assertEquals(Memory.Answer.NOT_NOW, Memory.answer(need, Memory.room(root, true)));
+        assertEquals(Memory.Answer.NOT_NOW, Memory.answer(need, MemoryReader.linux(root).room(true)));
         card(1, 3, 0, 4, 44, 60);   // unloaded 40 GB: the device's free hasn't grown
-        assertEquals(Memory.Answer.NOT_NOW, Memory.answer(need, Memory.room(root, true)));
+        assertEquals(Memory.Answer.NOT_NOW, Memory.answer(need, MemoryReader.linux(root).room(true)));
         card(1, 3, 0, 4, 4, 60);    // the device's has, and the system's hasn't
         system(20, 121);
-        assertEquals(Memory.Answer.NOT_NOW, Memory.answer(need, Memory.room(root, true)));
+        assertEquals(Memory.Answer.NOT_NOW, Memory.answer(need, MemoryReader.linux(root).room(true)));
         system(100, 121);
-        assertEquals(Memory.Answer.FITS, Memory.answer(need, Memory.room(root, true)));
+        assertEquals(Memory.Answer.FITS, Memory.answer(need, MemoryReader.linux(root).room(true)));
     }
 
     /** moon's, 2026-11-30: 16 GB, nearly none of it unused, and 58% that could be. */
@@ -337,7 +342,7 @@ class MemoryTest {
 
     @Test void aMacsSqueezedMemoryIsFreeButNotEasily() {
         long easily = (3878L + 220619 + 13) * 16384, free = 17179869184L / 100 * 58;
-        var room = Memory.mac(moon()::get);
+        var room = mac(moon()::get);
         assertEquals(new Memory.Room(free, 17179869184L, easily), room.orElseThrow());
         long least = easily - (2L << 30);   // an eighth of 16 GB
         assertEquals(Memory.Answer.FITS, Memory.answer(new Memory.Need(least, least), room));
@@ -350,7 +355,7 @@ class MemoryTest {
     @Test void noMoreOfAMacsIsEasyThanFree() {
         var m = moon();
         m.put("vm.page_free_count", 1L << 20);
-        var room = Memory.mac(m::get).orElseThrow();
+        var room = mac(m::get).orElseThrow();
         assertEquals(room.free(), room.easily());
     }
 
@@ -358,7 +363,7 @@ class MemoryTest {
         for (String name : List.of("hw.pagesize", "vm.page_free_count", "vm.page_pageable_external_count", "vm.page_purgeable_count")) {
             var m = moon();
             m.remove(name);
-            var room = Memory.mac(m::get).orElseThrow();
+            var room = mac(m::get).orElseThrow();
             assertEquals(room.free(), room.easily(), name);
         }
     }
@@ -367,15 +372,15 @@ class MemoryTest {
         for (String name : List.of("hw.memsize", "kern.memorystatus_level")) {
             var m = moon();
             m.remove(name);
-            assertTrue(Memory.mac(m::get).isEmpty(), name);
+            assertTrue(mac(m::get).isEmpty(), name);
         }
         var none = moon();
         none.put("hw.memsize", 0L);
-        assertTrue(Memory.mac(none::get).isEmpty());
+        assertTrue(mac(none::get).isEmpty());
         for (long level : new long[]{-1, 101}) {
             var m = moon();
             m.put("kern.memorystatus_level", level);
-            assertTrue(Memory.mac(m::get).isEmpty());
+            assertTrue(mac(m::get).isEmpty());
         }
     }
 
@@ -383,7 +388,7 @@ class MemoryTest {
     @Test void thisMachines() {
         String os = System.getProperty("os.name");
         if (os.startsWith("Windows")) return;
-        var room = Memory.room(false).orElseThrow();
+        var room = MemoryReader.thisMachine().room(false).orElseThrow();
         assertTrue(room.total() >= 1L << 30 && room.free() <= room.total() && room.easily() <= room.free(), room.toString());
         assertTrue(room.free() > 0 && room.easily() > 0, room.toString());
     }

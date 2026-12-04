@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.HfCache;
+import org.liberationdata.fornax.MemoryReader;
 import org.liberationdata.fornax.acestep.AceStepModel;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.PullListener;
@@ -202,7 +203,7 @@ public class CrossBackend {
         if (thisMachine) {
             results.put("backend", backend());
             results.set("machine", JSON.valueToTree(machine()));
-            results.put("memoryMethod", memoryMethod(macOS(), Benchmarks.GpuMemory.counters(Path.of("/sys/class/drm"))));
+            results.put("memoryMethod", memoryMethod(macOS(), Benchmarks.GpuMemory.used(MemoryReader.thisMachine()) != null));
             results.put("command", "./gradlew :fornax-bench:xbench -Pfornax.backend=" + backend() + " --args='run " + dir + "'");
         } else if (Files.exists(file)) {
             JsonNode old = JSON.readTree(file.toFile());
@@ -225,11 +226,11 @@ public class CrossBackend {
      * amdgpu's counters on Linux, and on a machine with neither (an NVIDIA one) that it wasn't, rather than name a
      * method whose figures are all missing.
      */
-    static String memoryMethod(boolean macOS, List<Path> amdgpuCounters) {
+    static String memoryMethod(boolean macOS, boolean amdgpuCounters) {
         if (macOS) return "the workload's JVM under /usr/bin/time -l: the larger of its peak memory footprint (Metal's buffers)"
                 + " and its peak resident set (weights mapped from the file, which Metal reads in place); the whole process,"
                 + " CPU side included";
-        if (amdgpuCounters.isEmpty()) return "not measured: this machine has no amdgpu memory counters";
+        if (!amdgpuCounters) return "not measured: this machine has no amdgpu memory counters";
         return "amdgpu VRAM + GTT in use on the GPU above the level before the workload's JVM started (sysfs, every 50 ms);"
                 + " GPU memory only, the JVM's own heap not included";
     }
@@ -239,8 +240,6 @@ public class CrossBackend {
         Map<String, Object> m = Benchmarks.Machine.describe();
         if (macOS()) {
             m.put("cpu", Benchmarks.Machine.command(List.of("sysctl", "-n", "machdep.cpu.brand_string")));
-            String mem = Benchmarks.Machine.command(List.of("sysctl", "-n", "hw.memsize"));
-            m.put("memoryBytes", mem == null ? null : Long.parseLong(mem));
             m.put("gpu", m.get("cpu") + " (Metal)");
             m.remove("vulkanDriver");
         } else if (!"vulkan".equals(m.get("backend"))) {

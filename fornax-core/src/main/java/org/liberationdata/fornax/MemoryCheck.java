@@ -26,6 +26,9 @@ import java.util.function.LongSupplier;
  * architectures known to have one in every layer: where layers are recurrent or share theirs, the estimate is far too much.
  * They aren't measured odds.
  *
+ * <p>Where the reader says that what is free may read low ({@link Memory.Trust#MAY_READ_LOW}, a Mac's), more than is free
+ * now has a notice, not a refusal: only more than the machine has refuses there.
+ *
  * <p>A graphics card's memory and the system's are added up for a refusal, since what doesn't fit on the card may run
  * from the system's: a model over the card alone has a notice that says so.
  *
@@ -47,17 +50,22 @@ public final class MemoryCheck {
      * @param kvCache about what its context takes, in bytes
      * @param notice told, in a sentence, when it may not fit or that can't be told
      * @throws ModelTooLargeException if the machine can't hold it
-     * @throws NotEnoughMemoryException if it doesn't fit in what is free
+     * @throws NotEnoughMemoryException if it doesn't fit in what is free, where that figure is firm (not on a Mac)
      */
     public static void languageModel(String library, Path gguf, Collection<Path> others, int gpuLayers, LongSupplier kvCache,
                                      Consumer<String> notice) {
+        languageModel(library, gguf, others, gpuLayers, kvCache, notice, MemoryReader.thisMachine());
+    }
+
+    static void languageModel(String library, Path gguf, Collection<Path> others, int gpuLayers, LongSupplier kvCache,
+                              Consumer<String> notice, MemoryReader reader) {
         if (off()) return;
         var gpu = gpu(library);
         long files = sizes(GgufWeights.files(gguf));
         long beside = sizes(others), kv = Math.clamp(kvCache.getAsLong(), 0, 1L << 60);
         var parts = parts(files, beside, kv);
         if (!GgufWeights.kvOfEveryLayer(gguf)) parts = new Parts(parts.words(), 0);
-        check(gguf.getFileName().toString(), need(gguf, gpuLayers, gpu, files, beside, kv), parts, gpu.flatMap(g -> Memory.room(g && gpuLayers != 0)), notice);
+        check(gguf.getFileName().toString(), need(gguf, gpuLayers, gpu, files, beside, kv), parts, gpu.flatMap(g -> reader.room(g && gpuLayers != 0)), notice);
     }
 
     /** What a language model takes. What is loaded with it is wanted on the GPU too, and so is its KV cache. */
@@ -76,9 +84,13 @@ public final class MemoryCheck {
 
     /** Another model's load, of these files, which is never refused: what is in memory at once is for its engine to say. */
     public static void files(String library, String name, Collection<Path> files, Consumer<String> notice) {
+        files(library, name, files, notice, MemoryReader.thisMachine());
+    }
+
+    static void files(String library, String name, Collection<Path> files, Consumer<String> notice, MemoryReader reader) {
         if (off()) return;
         check(name, need(sizes(files)), new Parts("its files: some may be freed or kept off the GPU, and working memory isn't counted", 0),
-                gpu(library).flatMap(Memory::room), notice);
+                gpu(library).flatMap(reader::room), notice);
     }
 
     /** What a language model's figure is made of. */
@@ -121,8 +133,14 @@ public final class MemoryCheck {
         switch (Memory.answer(need, room)) {
             case NEVER -> throw new ModelTooLargeException(name + " needs at least " + gb(need.atLeast()) + " of memory, and this machine has "
                     + gb(room.orElseThrow().total()) + " for it. Try a smaller model or quant");
-            case NOT_NOW -> throw new NotEnoughMemoryException(name + " needs at least " + gb(need.atLeast()) + " of memory, and "
-                    + gb(room.orElseThrow().free()) + " is free now. Close something that uses a lot, or try a smaller model or quant");
+            case NOT_NOW -> {
+                var r = room.orElseThrow();
+                String it = name + " needs at least " + gb(need.atLeast()) + " of memory, and " + gb(r.free());
+                if (r.trust() == Memory.Trust.FIRM)
+                    throw new NotEnoughMemoryException(it + " is free now. Close something that uses a lot, or try a smaller model or quant");
+                notice.accept(it + " reads as free now, but that may read low while a model's file is mapped, so it is loaded anyway."
+                        + " If it fails, close something that uses a lot, or try a smaller model or quant");
+            }
             case JUST -> notice.accept(notice(name, need, parts, room.orElseThrow()));
             case UNKNOWN -> notice.accept("couldn't check whether " + name + " fits in memory: what is free, or what it will run on, isn't known here");
             case FITS -> {}
@@ -130,10 +148,12 @@ public final class MemoryCheck {
     }
 
     /** The most memory a model could have on this machine, on its GPU or not; empty when that can't be read, or the check is off. */
-    public static OptionalLong most() {
+    public static OptionalLong most() { return most(MemoryReader.thisMachine()); }
+
+    static OptionalLong most(MemoryReader reader) {
         if (off()) return OptionalLong.empty();
-        var gpu = Memory.room(true);
-        var cpu = Memory.room(false);
+        var gpu = reader.room(true);
+        var cpu = reader.room(false);
         if (gpu.isEmpty() || cpu.isEmpty()) return OptionalLong.empty();   // beside a GPU whose memory isn't known
         return OptionalLong.of(Math.max(gpu.get().total(), cpu.get().total()));
     }

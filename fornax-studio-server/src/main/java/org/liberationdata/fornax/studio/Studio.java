@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.studio;
 
+import org.liberationdata.fornax.MemoryReader;
 import org.liberationdata.fornax.ModelPool;
 
 import java.io.IOException;
@@ -124,7 +125,21 @@ final class Studio implements AutoCloseable {
                     "stub", stubbed(m.kind()), "license", m.license()));
         }
         return Json.obj("cacheRoot", catalog.root().toString(), "budgetBytes", budgetBytes, "loadedBytes", pool.loadedBytes(),
-                "gpu", Gpu.memory(), "stubs", stubs.stream().map(Enum::name).sorted().toList(), "models", models);
+                "gpu", gpu(MemoryReader.thisMachine()), "stubs", stubs.stream().map(Enum::name).sorted().toList(), "models", models);
+    }
+
+    /**
+     * The GPU memory the whole system is using, where the driver tells it (amdgpu's): VRAM, and GTT, the system memory
+     * the GPU maps, which is most of it on an APU such as Strix Halo. Elsewhere, an empty list. This is every process's
+     * use, not only the studio's: the pool's own estimate is beside it in the status.
+     */
+    static List<Object> gpu(MemoryReader reader) {
+        List<Object> out = new ArrayList<>();
+        for (var c : reader.gpus()) {
+            if (c.vramTotal() == null && c.gttTotal() == null) continue;   // used without a total says nothing to the meter
+            out.add(Json.obj("card", c.card(), "vramUsed", c.vramUsed(), "vramTotal", c.vramTotal(), "gttUsed", c.gttUsed(), "gttTotal", c.gttTotal()));
+        }
+        return out;
     }
 
     @Override public void close() { pool.close(); }
