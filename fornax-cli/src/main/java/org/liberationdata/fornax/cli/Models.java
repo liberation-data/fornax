@@ -14,7 +14,6 @@ import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
-import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
 
@@ -99,7 +98,7 @@ final class Models {
         if (oneFile && isFile(spec)) return;
         var alias = ModelCatalog.byName(spec);
         if (alias.isPresent() && !kinds.contains(alias.get().kind()))
-            throw new Main.Failure(alias.get().id() + " is " + aKind(alias.get().kind()) + "; " + command + " takes "
+            throw new Main.Failure(alias.get().id() + " is " + alias.get().kind().aNoun() + "; " + command + " takes "
                     + kinds(kinds));
     }
 
@@ -127,14 +126,8 @@ final class Models {
         return hub.pull(m, new PullLine(err, terminal));
     }
 
-    /** "a chat model", "an image model". */
-    static String aKind(Kind kind) {
-        String k = kind == Kind.TRANSCRIPTION ? "speech-to-text" : kind.name().toLowerCase(Locale.ROOT);
-        return ("aeiou".indexOf(k.charAt(0)) >= 0 ? "an " : "a ") + k + " model";
-    }
-
     /** "an image model: flux2-klein, qwen-image, qwen-image-edit". */
-    static String kinds(Kind kind) { return aKind(kind) + ": " + ids(kind); }
+    static String kinds(Kind kind) { return kind.aNoun() + ": " + ids(kind); }
 
     /** "a chat model: qwen3-0.6b, qwen3-4b, or a vision model: qwen3-vl-4b, ...", for a command that runs several kinds. */
     static String kinds(java.util.Set<Kind> kinds) {

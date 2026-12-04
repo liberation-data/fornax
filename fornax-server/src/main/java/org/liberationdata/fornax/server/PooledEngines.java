@@ -395,7 +395,7 @@ final class PooledEngines implements Engines {
         if (alias.isPresent() && use != Use.EMBED) {
             ModelSet m = alias.get();
             if (!fits(m.kind(), use))
-                throw ApiError.badRequest(m.id() + " is " + aKind(m.kind()) + "; " + what(use) + " takes " + ids(kindOf(use)), "model");
+                throw ApiError.badRequest(m.id() + " is " + m.kind().aNoun() + "; " + what(use) + " takes " + ids(kindOf(use)), "model");
             if (!served(m))
                 throw ApiError.badRequest(m.id() + " transcribes through llama.cpp, as text without word times, which this server "
                         + "doesn't offer; transcription takes " + ids(kindOf(use)) + " (fornax transcribe --model " + m.id() + " runs it)", "model");
@@ -403,7 +403,7 @@ final class PooledEngines implements Engines {
             return new Found(key(use, m.id()), m.id(), use, fetch ? pull(m) : Map.of(), m);
         }
         if (alias.isPresent())
-            throw ApiError.badRequest(alias.get().id() + " is " + aKind(alias.get().kind()) + "; embeddings take " + EMBEDDING
+            throw ApiError.badRequest(alias.get().id() + " is " + alias.get().kind().aNoun() + "; embeddings take " + EMBEDDING
                     + ", or an embedding GGUF by org/name:TAG or path", "model");
         if (ModelRef.tryParse(ref).isEmpty())
             throw ApiError.noSuchModel("no model " + name + ": name a catalogue alias, an org/name:TAG reference or a path (GET /v1/models lists what is here)");
@@ -539,12 +539,6 @@ final class PooledEngines implements Engines {
             case SPEECH -> "speech";
             case TRANSCRIPTION -> "transcription";
         };
-    }
-
-    /** "a chat model", "an image model". */
-    private static String aKind(Kind kind) {
-        String k = kind == Kind.TRANSCRIPTION ? "speech-to-text" : kind.name().toLowerCase(Locale.ROOT);
-        return ("aeiou".indexOf(k.charAt(0)) >= 0 ? "an " : "a ") + k + " model";
     }
 
     /** The catalogue's ids of a kind (chat's with vision's): "flux2-klein, qwen-image, qwen-image-edit". */

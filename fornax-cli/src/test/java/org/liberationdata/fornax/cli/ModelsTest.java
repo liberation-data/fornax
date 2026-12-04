@@ -76,7 +76,7 @@ class ModelsTest {
         err.reset();
         var image = assertThrows(Main.Failure.class, () -> Models.fetch("flux2-klein", CHAT, "chat", true, hub, ps, false));
         assertTrue(image.getMessage().startsWith("flux2-klein is an image model; chat takes a chat model: qwen3-0.6b"), image.getMessage());
-        assertTrue(image.getMessage().contains(", or a vision model: qwen3-vl-4b"), image.getMessage());
+        assertTrue(image.getMessage().contains(", or a vision-language model: qwen3-vl-4b"), image.getMessage());
         assertEquals("", err.toString(StandardCharsets.UTF_8), "refused before any download");
         var unknown = assertThrows(Main.Failure.class, () -> Models.fetch("what", CHAT, "chat", true, hub, ps, false));
         assertTrue(unknown.getMessage().startsWith("No such file or model: what"), unknown.getMessage());

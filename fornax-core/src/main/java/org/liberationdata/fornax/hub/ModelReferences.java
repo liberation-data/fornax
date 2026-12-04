@@ -7,7 +7,6 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -142,8 +141,7 @@ public final class ModelReferences {
 
     /** "a song model (acestep.cpp)", "an image model (stable-diffusion.cpp)". */
     private static String aKind(ModelSet set) {
-        String kind = set.kind().name().toLowerCase(Locale.ROOT);
-        return ("aeiou".indexOf(kind.charAt(0)) >= 0 ? "an " : "a ") + kind + " model (" + set.engine() + ")";
+        return set.kind().aNoun() + " (" + set.engine() + ")";
     }
 
     private static boolean fits(ModelSet set, Engine engine, String runs) {
