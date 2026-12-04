@@ -35,8 +35,7 @@ class OrtSessionIT {
 
     @BeforeAll
     static void load() {
-        String lib = System.getProperty("fornax.onnxruntime.lib");
-        assumeTrue(lib != null, "no -Pfornax.onnx.library");
+        OrtAvailable.assume();
         ort = Ort.shared();
     }
 

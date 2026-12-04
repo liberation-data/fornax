@@ -78,7 +78,7 @@ configure(subprojects.findAll { !(it.name in pomOnly) }) {
         environment 'FORNAX_TEST_SECRET', 'not a secret'   // what WorkerTest shows a worker isn't given
     }
 
-    if (name != 'fornax-core' && !name.startsWith('fornax-natives-')) dependencies { api project(':fornax-core') }
+    if (name != 'fornax-core' && !name.startsWith('fornax-natives-') && !name.startsWith('fornax-onnxruntime-')) dependencies { api project(':fornax-core') }
 
     tasks.withType(Jar).configureEach {
         manifest { attributes 'Implementation-Title': project.name, 'Implementation-Version': project.version }
@@ -100,10 +100,10 @@ ext.published = [
     'fornax-server' : 'Fornax server: an OpenAI-compatible HTTP API (chat, embeddings, images, speech, transcription) over the Fornax engines, JDK only',
     'fornax-cli'    : 'Fornax CLI: the fornax command (chat, image, song, speak, transcribe, see, pull, server), runnable with JBang: jbang fornax@fornax4j',
 ]
-configure(subprojects.findAll { published.containsKey(it.name) || it.name.startsWith('fornax-natives') || it.name == 'fornax-bom' }) { p ->
+configure(subprojects.findAll { published.containsKey(it.name) || it.name.startsWith('fornax-natives') || it.name.startsWith('fornax-onnxruntime-') || it.name == 'fornax-bom' }) { p ->
     if (p.name in pomOnly) apply plugin: 'java-platform'  // before the publishing plugin's configure below
     apply plugin: 'com.vanniktech.maven.publish'
-    def natives = p.name.startsWith('fornax-natives-')
+    def natives = p.name.startsWith('fornax-natives-') || p.name.startsWith('fornax-onnxruntime-')
     mavenPublishing {
         configure(p.name in pomOnly ? new JavaPlatform()
                 : natives ? new JavaLibrary(new JavadocJar.Empty(), new SourcesJar.Empty())
@@ -115,6 +115,8 @@ configure(subprojects.findAll { published.containsKey(it.name) || it.name.starts
             name = p.name
             description = p.name == 'fornax-bom' ? 'Fornax BOM: the versions of every Fornax module and natives jar of this release'
                     : p.name == 'fornax-natives' ? "Fornax natives for the host: Maven picks this OS and arch's natives jar"
+                    : p.name.startsWith('fornax-onnxruntime-') ? "ONNX Runtime ${gradle.onnxruntime.getProperty('version')} for ${p.name - 'fornax-onnxruntime-'}, for fornax-onnx" +
+                    (gradle.onnxruntimeSource == 'build' ? ', built from source without telemetry' : ", Microsoft's build")
                     : natives ? "Fornax's native engine libraries for ${p.name - 'fornax-natives-'}: llama.cpp, " +
                     'stable-diffusion.cpp, acestep.cpp, yue2.cpp, whisper.cpp and stems.cpp, each built into one self-contained library' : published[p.name]
             if (p.name == 'fornax-natives') withXml { p.nativesProfiles(asNode()) }
@@ -148,6 +150,63 @@ configure(subprojects.findAll { published.containsKey(it.name) || it.name.starts
 // A natives jar: build/native/<dir>/*.so or *.dylib under org/fornax4j/natives/<os>-<arch>-<backend>/, where
 // NativeLibrary finds them on the classpath (see BundledNatives). settings.gradle includes one per built platform.
 def engineLibraries = ['fornax_llama', 'fornax_tts', 'stable-diffusion', 'fornax_acestep', 'fornax_yue2', 'fornax_whisper', 'fornax_demucs']
+// ONNX Runtime's natives jars (settings.gradle): the library under org/fornax4j/natives/<os>-<arch>/, and its licence,
+// third-party notices and where it came from under META-INF/onnxruntime/.
+configure(subprojects.findAll { it.name.startsWith('fornax-onnxruntime-') }) { p ->
+    def platform = p.name - 'fornax-onnxruntime-'
+    def ort = gradle.onnxruntime
+    def libExt = platform.startsWith('macos-') ? 'dylib' : 'so'
+    def libFile = "libonnxruntime.$libExt"
+    def notes = 'META-INF/onnxruntime'
+    tasks.named('jar', Jar) {
+        manifest { attributes 'Automatic-Module-Name': "org.fornax4j.onnxruntime.${platform.replace('-', '_')}" }
+        from(rootProject.file('native/onnxruntime/LICENSE')) { into notes }
+    }
+    if (gradle.onnxruntimeSource == 'build') {
+        // the onnxruntime workflow leaves the library, ThirdPartyNotices.txt and SOURCE.txt (repository, commit, flags)
+        def dir = gradle.onnxruntimeDirs[platform]
+        tasks.named('jar', Jar) {
+            from(dir) { include libFile; into "org/fornax4j/natives/$platform" }
+            from(dir) { include 'ThirdPartyNotices.txt', 'SOURCE.txt'; into notes }
+            doFirst {
+                ['SOURCE.txt', libFile].each { if (!new File(dir, it).isFile()) throw new GradleException("$platform: no $it in $dir") }
+                def source = new File(dir, 'SOURCE.txt').text
+                if (!source.contains(ort.getProperty('source.commit'))) throw new GradleException("$platform: $dir wasn't built at ${ort.getProperty('source.commit')}")
+            }
+        }
+    } else {
+        // Microsoft's jar from Maven Central, checked against its pinned sha256 before anything is taken from it
+        def ortPlatform = [ 'linux-x86_64': 'linux-x64', 'linux-aarch64': 'linux-aarch64', 'macos-aarch64': 'osx-aarch64' ][platform]
+        configurations { microsoftOrt { transitive = false } }
+        dependencies { microsoftOrt ort.getProperty('microsoft.coordinates') }
+        def source = layout.buildDirectory.file('onnxruntime/SOURCE.txt')
+        def describe = tasks.register('describeOnnxRuntime') {
+            outputs.file(source)
+            doLast {
+                source.get().asFile.text = "ONNX Runtime ${ort.getProperty('version')}: Microsoft's build, from " +
+                        "${ort.getProperty('microsoft.coordinates')} (sha256 ${ort.getProperty('microsoft.sha256')}).\n" +
+                        "Telemetry is on in this build unless ORT_DISABLE_TELEMETRY is set before it loads; fornax-onnx sets it.\n"
+            }
+        }
+        tasks.named('jar', Jar) {
+            dependsOn describe
+            inputs.files(configurations.microsoftOrt)
+            doFirst {
+                def jar = configurations.microsoftOrt.singleFile
+                def sha = java.security.MessageDigest.getInstance('SHA-256').digest(jar.bytes).encodeHex().toString()
+                if (sha != ort.getProperty('microsoft.sha256')) throw new GradleException("$jar has sha256 $sha, not the pinned ${ort.getProperty('microsoft.sha256')}")
+            }
+            from({ zipTree(configurations.microsoftOrt.singleFile) }) {
+                include "ai/onnxruntime/native/$ortPlatform/$libFile"
+                eachFile { it.path = "org/fornax4j/natives/$platform/$libFile" }
+                includeEmptyDirs = false
+            }
+            from({ zipTree(configurations.microsoftOrt.singleFile) }) { include 'ThirdPartyNotices.txt'; into notes }
+            from(source) { into notes }
+        }
+    }
+}
+
 configure(subprojects.findAll { it.name.startsWith('fornax-natives-') }) { p ->
     def platform = p.name - 'fornax-natives-'
     def libs = gradle.nativesDirs[platform]  // from settings.gradle, which maps macos-aarch64 to build.sh's arm64 dir
@@ -289,7 +348,14 @@ project(':fornax-onnx') {
     tasks.withType(Test).configureEach {
         def cli = gradle.startParameter.projectProperties
         if (cli.containsKey('fornax.onnx.library')) systemProperty 'fornax.onnxruntime.lib', cli['fornax.onnx.library']
+        if (cli.containsKey('fornax.onnx.require')) systemProperty 'fornax.onnx.require', cli['fornax.onnx.require']
         environment 'ORT_DISABLE_TELEMETRY', '1'   // for ORT's own Java API in the tests too, which Fornax doesn't load
+    }
+    // With an ONNX Runtime natives jar for this machine in the build, the tests find the library there, as users will.
+    def hostOs = System.getProperty('os.name').toLowerCase().contains('mac') ? 'macos' : 'linux'
+    def hostArch = System.getProperty('os.arch') in ['amd64', 'x86_64'] ? 'x86_64' : 'aarch64'
+    if (findProject(":fornax-onnxruntime-$hostOs-$hostArch")) {
+        dependencies { testRuntimeOnly project(":fornax-onnxruntime-$hostOs-$hostArch") }
     }
 }
 

@@ -1,0 +1,159 @@
+# ONNX Runtime for fornax-onnx, built from source without telemetry: one library per platform, packed into the natives
+# jars org.fornax4j:fornax-onnxruntime-<os>-<arch>. The source and its commit are pinned in
+# native/onnxruntime/onnxruntime.properties (Intel's fork, which carries Microsoft's history: the commit is the one
+# Microsoft's 1.29.0 jar names). Microsoft's own builds have telemetry on by default; these are built with
+# --no_telemetry, and each library is checked for the telemetry uploader before it is kept.
+#
+# It runs when its inputs change, and by hand. The release takes its libraries from here (see RELEASING.md).
+name: ONNX Runtime
+
+on:
+  workflow_dispatch:
+  workflow_call:
+  pull_request:
+    paths:
+      - native/onnxruntime/**
+      - .github/workflows/onnxruntime.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x86_64, runner: ubuntu-24.04, file: libonnxruntime.so }
+          - { platform: linux-aarch64, runner: ubuntu-24.04-arm, file: libonnxruntime.so }
+          - { platform: macos-aarch64, runner: macos-15, file: libonnxruntime.dylib }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Read the pins
+        id: pin
+        run: |
+          get() { grep -E "^$1=" native/onnxruntime/onnxruntime.properties | cut -d= -f2-; }
+          echo "repository=$(get source.repository)" >> "$GITHUB_OUTPUT"
+          echo "commit=$(get source.commit)" >> "$GITHUB_OUTPUT"
+          echo "version=$(get version)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the library
+        id: cache
+        uses: actions/cache@v6
+        with:
+          path: out
+          key: onnxruntime-${{ matrix.platform }}-${{ steps.pin.outputs.commit }}-${{ hashFiles('.github/workflows/onnxruntime.yml') }}
+
+      - name: Fetch the source at the pinned commit
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          REPOSITORY: ${{ steps.pin.outputs.repository }}
+          COMMIT: ${{ steps.pin.outputs.commit }}
+        run: |
+          git init -q ort && cd ort
+          git remote add origin "$REPOSITORY"
+          git fetch -q --depth 1 origin "$COMMIT"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$COMMIT"
+          git submodule update -q --init --depth 1 cmake/external/onnx
+
+      - name: Build tools
+        if: steps.cache.outputs.cache-hit != 'true'
+        # in a venv: Homebrew's Python (and Ubuntu's) won't install into the system's, nor with --user (PEP 668)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/pip" install -q 'cmake>=3.28,<4' ninja
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
+
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        working-directory: ort
+        run: |
+          FLAGS="--config Release --build_shared_lib --parallel --no_telemetry --skip_tests --skip_submodule_sync --compile_no_warning_as_error --cmake_generator Ninja"
+          if [ "$RUNNER_OS" = macOS ]; then
+            FLAGS="$FLAGS --use_coreml --osx_arch arm64 --apple_deploy_target 13.3"
+          fi
+          echo "$FLAGS" > ../flags.txt
+          python3 tools/ci_build/build.py --build_dir build $FLAGS
+
+      - name: Keep the library, its notices and where it came from
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          REPOSITORY: ${{ steps.pin.outputs.repository }}
+          COMMIT: ${{ steps.pin.outputs.commit }}
+          VERSION: ${{ steps.pin.outputs.version }}
+          FILE: ${{ matrix.file }}
+        run: |
+          mkdir -p out
+          lib=$(ls -1 ort/build/Release/libonnxruntime.so.[0-9]* ort/build/Release/libonnxruntime.[0-9]*.dylib 2>/dev/null | sort | tail -1)
+          test -n "$lib"
+          cp -L "$lib" "out/$FILE"
+          if [ "$RUNNER_OS" = macOS ]; then strip -x "out/$FILE"; else strip --strip-unneeded "out/$FILE"; fi
+          cp ort/ThirdPartyNotices.txt out/
+          {
+            echo "ONNX Runtime $VERSION, built from source without telemetry."
+            echo "repository: $REPOSITORY"
+            echo "commit: $COMMIT"
+            echo "flags: $(cat flags.txt)"
+            echo "runner: $ImageOS $ImageVersion $(uname -m)"
+            echo "built: $(date -u +%Y-%m-%dT%H:%M:%SZ) by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } > out/SOURCE.txt
+
+      - name: Check it has no telemetry, and has the C API
+        env:
+          FILE: ${{ matrix.file }}
+        run: |
+          if strings "out/$FILE" | grep -E 'OneCollector|events\.data\.microsoft\.com|libcurl'; then
+            echo "::error::the library has telemetry or libcurl in it"; exit 1
+          fi
+          # a stripped Linux library has only its dynamic symbols, which are what dlopen sees
+          if [ "$RUNNER_OS" = macOS ]; then nm -g "out/$FILE"; else nm -D --defined-only "out/$FILE"; fi | grep -q 'OrtGetApiBase'
+          (cd out && shasum -a 256 "$FILE" | tee -a SOURCE.txt)
+          ls -l out
+          cat out/SOURCE.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: onnxruntime-${{ matrix.platform }}
+          path: out
+          if-no-files-found: error
+
+  jars:
+    name: Natives jars, and the binding's tests on them
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v6
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: onnxruntime-*
+          path: build/onnxruntime-artifacts
+      - name: Into build/onnxruntime/<platform>
+        run: |
+          for d in build/onnxruntime-artifacts/onnxruntime-*; do
+            p=${d##*/onnxruntime-}; mkdir -p build/onnxruntime/$p; cp "$d"/* build/onnxruntime/$p/
+          done
+          ls -lR build/onnxruntime
+      - name: Build the jars, and test fornax-onnx with this machine's
+        # the tests that need a model skip here: the binding, the scan, the breaker and isolation run
+        run: ./gradlew --no-daemon :fornax-onnxruntime-linux-x86_64:jar :fornax-onnxruntime-linux-aarch64:jar :fornax-onnxruntime-macos-aarch64:jar :fornax-onnx:test -Pfornax.onnx.require=true
+      - name: What the jars hold
+        run: for j in build/fornax-onnxruntime/*/build/libs/*.jar; do echo "== $j ($(stat -c %s "$j") bytes)"; unzip -l "$j"; done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: fornax-onnxruntime-jars
+          path: build/fornax-onnxruntime/*/build/libs/*.jar
+          if-no-files-found: error

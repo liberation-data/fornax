@@ -28,7 +28,8 @@ import java.util.jar.JarEntry;
  * <p>A natives jar holds its libraries under {@code org/fornax4j/natives/<os>-<arch>-<backend>/}, for example
  * {@code org/fornax4j/natives/linux-x86_64-vulkan/libfornax_llama.so}. When jars for several backends are on the
  * classpath, the one named by {@code -Dfornax.backend} or {@code FORNAX_BACKEND} is used, else the first of
- * {@link #BACKENDS}. Libraries are extracted to {@code <cache>/<fornax version>/<os>-<arch>-<backend>/}, where
+ * {@link #BACKENDS}. A library with one build for every backend (ONNX Runtime's) is under
+ * {@code org/fornax4j/natives/<os>-<arch>/} instead ({@link #directory}). Libraries are extracted to {@code <cache>/<fornax version>/<os>-<arch>-<backend>/}, where
  * {@code <cache>} is {@code -Dfornax.cache.dir} or {@code FORNAX_CACHE_DIR}, else the platform's user cache directory
  * ({@code ~/Library/Caches/fornax} on macOS, {@code $XDG_CACHE_HOME/fornax} or {@code ~/.cache/fornax} elsewhere).
  */
@@ -45,10 +46,8 @@ final class BundledNatives {
         ClassLoader loader = loader();
         String file = System.mapLibraryName(name);
         String platform = platform(System.getProperty("os.name"), System.getProperty("os.arch"));
-        List<String> available = available(loader, platform, file);
-        if (available.isEmpty()) return Optional.empty();
-        String backend = choose(available, requestedBackend(), file);
-        String dir = platform + "-" + backend;
+        String dir = directory(loader, platform, file, requestedBackend());
+        if (dir == null) return Optional.empty();
         try {
             // whoever can write to the directories above could put another in this one's place
             Path root = cacheRoot();
@@ -77,6 +76,18 @@ final class BundledNatives {
             default -> a;
         };
         return os + "-" + arch;
+    }
+
+    /**
+     * The directory under {@link #ROOT} to load {@code file} from, or null if no natives jar has it. A library built per
+     * backend is chosen from those ({@link #choose}). One with a single build for every backend (ONNX Runtime's) is
+     * under {@code <os>-<arch>/} with no backend, and is used whatever backend is asked for the others, but only when
+     * there is no per-backend build of it.
+     */
+    static String directory(ClassLoader loader, String platform, String file, String requested) {
+        List<String> available = available(loader, platform, file);
+        if (!available.isEmpty()) return platform + "-" + choose(available, requested, file);
+        return loader.getResource(ROOT + platform + "/" + file) != null ? platform : null;
     }
 
     /** The backends whose build of {@code file} is on the classpath for {@code platform}, in order of preference. */

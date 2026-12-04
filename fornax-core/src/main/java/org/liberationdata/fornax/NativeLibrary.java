@@ -75,13 +75,23 @@ public final class NativeLibrary {
 
     public static NativeLibrary load(String name) {
         Tunables.apply();
-        String file = System.mapLibraryName(name);
+        return open(name, find(name));
+    }
+
+    /**
+     * The file of library {@code name}, wherever {@link #load} would take it from: {@link #locate}'s places first, then
+     * a natives jar on the classpath, extracted to the cache. For a library loaded some other way than {@link #load}
+     * (ONNX Runtime's): call {@link #applyTunables} before opening it.
+     *
+     * @throws UnsatisfiedLinkError if it is nowhere, saying where it was looked for
+     */
+    public static Path find(String name) {
         Optional<Path> found = locate(name);
-        if (found.isPresent()) return open(name, found.get());
+        if (found.isPresent()) return found.get();
         Optional<Path> bundled = BundledNatives.find(name);
-        if (bundled.isPresent()) return open(name, bundled.get());
-        throw new UnsatisfiedLinkError(notFound(name, file, searchDirs(), BundledNatives.platform(System.getProperty("os.name"),
-                System.getProperty("os.arch"))));
+        if (bundled.isPresent()) return bundled.get();
+        throw new UnsatisfiedLinkError(notFound(name, System.mapLibraryName(name), searchDirs(),
+                BundledNatives.platform(System.getProperty("os.name"), System.getProperty("os.arch"))));
     }
 
     /**

@@ -19,6 +19,7 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -51,6 +52,32 @@ class BundledNativesTest {
             assertEquals(List.of("hip"), BundledNatives.available(loader, "linux-x86_64", "libstable-diffusion.so"));
             assertEquals(List.of(), BundledNatives.available(loader, "linux-x86_64", "libfornax_yue2.so"));
             assertEquals(List.of(), BundledNatives.available(loader, "macos-aarch64", "libfornax_llama.so"));
+        }
+    }
+
+    /** A library with one build for every backend (ONNX Runtime's) lives under {@code <os>-<arch>/}, with no backend. */
+    @Test
+    void findsALibraryThatHasNoBackend() throws IOException {
+        try (var loader = loader(jar("onnxruntime.jar", Map.of(
+                "org/fornax4j/natives/linux-x86_64/libonnxruntime.so", "ort",
+                "org/fornax4j/natives/linux-x86_64-vulkan/libfornax_llama.so", "vulkan")))) {
+            assertEquals("linux-x86_64", BundledNatives.directory(loader, "linux-x86_64", "libonnxruntime.so", null));
+            // a backend asked for the engines that have one doesn't stop it being found
+            assertEquals("linux-x86_64", BundledNatives.directory(loader, "linux-x86_64", "libonnxruntime.so", "vulkan"));
+            assertEquals("linux-x86_64-vulkan", BundledNatives.directory(loader, "linux-x86_64", "libfornax_llama.so", "vulkan"));
+            assertNull(BundledNatives.directory(loader, "macos-aarch64", "libonnxruntime.so", null));
+            assertNull(BundledNatives.directory(loader, "linux-x86_64", "libfornax_yue2.so", null));
+        }
+    }
+
+    /** Where a library has builds per backend, those are what's chosen from, as before. */
+    @Test
+    void backendBuildsAreChosenFromEvenWithOneWithout() throws IOException {
+        try (var loader = loader(jar("both.jar", Map.of(
+                "org/fornax4j/natives/linux-x86_64/libx.so", "plain",
+                "org/fornax4j/natives/linux-x86_64-cpu/libx.so", "cpu")))) {
+            assertEquals("linux-x86_64-cpu", BundledNatives.directory(loader, "linux-x86_64", "libx.so", null));
+            assertThrows(UnsatisfiedLinkError.class, () -> BundledNatives.directory(loader, "linux-x86_64", "libx.so", "metal"));
         }
     }
 

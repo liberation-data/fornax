@@ -32,7 +32,7 @@ class OnnxModelIT {
 
     @BeforeAll
     static void library() {
-        assumeTrue(System.getProperty("fornax.onnxruntime.lib") != null, "no -Pfornax.onnx.library");
+        OrtAvailable.assume();
     }
 
     static String sha256(byte[] b) throws Exception {
