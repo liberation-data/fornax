@@ -167,6 +167,13 @@ class VisionTest {
         assertThrows(IndexOutOfBoundsException.class, () -> m.get(0, 2));
     }
 
+    /** A BitSet counts its pixels in an int: a mask with more would read (0, 65536) as (0, 0), its index wrapped. */
+    @Test
+    void aMaskHasNoMorePixelsThanAnIntCounts() {
+        assertThrows(IllegalArgumentException.class, () -> new Mask(65536, 65537, new BitSet()));
+        assertEquals(0, new Mask(46340, 46340, new BitSet()).count());   // 2,147,395,600 pixels: just fits
+    }
+
     @Test
     void aMaskIsACopy() {
         var bits = new BitSet();

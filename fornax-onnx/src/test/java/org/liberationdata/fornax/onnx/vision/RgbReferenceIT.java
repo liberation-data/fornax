@@ -11,8 +11,9 @@ import org.junit.jupiter.api.Test;
 
 /**
  * {@link Rgb}'s resize and normalisation against Hugging Face's GroundingDinoImageProcessor (transformers 4.57.3,
- * Pillow 12.3), on images and reference tensors in the directory {@code -Pfornax.vision.ref} names; skips without it.
- * The images there are aerial photos that stay on the machine they were made on, so this test has no data of its own.
+ * Pillow 12.3): the reference tensors are in the directory {@code -Pfornax.vision.ref} names, each image beside that
+ * directory, in its parent; skips without it. The images are aerial photos that stay on the machine they were made
+ * on, so this test has no data of its own.
  */
 class RgbReferenceIT {
 
@@ -20,7 +21,7 @@ class RgbReferenceIT {
     void groundingDinoPixelsMatchHuggingFaces() throws Exception {
         String dir = System.getProperty("fornax.vision.ref");
         assumeTrue(dir != null, "no -Pfornax.vision.ref");
-        Path ref = Path.of(dir);
+        Path ref = Path.of(dir).toAbsolutePath();   // a bare name has no parent of its own
         int checked = 0;
         try (var files = Files.list(ref)) {
             for (Path f : files.filter(p -> p.toString().endsWith(".gdino.pixels.f32")).toList()) {
