@@ -16,6 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /**
  * Each kind of machine, from made-up readings to what the check does with them: Linux with a card of its own, Linux with
@@ -97,6 +98,17 @@ class MemoryReaderTest {
         var reader = new MemoryReader(SystemReader.UNKNOWN, GpuReader.UNKNOWN);
         assertEquals(Optional.empty(), reader.room(true));
         assertEquals(Optional.empty(), reader.room(false));
+        assertEquals(OptionalLong.empty(), reader.installed());
+        load(reader, 1000, 1000);
+        assertTrue(said.get(0).startsWith("couldn't check whether m.gguf fits"), said.get(0));
+        assertEquals(OptionalLong.empty(), MemoryCheck.most(reader));
+    }
+
+    /** A Mac's reader where sysctlbyname can't be called (any machine but a Mac): it reads nothing, and refuses nothing. */
+    @Test void aMacsReaderWithoutSysctlReadsNothing() {
+        assumeFalse(System.getProperty("os.name").startsWith("Mac"));
+        var reader = MemoryReader.of("Mac OS X", root);
+        assertEquals(Optional.empty(), reader.room(true));
         assertEquals(OptionalLong.empty(), reader.installed());
         load(reader, 1000, 1000);
         assertTrue(said.get(0).startsWith("couldn't check whether m.gguf fits"), said.get(0));
