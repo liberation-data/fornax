@@ -69,6 +69,23 @@ class ChatRequestTest {
         assertNull(get(engine("{" + MSG + "}"), "enable_thinking"));
     }
 
+    /**
+     * reasoning_effort "none" or "minimal" turns thinking off when the request has no enable_thinking of its own, for an
+     * OpenAI client that can't send one; the effort still goes to the template, and other efforts leave thinking alone.
+     */
+    @Test void anEffortOfNoneOrMinimalTurnsThinkingOff() {
+        for (String effort : List.of("none", "minimal")) {
+            Object e = engine("{" + MSG + ", \"reasoning_effort\": \"" + effort + "\"}");
+            assertEquals(false, get(e, "enable_thinking"), effort);
+            assertEquals(effort, get(e, "reasoning_effort"), effort);
+            assertEquals(true, get(engine("{" + MSG + ", \"reasoning_effort\": \"" + effort + "\", \"enable_thinking\": true}"), "enable_thinking"));
+            assertEquals(true, get(engine("{" + MSG + ", \"reasoning_effort\": \"" + effort + "\", \"chat_template_kwargs\": {\"enable_thinking\": true}}"),
+                    "enable_thinking"));
+        }
+        for (String effort : List.of("low", "medium", "high"))
+            assertNull(get(engine("{" + MSG + ", \"reasoning_effort\": \"" + effort + "\"}"), "enable_thinking"), effort);
+    }
+
     @Test void templateVariablesAndReasoningEffortGoToTheTemplate() {
         Object e = engine("{" + MSG + ", \"chat_template_kwargs\": {\"enable_thinking\": false, \"style\": \"terse\"}, \"reasoning_effort\": \"low\"}");
         assertEquals("terse", get(e, "chat_template_kwargs", "style"));

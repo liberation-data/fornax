@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `fornax server` (and jitllm's `chatJson`): `reasoning_effort` `"none"` or `"minimal"` turns thinking off, as
+  `enable_thinking: false` does, when the request has no `enable_thinking` of its own (which still wins). For OpenAI
+  clients that can't send `enable_thinking` (#311). The server now takes `"none"` as an effort.
 - `LlamaModel.cancel()` and `close()` stop an embed or rerank within the batch being computed on CPU, through
   llama.cpp's abort callback, instead of after it: one batch can be a whole call and take seconds (#308). On a GPU a
   batch still runs to its end, which is quick. `fornax_llama_cancel` in the native shim.

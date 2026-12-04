@@ -53,12 +53,15 @@ final class ChatJson {
     }
 
     private static final Set<String> ROLES = Set.of("system", "developer", "user", "assistant");
+    /** OpenAI's reasoning efforts that mean "don't reason", as fornax-server reads them too. */
+    private static final Set<String> NO_THINKING = Set.of("none", "minimal");
 
     /**
      * An OpenAI chat completions request's messages and sampling, as fornax-server passes it on; what jitllm can't do
      * is refused. {@code min_p} and {@code top_k} are ignored: jitllm samples with temperature and top-p only. Of
      * {@code chat_template_kwargs} only {@code enable_thinking} is read (the request's own {@code enable_thinking}
-     * wins); its other variables and {@code reasoning_effort} are ignored. Without
+     * wins); its other variables are ignored. {@code reasoning_effort} "none" or "minimal" turns thinking off when
+     * neither gives {@code enable_thinking}, for an OpenAI client that can't send it; its other values are ignored. Without
      * {@code max_tokens} (or with 0 or less) a reply runs to the end of its turn or a full context, as with llama.cpp.
      */
     static Request parse(String json) {
@@ -87,6 +90,7 @@ final class ChatJson {
         Object max = req.get("max_completion_tokens") != null ? req.get("max_completion_tokens") : req.get("max_tokens");
         Object thinking = req.get("enable_thinking");   // the request's own wins, as LlamaModel.chatJson has it
         if (thinking == null) thinking = Json.get(req.get("chat_template_kwargs"), "enable_thinking");
+        if (!(thinking instanceof Boolean) && req.get("reasoning_effort") instanceof String effort && NO_THINKING.contains(effort)) thinking = false;
         return new Request(messages,
                 max == null ? Integer.MAX_VALUE : clamp(number(max, "max_tokens")),   // 0 or less: none, as llama.cpp
                 req.get("temperature") == null ? Options.DEFAULT.temperature() : number(req.get("temperature"), "temperature").floatValue(),
