@@ -243,6 +243,8 @@ jobs:
 
   # ONNX Runtime for fornax-onnx's natives jars: the workflow of its own, called here (cached by its commit).
   onnxruntime:
+    # After the version job, like the natives, so a release that fails its checks there builds nothing.
+    needs: version
     uses: ./.github/workflows/onnxruntime.yml
 
   publish:
