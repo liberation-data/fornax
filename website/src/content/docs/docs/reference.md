@@ -159,7 +159,7 @@ Package `org.liberationdata.fornax.demucs`. See [Stem separation](/docs/guides/s
 |---|---|
 | `DemucsModel` | an HTDemucs model: `new DemucsModel(Weights)`, `(path)` or `(path, gpu, cpuThreads)`; a path or model reference |
 | `separate(audio[, options][, progress])` | `Stems` from `Audio` at any rate, at its rate and length |
-| `separateAsync(audio[, options, progress])`, `cancel()` | the same on the model's own thread, as a `CompletableFuture`; `cancel()` stops it between segments (it throws `CancellationException`) |
+| `separateAsync(audio[, options, progress])`, `cancel()` | the same on the model's own thread, as a `CompletableFuture`; `cancel()` stops it between segments, within one on the CPU (it throws `CancellationException`) |
 | `name()`, `backend()`, `sources()`, `sampleRate()` | the checkpoint, the ggml backend, the stem names in order, and the model's own rate (44100) |
 | `DemucsModel.Weights` | the models Fornax4j knows by name: `HTDEMUCS`, `HTDEMUCS_F16`, `HTDEMUCS_6S`, `HTDEMUCS_FT`; `named(...)`, `path()`, `downloaded()` |
 | `DemucsModel.Options` | `shifts`, `overlap`, `seed`; `DEFAULT` and a `with...` for each |

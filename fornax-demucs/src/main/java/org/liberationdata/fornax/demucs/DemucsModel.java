@@ -168,8 +168,8 @@ public final class DemucsModel implements AutoCloseable {
 
     /**
      * Stops the separation in progress, from any thread: on a GPU before the next segment (about 7.8 s of audio),
-     * on the CPU within the segment being computed. That call throws a {@link CancellationException}. A call that hasn't started isn't affected: cancel its
-     * future instead.
+     * on the CPU within the segment being computed. That call throws a {@link CancellationException}. A call that
+     * hasn't started isn't affected: cancel its future instead.
      */
     public void cancel() { engine.cancel(); }
 

@@ -13,7 +13,8 @@
 # Env: FORNAX_MAC_LOCK_WAIT, how long to wait for the Mac's ~/.local/bin/heavy-lock, where installed (seconds; empty:
 # forever). The copy below happens before the lock is taken, so two runs at once need different FORNAX_MAC_DIRs.
 # Env: FORNAX_MAC_TIMEOUT, a hard limit in seconds on the build and tests once the lock is held (empty: none), so a run
-# that hangs (a GPU deadlock) can't hold a shared Mac's lock for long; it ends with timeout's status, 124.
+# that hangs (a GPU deadlock) can't hold a shared Mac's lock for long; it ends with timeout's status, 124 (137 when it
+# had to be killed 30 s later).
 # Env: FORNAX_MAC_DIR, the checkout's folder on the Mac (default ~/fornax-test/src). The engine sources and the native build
 # stay there between runs, so only the first run builds everything.
 set -euo pipefail
@@ -21,6 +22,8 @@ set -euo pipefail
 usage='usage: scripts/test-on-mac.sh <host> [gradle args...]'
 HOST=${1:?$usage}; shift
 case $HOST in -*) echo "$usage" >&2; exit 1;; esac  # -h, --help, or an ssh option where the host should be
+# Checked here: timeout's own exit status for a bad interval, 125, would read below as heavy-lock's gave-up-waiting.
+[[ ${FORNAX_MAC_TIMEOUT:-} =~ ^[0-9]*$ ]] || { echo "FORNAX_MAC_TIMEOUT is in whole seconds: $FORNAX_MAC_TIMEOUT" >&2; exit 1; }
 DIR=${FORNAX_MAC_DIR:-fornax-test/src}
 RDIR=$(printf '%q' "${DIR#\~/}")  # for the remote shell: a path with spaces works; ~/x is taken from the home folder
 ROOT=$(cd "$(dirname "$0")/.." && pwd)

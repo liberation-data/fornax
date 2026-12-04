@@ -20,8 +20,8 @@ abort callback commits only the first two command buffers outside capture mode, 
  // *before* it, not with silence, and matching that is what makes the outputs line up.
  std::vector<float> HTDemucs::separate(const float* mix_in, int len, const SeparateOptions& opt) const {
      const Impl& P = *p_;
-+    // fornax: the backend asks should_cancel while a chunk's graph runs (CPU between nodes, Metal between command
-+    // buffers), not only between chunks, which take seconds each; an aborted chunk is then a cancel.
++    // fornax: a backend that offers an abort callback (the CPU's, between nodes; no GPU backend's) asks should_cancel
++    // while a chunk's graph runs, not only between chunks, which take seconds each; an aborted chunk is then a cancel.
 +    struct AbortScope {
 +        ggml_backend_set_abort_callback_t set = nullptr;
 +        ggml_backend_t backend;
