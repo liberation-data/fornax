@@ -569,16 +569,19 @@ class ModelThreadTest {
     @Test void cancelStopsEveryRunningCallAndCloseWaitsForThemAll() throws Exception {
         AtomicInteger destroyed = new AtomicInteger();
         ModelThread t = new ModelThread("lanes", 3, destroyed::incrementAndGet);
+        // Each call counts a latch down once, on its first token, so all are running when cancel and close stop them.
+        // Counting every token let one call open a latch while another was still queued: cancel leaves a queued call
+        // to run, and close rightly cancels one, so either could look like a call they failed to stop.
         CountDownLatch going = new CountDownLatch(3);
         List<CompletableFuture<Integer>> fs = new ArrayList<>();
-        for (int i = 0; i < 3; i++) fs.add(t.submit(c -> generate(c, 100_000, x -> going.countDown())));
+        for (int i = 0; i < 3; i++) fs.add(t.submit(c -> generate(c, 100_000, x -> { if (x.equals("t0")) going.countDown(); })));
         assertTrue(going.await(5, TimeUnit.SECONDS));
         t.cancel();
         for (var f : fs) assertTrue(f.get(5, TimeUnit.SECONDS) < 100_000, "each running call stopped");
         CountDownLatch again = new CountDownLatch(2);
         AtomicInteger returned = new AtomicInteger();
         for (int i = 0; i < 2; i++)
-            t.submit(c -> { generate(c, 100_000, x -> again.countDown()); return returned.incrementAndGet(); });
+            t.submit(c -> { generate(c, 100_000, x -> { if (x.equals("t0")) again.countDown(); }); return returned.incrementAndGet(); });
         assertTrue(again.await(5, TimeUnit.SECONDS));
         t.close();
         assertEquals(2, returned.get(), "close returned after both calls had");
