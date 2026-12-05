@@ -176,11 +176,14 @@ class KeysFileTest {
         Files.setPosixFilePermissions(f, PosixFilePermissions.fromString("rw-------"));
         open(f);
         assertEquals(1, logged.size(), "no warning for 0600: " + logged);
-        for (var c : List.of(List.of("rw-r-----", "group"), List.of("rw----r--", "others"), List.of("rw-r--r--", "group and others"))) {
+        // the advice takes away only what was warned of: a server reading through its group must keep reading
+        for (var c : List.of(List.of("rw-r-----", "group", "chmod g-r it, unless the server reads it through its group"),
+                List.of("rw----r--", "others", "chmod o-r it"),
+                List.of("rw-r--r--", "group and others", "chmod go-r it (o-r if the server reads it through its group)"))) {
             logged.clear();
             Files.setPosixFilePermissions(f, PosixFilePermissions.fromString(c.get(0)));
             open(f);
-            assertEquals("warning: the API keys file " + f + " is readable by " + c.get(1) + "; chmod 600 it", logged.get(1));
+            assertEquals("warning: the API keys file " + f + " is readable by " + c.get(1) + "; " + c.get(2), logged.get(1));
         }
     }
 

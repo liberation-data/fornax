@@ -66,7 +66,20 @@ final class KeysFile {
         log.accept(summary(keys));
         String others = othersMayRead(path);
         if (others != null)
-            log.accept("warning: the API keys file " + path + " is readable by " + others + "; chmod 600 it");
+            log.accept("warning: the API keys file " + path + " is readable by " + others + "; " + fix(others));
+    }
+
+    /**
+     * What to take away: only the bits warned of, never the owner's, and not the group's where the server reads the
+     * file through its group (a service user's {@code 0640} file, which {@link ApiKeys} keeps on a rewrite), as a
+     * {@code chmod 600} there would leave the server unable to read it, every request a 503.
+     */
+    private static String fix(String others) {
+        return switch (others) {
+            case "others" -> "chmod o-r it";
+            case "group" -> "chmod g-r it, unless the server reads it through its group";
+            default -> "chmod go-r it (o-r if the server reads it through its group)";
+        };
     }
 
     /**

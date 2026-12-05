@@ -334,7 +334,8 @@ It fails closed:
   request a 503 (`server_error`, "the server's API keys couldn't be read"), and logs the reason once, not per
   request. Once the file is good again, the server takes its keys at the next look.
 
-On POSIX systems (Linux, macOS), the server warns at start when the file is readable by its group or others. The
+On POSIX systems (Linux, macOS), the server warns at start when the file is readable by its group or others, and
+says which bits to take away (`chmod o-r`, say); leave the group's if the server reads the file through its group. The
 check is POSIX only, as are keeping a rewritten file's group and refusing one someone else owns: on Windows they are
 skipped, and a file `add` makes there gets the directory's usual permissions.
 
