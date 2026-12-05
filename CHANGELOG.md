@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- stable-diffusion.cpp is pinned at 6f3aac6 (#315). `DiffusionModel.onProgress` now hears the sampling steps only, one
+  call per step: loading the weights no longer comes through it as hundreds of "steps" with their own count.
+
 - Fornax4j Server runs chat and embeddings on the in-process providers too: fornax-llama's `LlamaProvider`, or, when
   its language engine is jitllm, fornax-jitllm's new `JitLlmProvider` (which only the server makes: jitllm has no
   `Fornax.open()` plan yet, so it isn't found through `ServiceLoader`). The server now loads no model itself, and every
