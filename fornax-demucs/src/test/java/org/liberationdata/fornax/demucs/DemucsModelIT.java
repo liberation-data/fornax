@@ -164,29 +164,40 @@ class DemucsModelIT {
         }
     }
 
-    /**
-     * On the CPU a chunk takes seconds, and a cancel stops it within the chunk, through ggml's abort callback (#314):
-     * cancelled a tenth of the way into the second chunk (so after its between-chunk check), it stops in a fraction of
-     * the time the first one took.
-     */
+    /** On the CPU a chunk takes seconds, and a cancel stops it within the chunk, through ggml's abort callback (#314). */
     @Test
     void aCancelOnTheCpuStopsWithinAChunkAndTheModelKeepsWorking() throws Exception {
         try (var cpu = new DemucsModel(DemucsModel.Weights.HTDEMUCS.path(), false, 0)) {
-            var firstDone = new java.util.concurrent.CompletableFuture<Long>();
-            long t00 = System.nanoTime();
-            var running = cpu.separateAsync(syntheticMix(44100, 60), DemucsModel.Options.DEFAULT,
-                    (done, total) -> firstDone.complete(System.nanoTime()));
-            long chunkMs = (firstDone.get(120, java.util.concurrent.TimeUnit.SECONDS) - t00) / 1_000_000;
-            Thread.sleep(chunkMs / 10);
-            long t0 = System.nanoTime();
-            cpu.cancel();
-            assertThrows(CancellationException.class, running::join);
-            long ms = (System.nanoTime() - t0) / 1_000_000;
-            System.out.printf("[demucs] cpu: a chunk took %d ms; stopped %d ms after cancel%n", chunkMs, ms);
-            assertTrue(ms < chunkMs / 3, "the separation went on " + ms + " ms after cancel, against a chunk of " + chunkMs
-                    + " ms: it finished its chunk (#314)");
-            assertEquals(4, cpu.separate(slice(mix, 0, 1)).names().size());
+            assertACancelStopsWithinAChunk(cpu);
         }
+    }
+
+    /** Metal asks the abort callback between chunks of 256 nodes (patch 0015), so it too stops within a chunk (#314). */
+    @Test
+    void aCancelOnMetalStopsWithinAChunkAndTheModelKeepsWorking() throws Exception {
+        assumeTrue(demucs.backend().startsWith("MTL"), "runs on Metal, not " + demucs.backend());
+        assertACancelStopsWithinAChunk(demucs);
+    }
+
+    /**
+     * Cancelled a tenth of the way into the second chunk (so after its between-chunk check), a separation on {@code m}
+     * stops in a fraction of the time the first chunk took, and {@code m} still separates afterwards.
+     */
+    static void assertACancelStopsWithinAChunk(DemucsModel m) throws Exception {
+        var firstDone = new java.util.concurrent.CompletableFuture<Long>();
+        long t00 = System.nanoTime();
+        var running = m.separateAsync(syntheticMix(44100, 60), DemucsModel.Options.DEFAULT,
+                (done, total) -> firstDone.complete(System.nanoTime()));
+        long chunkMs = (firstDone.get(120, java.util.concurrent.TimeUnit.SECONDS) - t00) / 1_000_000;
+        Thread.sleep(chunkMs / 10);
+        long t0 = System.nanoTime();
+        m.cancel();
+        assertThrows(CancellationException.class, running::join);
+        long ms = (System.nanoTime() - t0) / 1_000_000;
+        System.out.printf("[demucs] %s: a chunk took %d ms; stopped %d ms after cancel%n", m.backend(), chunkMs, ms);
+        assertTrue(ms < chunkMs / 3, "the separation went on " + ms + " ms after cancel, against a chunk of " + chunkMs
+                + " ms: it finished its chunk (#314)");
+        assertEquals(4, m.separate(slice(mix, 0, 1)).names().size());
     }
 
     @Test
