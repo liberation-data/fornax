@@ -80,7 +80,10 @@ public final class DiffusionProvider extends InProcessProvider {
             List<DiffusionModel.Request> requests = requests(id(), request);
             return call(id(), Capability.IMAGE, (DiffusionModel m) -> {
                 List<Image> out = new ArrayList<>();
-                for (var r : requests) out.addAll(images(m.generate(r)));
+                for (var r : requests) {
+                    checkOpen();   // closed between images: close() stopped only the one under way
+                    out.addAll(images(m.generate(r)));
+                }
                 return out;
             });
         }
@@ -96,6 +99,7 @@ public final class DiffusionProvider extends InProcessProvider {
                 List<Image> images = new ArrayList<>();
                 for (var r : requests) {
                     if (out.isDone()) throw new CancellationException("cancelled");
+                    checkOpen();   // closed between images: close() stopped only the one under way
                     CompletableFuture<List<BufferedImage>> engine = m.generateAsync(r);
                     out.whenComplete((x, e) -> { if (out.isCancelled()) engine.cancel(true); });
                     try { images.addAll(images(engine.join())); }

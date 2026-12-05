@@ -899,6 +899,21 @@ class FornaxTest {
         }
     }
 
+    /** A server's model without the trait is refused before any call, by {@code as} and by a handle cast past it. */
+    @Test
+    void aServersModelWithoutImagesOrSpeechIsRefused() {
+        try (Fornax fornax = remote()) {
+            var e = assertThrows(UnsupportedCapabilityException.class, () -> fornax.imageMaker("kokoro"));
+            assertEquals("kokoro has no IMAGE; it has SPEECH", e.getMessage());
+            assertThrows(UnsupportedCapabilityException.class, () -> fornax.speaker("slow"));
+            ImageMaker maker = (ImageMaker) fornax.open("kokoro");   // a server's handle implements every interface
+            assertThrows(UnsupportedCapabilityException.class, () -> maker.generate("a kiln"));
+            assertThrows(UnsupportedCapabilityException.class, () -> maker.generateAsync(ImageRequest.of("a kiln")));
+            assertThrows(UnsupportedCapabilityException.class, () -> ((Speaker) fornax.open("slow")).speak("Hi"));
+            assertFalse(seen.containsKey("/v1/images/generations") || seen.containsKey("/v1/audio/speech"), seen.keySet().toString());
+        }
+    }
+
     @Test
     void aClosedFornaxsImagesAndSpeechRefuseCalls() {
         Fornax fornax = remote();
