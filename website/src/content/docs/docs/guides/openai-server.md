@@ -232,7 +232,7 @@ the OpenAI clients retry it.
 A request whose model [failed](/docs/troubleshooting/#a-computation-in-this-model-failed) while it computed is answered 503
 with the code `model_failed`, and a header (`x-should-retry: false`) by which OpenAI's clients don't send it again by
 themselves: the same request may make the model fail again. The model is freed, and the next request loads it anew. If
-the GPU device was lost, the message says to restart the server, and every request that needs a model loaded is answered
+the GPU device was lost, the message says to restart the application (here, the server), and every request that needs a model loaded is answered
 so, with that message, until it is. The message is one of two fixed sentences (fornax-api's
 `ModelFailedException.FAILED` and `DEVICE_LOST`, which its client throws as a `ModelFailedException`, as in-process),
 deliberately short: what failed, and where (a model's path, a worker's pid, the backend's own words), goes to the
