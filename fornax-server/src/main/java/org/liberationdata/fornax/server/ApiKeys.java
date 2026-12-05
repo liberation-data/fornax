@@ -138,9 +138,13 @@ public final class ApiKeys {
         if (parent != null && !Files.isDirectory(parent)) {
             // a first key's directory (~/.config/fornax) is often missing too: made, readable by its owner alone, but
             // only in a directory of this user's, so root can't make one, and a file in it, that the server can't read.
-            // Its write bits don't matter: the directory made is checked as any other, and with a user's private group
-            // (umask 002) ~/.config is often 0775
-            ownedByWriter(nearest(parent).toRealPath());
+            // Its group's write bit doesn't matter: the directory made is checked as any other, and with a user's private
+            // group (umask 002) ~/.config is often 0775. Others' does (/tmp): anyone could put a link where it is to be made
+            Path ancestor = nearest(parent).toRealPath();
+            if (posix() && Files.readAttributes(ancestor, PosixFileAttributes.class, LinkOption.NOFOLLOW_LINKS).permissions()
+                    .contains(PosixFilePermission.OTHERS_WRITE))
+                throw writableDirectory(ancestor, "others");
+            ownedByWriter(ancestor);
             Files.createDirectories(parent, ownerOnly(true));
         }
         Path target = checked(file);
@@ -326,10 +330,13 @@ public final class ApiKeys {
         if (!posix()) return null;
         var mode = Files.readAttributes(dir, PosixFileAttributes.class, LinkOption.NOFOLLOW_LINKS).permissions();
         String who = othersMayWrite(mode);
-        if (who != null)
-            throw new IllegalArgumentException("the keys file's directory " + dir + " can be written by " + who
-                    + ", who could put a link or a file of their own in it: " + directoryAdvice(dir, who));
+        if (who != null) throw writableDirectory(dir, who);
         return ownedByWriter(dir);
+    }
+
+    private static IllegalArgumentException writableDirectory(Path dir, String who) {
+        return new IllegalArgumentException("the keys file's directory " + dir + " can be written by " + who
+                + ", who could put a link or a file of their own in it: " + directoryAdvice(dir, who));
     }
 
     /**

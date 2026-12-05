@@ -308,6 +308,34 @@ class ApiKeysTest {
     }
 
     /**
+     * But not one others may write, as {@code /tmp} or a 0777 directory: anyone could put a link where the directory
+     * is to be made. Refused in words, with nothing made; for {@code /tmp}, root's, never the advice to run as root.
+     */
+    @Test void aMissingDirectoryIsntMadeInOneOthersMayWrite() throws Exception {
+        assumeTrue(ApiKeys.posix(), "POSIX permissions");
+        Path open = Files.createDirectories(dir.resolve("open"));
+        Files.setPosixFilePermissions(open, PosixFilePermissions.fromString("rwxrwxrwx"));
+        try {
+            Path f = open.resolve("fornax").resolve("keys");
+            var e = assertThrows(IllegalArgumentException.class, () -> ApiKeys.add(f, "a"));
+            assertEquals("the keys file's directory " + open.toRealPath() + " can be written by others, who could put a link or "
+                    + "a file of their own in it: keep the keys file in a directory only its owner can write, such as "
+                    + "~/.config/fornax (0700), or chmod o-w " + open.toRealPath(), e.getMessage());
+            try (var left = Files.list(open)) { assertEquals(0, left.count(), "nothing made"); }
+        } finally {
+            Files.setPosixFilePermissions(open, PosixFilePermissions.fromString("rwx------"));
+        }
+        Path tmp = Path.of("/tmp");
+        assumeTrue(Files.isDirectory(tmp) && Files.getPosixFilePermissions(tmp).contains(
+                java.nio.file.attribute.PosixFilePermission.OTHERS_WRITE), "a /tmp others may write");
+        Path missing = tmp.resolve("fornax-keys-test-" + java.util.UUID.randomUUID());
+        var e = assertThrows(IllegalArgumentException.class, () -> ApiKeys.add(missing.resolve("keys"), "a"));
+        assertTrue(e.getMessage().startsWith("the keys file's directory " + tmp.toRealPath() + " can be written by "), e.getMessage());
+        assertTrue(e.getMessage().endsWith("such as ~/.config/fornax (0700)"), "no chmod of /tmp: " + e.getMessage());
+        assertFalse(Files.exists(missing, java.nio.file.LinkOption.NOFOLLOW_LINKS));
+    }
+
+    /**
      * A directory someone else owns is refused, for an existing directory and for the one add would make a missing
      * one in: so {@code sudo fornax server keys add} can't make a root-owned file a service can't read. As a user,
      * root's /usr stands in for that directory (as root, the other way round, a user's).

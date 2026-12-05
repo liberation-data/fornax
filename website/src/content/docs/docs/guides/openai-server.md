@@ -309,7 +309,7 @@ key as `Authorization: Bearer <key>`, which an OpenAI client does with `api_key=
   it, its group. A group they can't keep gets no access, rather than the old group's going to theirs. A file over
   1 MiB isn't a keys file, and is refused.
 - **Where the file lives.** Keep it in a directory only its owner can write, such as `~/.config/fornax` (0700), which
-  `add` makes so if it is missing. Since `add` and `revoke` are often run as root, on POSIX they refuse to work in a
+  `add` makes so if it is missing, in a directory of the user's that others can't write. Since `add` and `revoke` are often run as root, on POSIX they refuse to work in a
   directory that its group or others may write (`/tmp` included), or that the user running them doesn't own, and
   they refuse a keys file that is a symbolic link: give the path of the file itself. Links in the directory's own
   path (`~/.config` linked into a dotfiles repository) are fine. Run them as the owner of the file and its directory
