@@ -122,6 +122,7 @@ public final class ApiKeys {
         String line = name + " " + TAG + ":" + HexFormat.of().formatHex(digest(key)) + " created=" + LocalDate.now();
         // a first key's directory (~/.config/fornax) is often missing too: made, readable by its owner alone
         Files.createDirectories(target.getParent(), ownerOnly(true));
+        ownedByWriter(target);
         locked(target, () -> {
             String old = Files.exists(target) ? decode(Files.readAllBytes(target)) : "";
             for (Line l : lines(old))
@@ -142,6 +143,7 @@ public final class ApiKeys {
     public static void revoke(Path file, String name) throws IOException {
         Objects.requireNonNull(name, "name");
         Path target = real(file);
+        ownedByWriter(target);
         locked(target, () -> {
             List<Line> lines = lines(decode(Files.readAllBytes(target)));
             StringBuilder kept = new StringBuilder();
@@ -307,6 +309,22 @@ public final class ApiKeys {
         if (!writer.equals(owner))   // an IAE, as a bad name is: the caller's to fix, said in words
             throw new IllegalArgumentException("the keys file belongs to " + owner.getName() + ": run this as that user (sudo -u "
                     + owner.getName() + " fornax server keys ...)");
+    }
+
+    /**
+     * {@link #sameOwner}, before the lock is taken: a refused writer must leave nothing behind, and a {@code FILE.lock}
+     * it made would be its own, 0600, which the file's owner, running the command the refusal names, could then not
+     * open. Through a file made in the directory, as {@link #write}'s check is: its owner is who is writing. Nothing
+     * to check for a file not there yet ({@link #add}'s first key), or off POSIX.
+     */
+    static void ownedByWriter(Path file) throws IOException {
+        if (!posix() || !Files.exists(file)) return;
+        Path probe = Files.createTempFile(file.getParent(), "." + file.getFileName() + ".", ".tmp", ownerOnly(false));
+        try {
+            sameOwner(Files.getOwner(probe, LinkOption.NOFOLLOW_LINKS), Files.getOwner(file));
+        } finally {
+            Files.deleteIfExists(probe);
+        }
     }
 
     /**

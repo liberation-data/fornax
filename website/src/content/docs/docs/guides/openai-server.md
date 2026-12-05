@@ -335,7 +335,8 @@ It fails closed:
   request. Once the file is good again, the server takes its keys at the next look.
 
 On POSIX systems (Linux, macOS), the server warns at start when the file is readable by its group or others. The
-check is POSIX only: on Windows it is skipped, and a file `add` makes there gets the directory's usual permissions.
+check is POSIX only, as are keeping a rewritten file's group and refusing one someone else owns: on Windows they are
+skipped, and a file `add` makes there gets the directory's usual permissions.
 
 Not yet: keys that expire, keys limited to some endpoints or models (scopes), throttling a caller that keeps sending
 wrong keys, and cutting off a request under way when its key is revoked.

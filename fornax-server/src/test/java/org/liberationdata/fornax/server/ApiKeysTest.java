@@ -180,7 +180,7 @@ class ApiKeysTest {
     }
 
     /**
-     * Whoever may write the directory could swap the temporary file for a link before its chown and chmod: they act on
+     * Whoever may write the directory could swap the temporary file for a link before its chgrp and chmod: they act on
      * the link, refusing it, never on what it points to.
      */
     @Test void keepingAccessNeverFollowsALink() throws Exception {
@@ -202,6 +202,23 @@ class ApiKeysTest {
         ApiKeys.sameOwner(me, me);
         var e = assertThrows(IllegalArgumentException.class, () -> ApiKeys.sameOwner(me, root));
         assertTrue(e.getMessage().contains("belongs to root") && e.getMessage().contains("sudo -u root"), e.getMessage());
+    }
+
+    /**
+     * The refusal comes before the lock file is made, and leaves nothing in the directory: a lock file of the refused
+     * writer's would lock the owner out. A link in a directory of mine to a file root owns stands in for that file.
+     */
+    @Test void aFileSomeoneElseOwnsIsRefusedLeavingNothingBehind() throws Exception {
+        assumeTrue(ApiKeys.posix(), "POSIX owners");
+        Path roots = Path.of("/etc/passwd");
+        assumeTrue(Files.exists(roots) && !Files.getOwner(roots).equals(Files.getOwner(dir)), "a file someone else owns");
+        Path link = Files.createSymbolicLink(dir.resolve("keys"), roots);
+        assertThrows(IllegalArgumentException.class, () -> ApiKeys.ownedByWriter(link));
+        try (var left = Files.list(dir)) { assertEquals(List.of(link), left.toList()); }
+        ApiKeys.ownedByWriter(dir.resolve("missing"));   // add's first key: nothing to check
+        Path mine = Files.writeString(dir.resolve("mine"), "");
+        ApiKeys.ownedByWriter(mine);
+        try (var left = Files.list(dir)) { assertEquals(2, left.count()); }
     }
 
     /** A file's attributes as {@code keepAccess} reads the old file's: these group and permissions, the rest its own. */

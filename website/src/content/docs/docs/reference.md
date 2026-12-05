@@ -233,7 +233,7 @@ Package `org.liberationdata.fornax.server`, JDK only: an OpenAI-compatible HTTP 
 |---|---|
 | `FornaxServer` | `builder()` (`host`, `port`, `apiKey`, `keysFile`, `corsOrigin`, `budgetBytes`, `idleTimeout`, `contextSize`, `parallel`, `hub`, `pullListener`, `log`, `model`, `allowDownloads`, `languageEngine`, `maxBodyBytes`, `maxBufferedBytes`, `build()`), then `start()`, `url()`, `port()`, `await()`, `close()` |
 | `FornaxServer.Builder.keysFile(Path)` | a file of named API keys a request may carry any of, re-read at most once a second so a revoked key stops working without a restart; `build()` fails on a file that can't be read or is malformed, an empty one lets no request in, and one that turns bad while it runs makes every request a 503. With `apiKey`, that key is one more, named `default` |
-| `ApiKeys` | the keys file: `add(file, name)` (makes a key, `fxk_` and 32 random bytes, adds its SHA-256's line, and returns the key, which isn't kept), `revoke(file, name)`, `list(file)` (`Entry`: name and created date, never the hash), `validName(name)`; writes go through a temporary file and an atomic rename, under `FILE.lock`, and a new file is 0600 on POSIX. `PREFIX` (`fxk_`), `DEFAULT_NAME` (`default`) |
+| `ApiKeys` | the keys file: `add(file, name)` (makes a key, `fxk_` and 32 random bytes, adds its SHA-256's line, and returns the key, which isn't kept), `revoke(file, name)`, `list(file)` (`Entry`: name and created date, never the hash), `validName(name)`; writes go through a temporary file and an atomic rename, under `FILE.lock`, and a new file is 0600 on POSIX; `add` and `revoke` refuse a file someone else owns (`IllegalArgumentException`). `PREFIX` (`fxk_`), `DEFAULT_NAME` (`default`) |
 
 ## fornax-examples
 
