@@ -104,6 +104,7 @@ public final class Requests {
         imageCount(r.n());
         if (r.steps() != null) steps(r.steps());
         if (r.cfgScale() != null) cfgScale(r.cfgScale());
+        if (r.seed() != null) seed(r.seed());
         return r;
     }
 
@@ -144,9 +145,25 @@ public final class Requests {
         if (steps > MAX_STEPS) throw new IllegalArgumentException("steps can be at most " + MAX_STEPS);
     }
 
-    /** @throws IllegalArgumentException for a negative scale, or NaN */
+    /**
+     * An infinite scale is refused too: JSON has no infinity, so a client would send it as null, which a server takes as
+     * the model's own, while in-process it would reach the engine.
+     *
+     * @throws IllegalArgumentException for a negative scale, NaN, or an infinite one
+     */
     public static void cfgScale(double cfg) {
         if (!(cfg >= 0)) throw new IllegalArgumentException("cfg_scale must be 0 or more");
+        if (Double.isInfinite(cfg)) throw new IllegalArgumentException("cfg_scale must be finite");
+    }
+
+    /**
+     * A seed as a server takes it (its JSON seed is a whole number, 0 or more), so that a negative one isn't drawn
+     * in-process when a server would refuse it.
+     *
+     * @throws IllegalArgumentException for a negative seed
+     */
+    public static void seed(long seed) {
+        if (seed < 0) throw new IllegalArgumentException("seed must be a whole number (0 or more)");
     }
 
     // ---- speech ----

@@ -81,6 +81,8 @@ class DiffusionProviderTest {
             assertEquals("prompt is required", assertThrows(IllegalArgumentException.class, () -> m.generate(" ")).getMessage());
             assertThrows(IllegalArgumentException.class, () -> m.generate(ImageRequest.of("a").withSize(64, 72)));
             assertThrows(IllegalArgumentException.class, () -> m.generateAsync(ImageRequest.of("a").withSteps(101)));
+            assertEquals("seed must be a whole number (0 or more)",
+                    assertThrows(IllegalArgumentException.class, () -> m.generate(ImageRequest.of("a").withSeed(-1))).getMessage());
             var file = assertThrows(IllegalArgumentException.class, () -> m.generate("a <image:/etc/passwd>"));
             assertTrue(file.getMessage().startsWith("prompt may not name a file"), file.getMessage());
         }

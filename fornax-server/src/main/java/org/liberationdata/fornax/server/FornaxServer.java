@@ -541,7 +541,7 @@ public final class FornaxServer implements AutoCloseable {
         if (voice != null && !(voice instanceof String)) throw ApiError.badRequest("voice must be a string", "voice");
         Object speed = body.get("speed");
         // 0 is the Java API's "the model's own pace", which a request asks for by leaving speed out
-        if (speed != null && !(speed instanceof Number s && s.doubleValue() != 0))
+        if (speed != null && !(speed instanceof Number s && s.floatValue() != 0))   // 1e-50 is 0 as a float
             throw ApiError.badRequest("speed must be from 0.25 to 4", "speed");
         float pace = speed == null ? 0 : PooledEngines.checkedField("speed", () -> Requests.speed(((Number) speed).floatValue()));
         PooledEngines.checkField("voice", () -> Requests.voice((String) voice));

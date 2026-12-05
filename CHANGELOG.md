@@ -11,7 +11,8 @@
   PNG bytes for the same request and seed (the contract suite checks it), hand speech back the same way (16-bit, as the
   server's WAV carries it; the in-process speaker's speech goes through that WAV too; Kokoro's own waveform varies from
   run to run, its length doesn't), and refuse a request alike, before anything loads: the checks are fornax-api's `Requests`, which the
-  server now uses too, so its messages are the same. Cancelling `generateAsync` stops the drawing in-process at its next
+  server now uses too, so its messages are the same (the server now also refuses a `cfg_scale` too big to be
+  finite, such as `1e400`, rather than drawing with it). Cancelling `generateAsync` stops the drawing in-process at its next
   step; on a server it hangs up, but the server draws on, as an images reply isn't streamed and it can't tell the client
   has gone. An image set that edits a picture (`qwen-image-edit`) has no `IMAGE` trait, in-process as on a server.
   New for the server and the providers to share: fornax-sd's `ImageGeneration` (loading a set, the requests with the set's

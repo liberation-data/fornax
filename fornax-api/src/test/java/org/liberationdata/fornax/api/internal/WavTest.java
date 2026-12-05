@@ -22,6 +22,7 @@ class WavTest {
         assertEquals(32767, b.getShort(46));
         assertEquals(-32767, b.getShort(48));
         assertEquals(32767, b.getShort(50));   // clipped
+        assertEquals(0, Wav.pcm16(Float.NaN), "a NaN sample is silence, not full scale");
     }
 
     @Test

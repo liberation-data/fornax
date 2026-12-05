@@ -80,7 +80,8 @@ class FornaxTest {
             case "/v1/models/slow" -> send(ex, 200, "{\"id\":\"slow\",\"capabilities\":[\"chat\",\"image\"]}");
             case "/v1/models/midstream", "/v1/models/badmid", "/v1/models/cut" ->
                     send(ex, 200, "{\"id\":\"" + path.substring(11) + "\",\"capabilities\":[\"chat\"]}");
-            case "/v1/models/flux2-klein", "/v1/models/refused", "/v1/models/garbled-image" ->
+            case "/v1/models/flux2-klein", "/v1/models/refused", "/v1/models/garbled-image", "/v1/models/url-image",
+                 "/v1/models/bad-base64" ->
                     send(ex, 200, "{\"id\":\"" + path.substring(11) + "\",\"capabilities\":[\"image\",\"speech\"]}");
             case "/v1/models/kokoro" -> send(ex, 200, "{\"id\":\"kokoro\",\"capabilities\":[\"speech\"]}");
             case "/v1/models/broken" -> send(ex, 500, "oops");
@@ -100,6 +101,8 @@ class FornaxTest {
                 if (body.contains("\"model\":\"slow\"")) slow(ex);
                 else if (body.contains("\"model\":\"refused\"")) send(ex, 400, REFUSED);
                 else if (body.contains("\"model\":\"garbled-image\"")) send(ex, 200, "{\"data\":[{\"b64_json\":\"aGVsbG8=\"}]}");
+                else if (body.contains("\"model\":\"url-image\"")) send(ex, 200, "{\"data\":[{\"url\":\"https://x/1.png\"}]}");
+                else if (body.contains("\"model\":\"bad-base64\"")) send(ex, 200, "{\"data\":[{\"b64_json\":\"not base64!\"}]}");
                 else {   // as Fornax4j Server answers: each image a PNG, b64_json, and the size asked for
                     String png = java.util.Base64.getEncoder().encodeToString(png(32, 16));
                     send(ex, 200, "{\"created\":1,\"data\":[{\"b64_json\":\"" + png + "\"},{\"b64_json\":\"" + png + "\"}],"
@@ -108,6 +111,7 @@ class FornaxTest {
             }
             case "/v1/audio/speech" -> {
                 if (seen.get(path).contains("\"model\":\"refused\"")) { send(ex, 400, REFUSED); return; }
+                if (seen.get(path).contains("\"model\":\"garbled-image\"")) { send(ex, 200, "<html>"); return; }
                 // as Fornax4j Server sends speech: a stereo 16-bit WAV, the same samples on both sides
                 byte[] wav = org.liberationdata.fornax.api.internal.Wav.write(24000, new float[] {0, 0.5f, -1}, new float[] {0, 0.5f, -1});
                 ex.getResponseHeaders().set("Content-Type", "audio/wav");
@@ -836,6 +840,18 @@ class FornaxTest {
         try (Fornax fornax = remote()) {
             var e = assertThrows(IllegalStateException.class, () -> fornax.imageMaker("garbled-image").generate("a kiln"));
             assertTrue(e.getMessage().endsWith("answered with an image that isn't a PNG"), e.getMessage());
+            var url = assertThrows(IllegalStateException.class, () -> fornax.imageMaker("url-image").generate("a kiln"));
+            assertTrue(url.getMessage().endsWith("answered with an image that isn't b64_json"), url.getMessage());
+            var b64 = assertThrows(IllegalStateException.class, () -> fornax.imageMaker("bad-base64").generate("a kiln"));
+            assertTrue(b64.getMessage().contains("answered with an image that isn't base64: "), b64.getMessage());
+        }
+    }
+
+    @Test
+    void speechThatIsntAWavIsTheServersFault() {
+        try (Fornax fornax = remote()) {
+            var e = assertThrows(IllegalStateException.class, () -> fornax.speaker("garbled-image").speak("Hi"));
+            assertTrue(e.getMessage().endsWith("answered with something that isn't speech: not a WAV file"), e.getMessage());
         }
     }
 
@@ -872,6 +888,8 @@ class FornaxTest {
             assertEquals("prompt is required", assertThrows(IllegalArgumentException.class, () -> maker.generate(" ")).getMessage());
             assertThrows(IllegalArgumentException.class, () -> maker.generate(ImageRequest.of("a").withSize(100, 100)));
             assertThrows(IllegalArgumentException.class, () -> maker.generateAsync(ImageRequest.of("a").withN(9)));
+            assertThrows(IllegalArgumentException.class, () -> maker.generate(ImageRequest.of("a").withSeed(-1)));
+            assertThrows(IllegalArgumentException.class, () -> maker.generate(ImageRequest.of("a").withCfgScale(Double.POSITIVE_INFINITY)));
             Speaker speaker = fornax.speaker("kokoro");
             assertThrows(IllegalArgumentException.class, () -> speaker.speak(""));
             assertThrows(IllegalArgumentException.class, () -> speaker.speak("Hi", "@/etc/passwd"));

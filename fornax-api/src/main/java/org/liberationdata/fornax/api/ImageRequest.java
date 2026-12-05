@@ -12,8 +12,9 @@ import java.util.Objects;
  *
  * @param n        how many images, each with the next seed: from 1 to 8 (OpenAI's {@code n})
  * @param steps    denoising steps, from 1 to 100, or null for the model's own (20, or 8 for a distilled Turbo)
- * @param cfgScale how closely the image follows the prompt (0 or more), or null for the model's own
- * @param seed     the first image's seed, or null for a random one; the same seed, size and settings give the same image
+ * @param cfgScale how closely the image follows the prompt (0 or more, finite), or null for the model's own
+ * @param seed     the first image's seed (0 or more), or null for a random one; the same seed, size and settings give
+ *                 the same image
  */
 public record ImageRequest(String prompt, int width, int height, int n, Integer steps, Double cfgScale, Long seed) {
     public ImageRequest {

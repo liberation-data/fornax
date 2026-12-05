@@ -68,6 +68,10 @@ class RequestsTest {
         assertEquals("steps can be at most 100", refused(() -> Requests.image(ok.withSteps(101))));
         assertEquals("cfg_scale must be 0 or more", refused(() -> Requests.image(ok.withCfgScale(-0.5))));
         assertEquals("cfg_scale must be 0 or more", refused(() -> Requests.image(ok.withCfgScale(Double.NaN))));
+        // JSON has no infinity: a client sends it as null, the model's own, so in-process mustn't draw with it either
+        assertEquals("cfg_scale must be finite", refused(() -> Requests.image(ok.withCfgScale(Double.POSITIVE_INFINITY))));
+        Requests.image(ok.withSeed(0));
+        assertEquals("seed must be a whole number (0 or more)", refused(() -> Requests.image(ok.withSeed(-1))));
     }
 
     @Test

@@ -465,7 +465,7 @@ class FornaxServerTest {
         // refused as fornax-api's clients and in-process providers refuse them (Requests), naming the field
         for (String[] bad : new String[][] {{"\"size\": \"2048x2064\"", "size", "size can be at most 4 megapixels (2048x2048, or 4096x1024)"},
                 {"\"steps\": 101", "steps", "steps can be at most 100"}, {"\"cfg_scale\": -1", "cfg_scale", "cfg_scale must be 0 or more"},
-                {"\"n\": 9", "n", "n can be at most 8"}}) {
+                {"\"n\": 9", "n", "n can be at most 8"}, {"\"cfg_scale\": 1e400", "cfg_scale", "cfg_scale must be finite"}}) {
             var x = post("/v1/images/generations", "{\"model\": \"m\", \"prompt\": \"p\", " + bad[0] + "}");
             assertEquals(400, x.statusCode(), bad[0]);
             assertEquals(bad[1], get(json(x), "error", "param"));
@@ -488,7 +488,8 @@ class FornaxServerTest {
         assertEquals(400, tooLong.statusCode());
         assertEquals("input", get(json(tooLong), "error", "param"));
         assertEquals(200, post("/v1/audio/speech", "{\"input\": \"" + "\u00e9".repeat(FornaxServer.MAX_SPEECH_INPUT) + "\"}").statusCode());
-        for (String[] bad : new String[][] {{"\"speed\": 0", "speed"}, {"\"speed\": 4.5", "speed"}, {"\"speed\": \"fast\"", "speed"},
+        for (String[] bad : new String[][] {{"\"speed\": 0", "speed"}, {"\"speed\": 1e-50", "speed"}, {"\"speed\": 4.5", "speed"},
+                {"\"speed\": \"fast\"", "speed"},
                 {"\"voice\": \"@clip.wav\"", "voice"}}) {
             var x = post("/v1/audio/speech", "{\"input\": \"Hi\", " + bad[0] + "}");
             assertEquals(400, x.statusCode(), bad[0]);
