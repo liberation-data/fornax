@@ -616,6 +616,24 @@ class FornaxTest {
         }
     }
 
+    /** Images (sync and async) and speech take their own ways to the server: lost, they fail as a chat does. */
+    @Test
+    void aServerLostAfterOpeningFailsImagesAndSpeechAsUnreachable() {
+        try (Fornax fornax = remote()) {
+            ImageMaker maker = fornax.imageMaker("flux2-klein");
+            Speaker speaker = fornax.speaker("kokoro");
+            server.stop(0);
+            var e = assertThrows(UncheckedIOException.class, () -> maker.generate("a kiln"));
+            assertTrue(e.getMessage().startsWith("can't connect to " + url + "/v1"), e.getMessage());
+            var a = assertThrows(ExecutionException.class,
+                    () -> maker.generateAsync(ImageRequest.of("a kiln")).get(10, TimeUnit.SECONDS));
+            assertInstanceOf(UncheckedIOException.class, a.getCause());
+            assertTrue(a.getCause().getMessage().startsWith("can't connect to " + url + "/v1"), a.getCause().getMessage());
+            var s = assertThrows(UncheckedIOException.class, () -> speaker.speak("Hi"));
+            assertTrue(s.getMessage().startsWith("can't connect to " + url + "/v1"), s.getMessage());
+        }
+    }
+
     @Test
     void aServerErrorFailsAnAsyncChatWithTheLocalException() {
         try (Fornax fornax = remote()) {
