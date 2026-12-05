@@ -1,0 +1,329 @@
+package org.liberationdata.fornax;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.GgufHeaderTest;
+import org.liberationdata.fornax.hub.HubException;
+import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelFolders;
+import org.liberationdata.fornax.hub.ModelSet;
+import org.liberationdata.fornax.hub.PullListener;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * Finding a model by name, what it is for, and leasing it: what the server and the engine providers share. The hub is
+ * offline over an empty cache unless a test says otherwise, so nothing is downloaded, and the loaders are stand-ins.
+ */
+class LocalModelsTest {
+    static final String REF = "someone/some-model-GGUF:Q4_K_M";
+    /** An embedding model known by name, whose file a test can put in the model folder. */
+    static final Map<String, String> EMBEDDINGS = Map.of("tiny-embed", "someone/tiny-embed-GGUF:tiny-embed-Q8_0.gguf");
+    /** A server's wording, as fornax-server's: the messages these tests check read as its operator sees them. */
+    static final LocalModels.Wording SERVER = new LocalModels.Wording("this server",
+            name -> "Start it with -m " + name + ", or with --allow-downloads to let requests name any model", "GET /v1/models lists what is here");
+    @TempDir Path dir;
+    final List<String> logged = new CopyOnWriteArrayList<>();
+
+    FornaxHub hub() {
+        return FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(new ModelFolders(List.of(dir.resolve("models"))))
+                .offline(true).build();
+    }
+
+    LocalModels models(boolean allowDownloads, String... configured) {
+        return models(hub(), new ModelPool(1L << 30, null), allowDownloads, configured);
+    }
+
+    LocalModels models(FornaxHub hub, ModelPool pool, boolean allowDownloads, String... configured) {
+        return new LocalModels(hub, pool, List.of(configured), allowDownloads, EMBEDDINGS, PullListener.NONE, logged::add, SERVER);
+    }
+
+    private Path gguf(String name, Object... header) throws IOException {
+        return Files.write(dir.resolve(name), GgufHeaderTest.gguf(header));
+    }
+
+    // ---- what a model is for ----
+
+    /** An embedding GGUF by its header's pooling type, whatever its name; the name decides only when the header doesn't. */
+    @Test void aModelsHeaderSaysWhetherItIsForEmbeddings() throws Exception {
+        String bge = gguf("bge-m3-Q8_0.gguf", "general.architecture", "bert", "bert.pooling_type", 2L).toString();
+        String reranker = gguf("embed-reranker.gguf", "general.architecture", "qwen3", "qwen3.pooling_type", 4L).toString();
+        String chat = gguf("qwen3-0.6b.gguf", "general.architecture", "qwen3").toString();
+        String silent = gguf("old-embed.gguf", "general.architecture", "nomic-bert").toString();
+        var m = models(false, chat, bge, reranker, silent);
+        assertEquals(Capability.EMBEDDING, m.use(bge), "no \"embed\" in its name");
+        assertEquals(Capability.CHAT, m.use(reranker), "a reranker isn't an embedding model, whatever its name");
+        assertEquals(Capability.CHAT, m.use(chat));
+        assertEquals(Capability.EMBEDDING, m.use(silent), "no pooling type: the name decides, as before");
+    }
+
+    /** With no file to read: the catalogue's kind, else the name. */
+    @Test void withoutAFileTheCatalogueOrTheNameSays() {
+        assertEquals(Capability.CHAT, LocalModels.use("qwen3-4b", Optional.empty()));
+        assertEquals(Capability.CHAT, LocalModels.use("qwen3-vl-4b", Optional.empty()));
+        assertEquals(Capability.IMAGE, LocalModels.use("flux2-klein", Optional.empty()));
+        assertEquals(Capability.SPEECH, LocalModels.use("kokoro", Optional.empty()));
+        assertEquals(Capability.TRANSCRIPTION, LocalModels.use("whisper-base.en", Optional.empty()));
+        assertEquals(Capability.EMBEDDING, LocalModels.use("someone/My-Embed-GGUF:Q8_0", Optional.empty()));
+        assertEquals(Capability.TRANSCRIPTION, LocalModels.use("/models/ggml-whisper-small.bin", Optional.empty()));
+        assertEquals(Capability.CHAT, LocalModels.use("/models/whisper-small.gguf", Optional.empty()), "a whisper GGUF is llama.cpp's");
+        assertEquals(Capability.CHAT, LocalModels.use(REF, Optional.empty()));
+    }
+
+    /** A reference's header once it is in the cache; until then its name, as there's nothing to read. */
+    @Test void aReferenceIsReadOnceItIsDownloaded() throws Exception {
+        String ref = "someone/bge-m3-GGUF:Q8_0";
+        assertEquals(Capability.CHAT, models(false, ref).use(ref), "not downloaded: its name says chat");
+        String commit = "c".repeat(40);
+        Path repo = dir.resolve("hf/models--someone--bge-m3-GGUF");
+        Files.createDirectories(repo.resolve("snapshots/" + commit));
+        Files.createDirectories(repo.resolve("refs"));
+        Files.writeString(repo.resolve("refs/main"), commit);
+        Files.write(repo.resolve("snapshots/" + commit + "/bge-m3-Q8_0.gguf"),
+                GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L));
+        assertEquals(Capability.EMBEDDING, models(false, ref).use(ref));
+    }
+
+    /** A path whose file isn't there yet goes by its name until it is, as a reference does until it's downloaded. */
+    @Test void aPathIsReadOnceItsFileIsThere() throws Exception {
+        String path = dir.resolve("bge-m3-Q8_0.gguf").toString();
+        var m = models(false, path);
+        assertEquals(Capability.CHAT, m.use(path), "no file: its name says chat");
+        gguf("bge-m3-Q8_0.gguf", "general.architecture", "bert", "bert.pooling_type", 2L);
+        assertEquals(Capability.EMBEDDING, m.use(path));
+    }
+
+    /** What the file fetched for a name says is remembered for it: a reference on a branch has no file the cache can name. */
+    @Test void aFileReadAgainIsRememberedForItsName() throws Exception {
+        String ref = "someone/bge-m3-GGUF@main:Q8_0";
+        Path file = gguf("fetched.gguf", "general.architecture", "bert", "bert.pooling_type", 2L);
+        var m = models(false, ref);
+        assertEquals(Capability.CHAT, m.use(ref));
+        assertEquals(Capability.EMBEDDING, m.reread(ref, file));
+        assertEquals(Capability.EMBEDDING, m.use(ref));
+    }
+
+    // ---- names ----
+
+    /** A catalogue alias or an embedding model known by name in another case is the same model, not a second one loaded. */
+    @Test void aNameInAnotherCaseIsTheSameModel() {
+        var m = models(true);
+        assertEquals("EMBEDDING:tiny-embed", m.find("TINY-EMBED", Capability.EMBEDDING, false).key());
+        assertEquals("EMBEDDING:tiny-embed", m.find("tiny-embed", Capability.EMBEDDING, false).key());
+        assertEquals("CHAT:qwen3-4b", m.find("QWEN3-4B", Capability.CHAT, false).key());
+        assertEquals("qwen3-4b", m.find("QWEN3-4B", Capability.CHAT, false).id());
+        String upper = REF.toUpperCase(Locale.ROOT);
+        assertEquals("CHAT:" + upper, m.find(upper, Capability.CHAT, false).key(), "a reference keeps its case");
+        assertEquals("/Models/My-Embed.gguf", m.canonical("/Models/My-Embed.gguf", Capability.EMBEDDING));
+        assertEquals("Some-Embed", m.canonical("Some-Embed", Capability.EMBEDDING), "not one known by name: as given");
+        assertEquals("EMBEDDING:x", LocalModels.key(Capability.EMBEDDING, "x"));
+    }
+
+    /** Only a model found with its files is remembered: one only checked has none to give. */
+    @Test void aModelFoundWithItsFilesIsRemembered() throws Exception {
+        String path = gguf("chat.gguf", "general.architecture", "qwen3").toString();
+        var m = models(false, path);
+        m.find(path, Capability.CHAT, false);
+        assertTrue(m.found(Capability.CHAT, path).isEmpty());
+        var f = m.find(path, Capability.CHAT, true);
+        assertSame(f, m.found(Capability.CHAT, path).orElseThrow());
+        assertEquals(Path.of(path), f.file("gguf"));
+        assertTrue(m.found(Capability.EMBEDDING, path).isEmpty(), "another use is another model");
+        var x = assertThrows(IllegalStateException.class, () -> f.file("mmproj"));
+        assertEquals(path + " has no mmproj among [gguf]", x.getMessage());
+    }
+
+    /** A Whisper file by path is found in the role whisper.cpp's loader takes. */
+    @Test void aWhisperFileByPathIsTheModelRole() throws Exception {
+        String path = Files.write(dir.resolve("ggml-base.en.bin"), new byte[] {0}).toString();
+        var f = models(false, path).find(path, Capability.TRANSCRIPTION, true);
+        assertEquals(Map.of("model", Path.of(path)), f.files());
+    }
+
+    @Test void anEmbeddingReferenceMustNameItsFile() {
+        var x = assertThrows(IllegalArgumentException.class, () -> new LocalModels(hub(), new ModelPool(1L << 30, null), List.of(),
+                false, Map.of("e", "someone/e-GGUF"), PullListener.NONE, s -> {}, LocalModels.Wording.IN_PROCESS));
+        assertEquals("e: someone/e-GGUF isn't an org/name:file reference", x.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> new LocalModels(hub(), new ModelPool(1L << 30, null), List.of(),
+                false, Map.of("e", "not a reference"), PullListener.NONE, s -> {}, LocalModels.Wording.IN_PROCESS));
+    }
+
+    // ---- what is refused, and how ----
+
+    static UnknownModelException notServed(org.junit.jupiter.api.function.Executable call) {
+        var e = assertThrows(UnknownModelException.class, call);
+        assertTrue(e.getMessage().contains("--allow-downloads"), e.getMessage());
+        return e;
+    }
+
+    /** By default, only the models it was started with and catalogue models already downloaded; none is "bad input". */
+    @Test void aModelItWasntStartedWithIsUnknown() throws Exception {
+        Path file = Files.write(dir.resolve("model.gguf"), new byte[] {0});
+        var m = models(false);
+        assertTrue(notServed(() -> m.find("qwen3-4b", Capability.CHAT, false)).getMessage().contains("isn't downloaded"));
+        assertTrue(notServed(() -> m.find(REF, Capability.CHAT, false)).getMessage().contains("isn't one this server was started with"));
+        notServed(() -> m.find(file.toString(), Capability.CHAT, false));
+        notServed(() -> m.find(REF, Capability.EMBEDDING, false));
+        assertTrue(notServed(() -> m.find("tiny-embed", Capability.EMBEDDING, false)).getMessage().contains("isn't downloaded"));
+        // an UnknownModelException is still an IllegalArgumentException, for a caller that only wants "bad input"
+        assertInstanceOf(IllegalArgumentException.class, assertThrows(UnknownModelException.class,
+                () -> m.find("no such model!", Capability.CHAT, false)));
+        assertTrue(assertThrows(UnknownModelException.class, () -> m.find("nothing", Capability.CHAT, false))
+                .getMessage().startsWith("no model nothing: name a catalogue alias"));
+    }
+
+    /** An embedding model known by name is served once its file is here, whatever it was started with. */
+    @Test void anEmbeddingModelKnownByNameIsServedOnceDownloaded() throws Exception {
+        Files.createDirectories(dir.resolve("models"));
+        Files.write(dir.resolve("models/tiny-embed-Q8_0.gguf"), new byte[] {0});
+        var f = models(false).find("Tiny-Embed", Capability.EMBEDDING, false);
+        assertEquals("tiny-embed", f.id());
+        assertEquals(Map.of(), f.files(), "checked only");
+    }
+
+    /** A model that is there but can't be used so is a plain IllegalArgumentException, not an unknown model. */
+    @Test void aModelOfTheWrongKindIsABadRequest() throws Exception {
+        String path = gguf("chat.gguf", "general.architecture", "qwen3").toString();
+        var m = models(true, path);
+        assertEquals("flux2-klein is " + ModelCatalog.require("flux2-klein").kind().aNoun() + "; chat takes "
+                + LocalModels.ids(ModelSet.Kind.CHAT), badRequest(() -> m.find("flux2-klein", Capability.CHAT, false)));
+        assertTrue(badRequest(() -> m.find(path, Capability.IMAGE, false)).contains("image generation needs several files"));
+        assertTrue(badRequest(() -> m.find(path, Capability.SPEECH, false)).contains("speech needs several files"));
+        assertTrue(badRequest(() -> m.find(REF, Capability.IMAGE, false)).contains("loads a model set from the catalogue"));
+        assertEquals("qwen3-4b is " + ModelCatalog.require("qwen3-4b").kind().aNoun()
+                        + "; embeddings take tiny-embed, or an embedding GGUF by org/name:TAG or path",
+                badRequest(() -> m.find("qwen3-4b", Capability.EMBEDDING, false)));
+        var none = new LocalModels(hub(), new ModelPool(1L << 30, null), List.of(), true, Map.of(), PullListener.NONE, s -> {}, LocalModels.Wording.IN_PROCESS);
+        assertTrue(badRequest(() -> none.find("qwen3-4b", Capability.EMBEDDING, false))
+                .endsWith("; embeddings take an embedding GGUF by org/name:TAG or path"), "none known by name");
+        assertTrue(badRequest(() -> m.find("qwen3-4b", Capability.VISION, false)).startsWith("VISION isn't a use"));
+    }
+
+    private static String badRequest(org.junit.jupiter.api.function.Executable call) {
+        var e = assertThrows(IllegalArgumentException.class, call);
+        assertFalse(e instanceof UnknownModelException, e.getMessage());
+        return e.getMessage();
+    }
+
+    @Test void qwen3AsrIsRefusedForTranscriptionsWithTheWhisperModels() {
+        var m = models(true);
+        String refused = badRequest(() -> m.find("qwen3-asr-0.6b", Capability.TRANSCRIPTION, false));
+        assertTrue(refused.contains("qwen3-asr-0.6b transcribes through llama.cpp, as text without word times"), refused);
+        assertTrue(refused.contains("transcription takes whisper-large-v3-turbo, whisper-base.en ("), refused);
+        assertFalse(badRequest(() -> m.find("kokoro", Capability.TRANSCRIPTION, false)).contains("qwen3-asr"));
+        assertFalse(LocalModels.served(ModelCatalog.require("qwen3-asr-0.6b")));
+        assertTrue(LocalModels.served(ModelCatalog.require("whisper-base.en")));
+        assertTrue(LocalModels.served(ModelCatalog.require("qwen3-4b")));
+        assertFalse(LocalModels.ids(ModelSet.Kind.TRANSCRIPTION).contains("qwen3-asr"));
+        assertTrue(LocalModels.ids(ModelSet.Kind.CHAT).contains("qwen3-vl-4b"), "chat's with vision's");
+    }
+
+    /** The Hub not having a reference is an unknown model; the Hub failing otherwise is an I/O failure. */
+    @Test void aFailureOfTheHubIsUnknownOrIo() throws Exception {
+        var answer = new AtomicInteger(404);
+        var fake = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        fake.createContext("/", x -> { x.getResponseHeaders().set("X-Error-Code", "RepoNotFound"); x.sendResponseHeaders(answer.get(), -1); x.close(); });
+        fake.start();
+        var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(false)
+                .endpoint(java.net.URI.create("http://127.0.0.1:" + fake.getAddress().getPort()))
+                .retryDelay(java.time.Duration.ofMillis(1)).build();
+        try {
+            var m = models(hub, new ModelPool(1L << 30, null), true);
+            var unknown = assertThrows(UnknownModelException.class, () -> m.find(REF, Capability.EMBEDDING, true));
+            assertTrue(unknown.getMessage().startsWith(REF + ": "), unknown.getMessage());
+            assertInstanceOf(HubException.class, unknown.getCause());
+            answer.set(500);
+            var io = assertThrows(UncheckedIOException.class, () -> m.find(REF, Capability.EMBEDDING, true));
+            assertTrue(io.getMessage().startsWith(REF + ": "), io.getMessage());
+            assertTrue(m.found(Capability.EMBEDDING, REF).isEmpty(), "a failure isn't remembered");
+        } finally {
+            fake.stop(0);
+        }
+    }
+
+    /** Offline, a catalogue model or a reference that isn't downloaded is an I/O failure that says why. */
+    @Test void offlineADownloadIsAnIoFailure() {
+        var m = models(true);
+        var set = assertThrows(UncheckedIOException.class, () -> m.find("qwen3-4b", Capability.CHAT, true));
+        assertTrue(set.getMessage().startsWith("qwen3-4b: ") && set.getMessage().contains("HF_HUB_OFFLINE"), set.getMessage());
+        var ref = assertThrows(UncheckedIOException.class, () -> m.find(REF, Capability.CHAT, true));
+        assertTrue(ref.getMessage().startsWith(REF + ": ") && ref.getMessage().contains("HF_HUB_OFFLINE"), ref.getMessage());
+        assertTrue(logged.contains("downloading qwen3-4b: " + ModelCatalog.require("qwen3-4b").title()), logged.toString());
+    }
+
+    /** A catalogue model already downloaded is found with its files, and nothing is downloaded for it. */
+    @Test void aDownloadedCatalogueModelIsFoundWithItsFiles() throws Exception {
+        var set = ModelCatalog.require("qwen3-0.6b");
+        for (var p : set.parts()) {
+            Path f = dir.resolve("models").resolve(p.primary().file());
+            Files.createDirectories(f.getParent());
+            Files.write(f, new byte[] {0});
+        }
+        var f = models(false).find("Qwen3-0.6B", Capability.CHAT, true);
+        assertEquals("CHAT:qwen3-0.6b", f.key());
+        assertEquals(set, f.set());
+        assertTrue(f.files().containsKey("gguf"), f.files().toString());
+        assertTrue(logged.isEmpty(), logged.toString());
+    }
+
+    // ---- leasing ----
+
+    /** Its files' size and the extra bytes in the budget, its slots taken at once, loaded once, and said so. */
+    @Test void aLeaseLoadsOnceSizedByItsFilesAndTheExtra() throws Exception {
+        String path = Files.write(dir.resolve("chat.gguf"), new byte[1234]).toString();
+        var pool = new ModelPool(1L << 30, null);
+        var m = models(hub(), pool, false, path);
+        var f = m.find(path, Capability.CHAT, true);
+        var loads = new AtomicInteger();
+        var model = new AutoCloseable() { @Override public void close() {} };
+        try (var a = m.lease(f, 1000, 2, found -> { assertSame(f, found); loads.incrementAndGet(); return model; });
+             var b = m.<AutoCloseable>lease(f, 1000, 2, found -> { loads.incrementAndGet(); return model; })) {   // a second slot
+            assertSame(model, a.model());
+            assertSame(model, b.model());
+            assertEquals(1, loads.get());
+            var entry = pool.entries().getFirst();
+            assertEquals("CHAT:" + path, entry.key());
+            assertEquals(1234 + 1000, entry.sizeBytes());
+        }
+        assertEquals(List.of("loading " + path + " for chat"), logged);
+        assertThrows(IllegalArgumentException.class, () -> m.lease(f, 0, 1, found -> model), "a key keeps its slots");
+    }
+
+    /** A loader's I/O failure names the model; anything else it throws goes up as it is. */
+    @Test void aLoadersIoFailureNamesTheModel() throws Exception {
+        String path = Files.write(dir.resolve("chat.gguf"), new byte[] {0}).toString();
+        var m = models(false, path);
+        var f = m.find(path, Capability.CHAT, true);
+        var cause = new IOException("disk gone");
+        var e = assertThrows(UncheckedIOException.class, () -> m.lease(f, 0, 1, found -> { throw new UncheckedIOException(cause); }));
+        assertEquals(path + ": " + cause, e.getMessage());
+        assertSame(cause, e.getCause());
+        var other = new IllegalStateException("engine (rc=3): failed");
+        assertSame(other, assertThrows(IllegalStateException.class, () -> m.lease(f, 0, 1, found -> { throw other; })));
+    }
+
+    @Test
+    void aRefusalNamesItsCallerAsTheWordingSays() {
+        var app = new LocalModels(hub(), new ModelPool(1L << 30, null), List.of(), false, EMBEDDINGS, PullListener.NONE, s -> {},
+                LocalModels.Wording.IN_PROCESS);
+        for (String name : List.of(REF, "qwen3-4b", "/no/such/model.gguf", "not a name at all")) {
+            String m = assertThrows(UnknownModelException.class, () -> app.find(name, Capability.CHAT, false)).getMessage();
+            assertFalse(m.contains("server") || m.contains("/v1/") || m.contains("-m ") || m.contains("--allow"), m);
+        }
+        String m = assertThrows(UnknownModelException.class, () -> app.find(REF, Capability.CHAT, false)).getMessage();
+        assertTrue(m.contains("this application only serves") && m.contains("fornax pull " + REF) && m.endsWith("Fornax.models() lists what is here"), m);
+    }
+}

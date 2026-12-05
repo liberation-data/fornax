@@ -2,6 +2,7 @@ package org.liberationdata.fornax.server;
 
 import org.liberationdata.fornax.hub.ModelFacts;
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.llama.LlamaModel.Embeddings;
 import org.liberationdata.fornax.whisper.Transcript;
 
@@ -15,9 +16,6 @@ import java.util.function.Consumer;
  * for one of the wrong kind.
  */
 interface Engines extends AutoCloseable {
-
-    /** What a model is loaded for, which is part of its key in the pool: one GGUF may be loaded for chat and embeddings. */
-    enum Use { CHAT, EMBED, IMAGE, SPEECH, TRANSCRIPTION }
 
     /** One served model, for {@code GET /v1/models}. Its capabilities are what this server does with it. */
     record Listed(String id, String kind, boolean loaded, ModelFacts facts, List<String> capabilities) {}
@@ -51,8 +49,8 @@ interface Engines extends AutoCloseable {
     /** The models this server would serve: those it was started with, those loaded, and what is downloaded. */
     List<Listed> models();
 
-    /** The model a request for use that names none gets, or null. */
-    String defaultModel(Use use);
+    /** The model a request for use (chat, embeddings, images, speech or transcription) that names none gets, or null. */
+    String defaultModel(Capability use);
 
     @Override void close();
 

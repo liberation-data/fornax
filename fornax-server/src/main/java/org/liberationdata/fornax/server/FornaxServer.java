@@ -4,11 +4,11 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.ModelPool;
+import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.PullListener;
 import org.liberationdata.fornax.server.Engines.ImageJob;
 import org.liberationdata.fornax.server.Engines.Stopper;
-import org.liberationdata.fornax.server.Engines.Use;
 import org.liberationdata.fornax.whisper.Transcript;
 
 import javax.imageio.ImageIO;
@@ -266,7 +266,7 @@ public final class FornaxServer implements AutoCloseable {
     // ---- /v1/chat/completions ----
 
     private void chat(HttpExchange ex) throws IOException {
-        ChatRequest req = ChatRequest.of(Json.object(body(ex)), engines.defaultModel(Use.CHAT));
+        ChatRequest req = ChatRequest.of(Json.object(body(ex)), engines.defaultModel(Capability.CHAT));
         String id = "chatcmpl-" + HexFormat.of().formatHex(randomBytes(12));
         long created = System.currentTimeMillis() / 1000;
         if (req.stream()) { stream(ex, req, id, created); return; }
@@ -417,7 +417,7 @@ public final class FornaxServer implements AutoCloseable {
 
     private void embeddings(HttpExchange ex) throws IOException {
         Map<String, Object> body = Json.object(body(ex));
-        String model = ChatRequest.model(body, engines.defaultModel(Use.EMBED));
+        String model = ChatRequest.model(body, engines.defaultModel(Capability.EMBEDDING));
         List<String> texts = new ArrayList<>();
         Object input = body.get("input");
         if (input instanceof String s) texts.add(s);
@@ -471,7 +471,7 @@ public final class FornaxServer implements AutoCloseable {
     private void images(HttpExchange ex) throws IOException {
         Map<String, Object> body = Json.object(body(ex));
         ImageJob job = imageJob(body);
-        String model = ChatRequest.model(body, engines.defaultModel(Use.IMAGE));
+        String model = ChatRequest.model(body, engines.defaultModel(Capability.IMAGE));
         List<Object> data = new ArrayList<>();
         for (BufferedImage img : engines.images(model, job)) data.add(Json.obj("b64_json", Base64.getEncoder().encodeToString(png(img))));
         json(ex, 200, Json.obj("created", System.currentTimeMillis() / 1000, "data", data, "output_format", "png",
@@ -538,7 +538,7 @@ public final class FornaxServer implements AutoCloseable {
         if (!(body.get("input") instanceof String input) || input.isBlank()) throw ApiError.badRequest("input is required", "input");
         if (input.codePointCount(0, input.length()) > MAX_SPEECH_INPUT)   // as OpenAI: speech is one request's text, not a book's
             throw ApiError.badRequest("input can be at most " + MAX_SPEECH_INPUT + " characters; split longer text", "input");
-        String model = ChatRequest.model(body, engines.defaultModel(Use.SPEECH));
+        String model = ChatRequest.model(body, engines.defaultModel(Capability.SPEECH));
         Object format = body.get("response_format");
         if (format != null && !"wav".equals(format)) throw ApiError.badRequest("response_format must be wav", "response_format");
         Object voice = body.get("voice");
@@ -557,7 +557,7 @@ public final class FornaxServer implements AutoCloseable {
         var file = parts.get("file");
         if (file == null) throw ApiError.badRequest("file is required (a WAV)", "file");
         String model = parts.containsKey("model") && !parts.get("model").text().isBlank() ? parts.get("model").text().strip()
-                : engines.defaultModel(Use.TRANSCRIPTION);
+                : engines.defaultModel(Capability.TRANSCRIPTION);
         if (model == null) throw ApiError.badRequest("model is required", "model");
         String format = parts.containsKey("response_format") ? parts.get("response_format").text().strip() : "json";
         if (!Set.of("json", "text", "verbose_json", "srt", "vtt").contains(format))

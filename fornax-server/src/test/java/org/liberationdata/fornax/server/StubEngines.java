@@ -3,6 +3,7 @@ package org.liberationdata.fornax.server;
 import org.liberationdata.fornax.hub.ModelFacts;
 import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.whisper.Transcript;
 
 import java.awt.image.BufferedImage;
@@ -104,13 +105,13 @@ class StubEngines implements Engines {
                 new Listed("flux2-klein", "image", false, ModelFacts.NONE, List.of("image")));
     }
 
-    @Override public String defaultModel(Use use) {
+    @Override public String defaultModel(Capability use) {
         return switch (use) {
             case CHAT -> "qwen3-4b";
-            case EMBED -> "qwen3-embedding-0.6b";
+            case EMBEDDING -> "qwen3-embedding-0.6b";
             case SPEECH -> "kokoro";
             case TRANSCRIPTION -> "whisper-base.en";
-            case IMAGE -> null;
+            default -> null;
         };
     }
 
