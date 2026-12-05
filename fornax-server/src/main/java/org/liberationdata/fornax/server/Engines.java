@@ -3,9 +3,10 @@ package org.liberationdata.fornax.server;
 import org.liberationdata.fornax.hub.ModelFacts;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.Embeddings;
 import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.Speech;
-import org.liberationdata.fornax.llama.LlamaModel.Embeddings;
+import org.liberationdata.fornax.internal.Stopper;
 import org.liberationdata.fornax.whisper.Transcript;
 
 import java.util.List;
@@ -28,8 +29,9 @@ interface Engines extends AutoCloseable {
     record ImageJob(String prompt, int width, int height, Integer steps, Double cfg, long seed, int n) {}
 
     /**
-     * {@code LlamaModel.chatJson}: the engine's response JSON for {@code requestJson}, with the content streamed to
-     * {@code onContent} (null for none) as it is generated. {@code stop} is attached to the model while it runs.
+     * The engine's response JSON for {@code requestJson} ({@code LlamaModel.chatJson}'s), with the content streamed to
+     * {@code onContent} (null for none) as it is generated. {@code stop} is attached to the request while it runs, and
+     * stops only it.
      */
     String chat(String model, String requestJson, boolean images, Consumer<String> onContent, Stopper stop);
 
@@ -58,27 +60,4 @@ interface Engines extends AutoCloseable {
     String defaultModel(Capability use);
 
     @Override void close();
-
-    /**
-     * Stops a running generation from another thread (a client that has gone) or from its own callback (a stop
-     * sequence). A stop asked for before the model is attached takes effect when it is.
-     */
-    final class Stopper {
-        private Runnable cancel;
-        private boolean requested;
-
-        synchronized void attach(Runnable cancel) {
-            this.cancel = cancel;
-            if (requested) cancel.run();
-        }
-
-        synchronized void detach() { cancel = null; }
-
-        synchronized void stop() {
-            requested = true;
-            if (cancel != null) cancel.run();
-        }
-
-        synchronized boolean requested() { return requested; }
-    }
 }

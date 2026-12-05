@@ -3,6 +3,7 @@ package org.liberationdata.fornax.llama;
 import org.liberationdata.fornax.EngineFailure;
 import org.liberationdata.fornax.ModelFailedException;
 import org.liberationdata.fornax.InProcessProvider;
+import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.LocalModels.Found;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Chat;
@@ -16,6 +17,8 @@ import org.liberationdata.fornax.api.internal.Json;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
+import org.liberationdata.fornax.internal.JsonChat;
+import org.liberationdata.fornax.internal.Stopper;
 
 import java.util.EnumSet;
 import java.util.List;
@@ -23,6 +26,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.Flow;
+import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.ToLongBiFunction;
 
 /**
@@ -34,8 +40,10 @@ import java.util.function.ToLongBiFunction;
  * in-process and on a server ({@link InProcessProvider} has the rest: names, downloads, the pool, closing).
  *
  * <p>Public only for {@link java.util.ServiceLoader}, which finds its {@link Factory}; use it through {@code Fornax}.
+ * Fornax4j Server makes it from its factory and runs its chat and embeddings through {@link JsonChat}, which is
+ * internal.
  */
-public final class LlamaProvider extends InProcessProvider {
+public final class LlamaProvider extends InProcessProvider implements JsonChat {
 
     /** A chat model's slots and their KV cache, from its runtime's context size and {@code parallel}. */
     private final ChatSlots chatSlots;
@@ -71,13 +79,14 @@ public final class LlamaProvider extends InProcessProvider {
         int context = runtime().settings().contextSize();
         int slots = slots(f);
         if (slots > 1) return new LlamaModel(gguf, -1, context, slots);
-        boolean vision = f.set() != null && f.set().kind() == Kind.VISION;
         return switch (f.use()) {
-            case CHAT -> new LlamaModel(gguf, vision ? f.file("mmproj").toString() : null, -1, context);
+            case CHAT -> new LlamaModel(gguf, vision(f) ? f.file("mmproj").toString() : null, -1, context);
             case EMBEDDING -> new LlamaModel(gguf, -1, context, LlamaModel.Mode.EMBED);
             default -> throw new IllegalStateException(f.id() + ": llama.cpp loads no model for " + f.use() + " here");
         };
     }
+
+    private static boolean vision(Found f) { return f.set() != null && f.set().kind() == Kind.VISION; }
 
     @Override protected void stop(AutoCloseable model) { ((LlamaModel) model).cancel(); }
 
@@ -86,6 +95,76 @@ public final class LlamaProvider extends InProcessProvider {
 
     /** The KV cache of a chat model's slots, as the server counts it ({@link ChatSlots#kvBytes}); 0 for one slot. */
     @Override protected long extraBytes(Found f) { return chatSlots.kvBytes(f, slots(f)); }
+
+    // ---- JsonChat: the server's chat and embeddings ----
+
+    /** Images only to a vision model, which is loaded with its mmproj; llama.cpp runs every other chat model. */
+    @Override public void check(Found f, boolean images) {
+        if (images && !vision(f))
+            throw new IllegalArgumentException(f.id() + " takes no images; use a vision model (" + LocalModels.ids(Kind.VISION) + ")");
+    }
+
+    /**
+     * On a model with slots, the request takes one ({@link #chatInSlot}), and a stop ends only it; else the model's
+     * {@code cancel()} stops it. The engine's failures are thrown as they are, not as {@link #chatError} gives them: the
+     * server reads their code.
+     */
+    @Override public String chatJson(String model, String requestJson, Consumer<String> onContent, Stopper stop) {
+        return call(model, Capability.CHAT, (LlamaModel m) -> m.slots() > 1
+                ? chatInSlot(sub -> m.chatJsonAsync(requestJson, List.of(), sub), onContent, stop)
+                : stop.during(m::cancel, () -> m.chatJson(requestJson, onContent)));
+    }
+
+    /** As {@link Handle#embed}, which checks the texts first: a server has checked its own, with its own messages. */
+    @Override public Embeddings embed(String model, List<String> texts) {
+        return call(model, Capability.EMBEDDING, (LlamaModel m) -> {
+            LlamaModel.Embeddings e;
+            try { e = m.embeddings(texts, LlamaModel.EmbedOptions.DEFAULT); }
+            catch (IllegalStateException x) { throw embedError(x); }
+            return new Embeddings(e.vectors(), e.tokens());
+        });
+    }
+
+    /**
+     * A chat on a model with slots, where {@code cancel()} would stop every slot's request. This one is stopped through
+     * its subscription instead (a stop sequence, a client that has gone): the engine then ends just this request with
+     * the text so far, as {@code cancel()} ends a serial chat, so the callers see what they would there. The content
+     * pieces arrive through a buffer on another thread, so this returns only once the last of them has been
+     * delivered: a stream's final chunk must not overtake its content. The engine's failure is thrown as it is, as a
+     * serial chat throws it.
+     *
+     * @param start runs the chat, streaming its content to the subscriber ({@code LlamaModel.chatJsonAsync})
+     */
+    static String chatInSlot(Function<Flow.Subscriber<String>, CompletableFuture<String>> start, Consumer<String> onContent,
+                             Stopper stop) {
+        CompletableFuture<Flow.Subscription> subscribed = new CompletableFuture<>();
+        CompletableFuture<Void> delivered = new CompletableFuture<>();   // no more pieces will reach onContent
+        // attached first, so a stop asked for already cancels the subscription in onSubscribe, before any piece
+        stop.attach(() -> subscribed.thenAccept(s -> { s.cancel(); delivered.complete(null); }));
+        try {
+            var f = start.apply(new Flow.Subscriber<String>() {
+                @Override public void onSubscribe(Flow.Subscription s) {
+                    subscribed.complete(s);
+                    s.request(Long.MAX_VALUE);
+                }
+                @Override public void onNext(String piece) {
+                    if (onContent == null) return;
+                    try { onContent.accept(piece); }
+                    catch (RuntimeException | Error e) { delivered.complete(null); throw e; }   // cancels the subscription
+                }
+                @Override public void onError(Throwable t) { delivered.complete(null); }
+                @Override public void onComplete() { delivered.complete(null); }
+            });
+            String reply = f.join();
+            delivered.join();
+            return reply;
+        } catch (CompletionException e) {
+            if (e.getCause() instanceof RuntimeException re) throw re;
+            throw e;
+        } finally { stop.detach(); }
+    }
+
+    // ---- fornax-api ----
 
     /** The request {@code chatJson} takes for these messages: what the server sends it for a request with only them. */
     static String request(List<Message> messages) { return Json.write(Map.of("messages", Requests.messages(messages))); }
@@ -152,13 +231,7 @@ public final class LlamaProvider extends InProcessProvider {
         /** A text longer than the context is the request's fault, as on a server: every engine failure here is. */
         @Override public Embeddings embed(List<String> texts) {
             need(Capability.EMBEDDING);
-            List<String> checked = Requests.texts(texts);
-            return call(id(), Capability.EMBEDDING, (LlamaModel m) -> {
-                LlamaModel.Embeddings e;
-                try { e = m.embeddings(checked, LlamaModel.EmbedOptions.DEFAULT); }
-                catch (IllegalStateException x) { throw embedError(x); }
-                return new Embeddings(e.vectors(), e.tokens());
-            });
+            return LlamaProvider.this.embed(id(), Requests.texts(texts));
         }
     }
 }

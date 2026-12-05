@@ -9,14 +9,11 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.ToLongBiFunction;
 
 /**
- * How many chat requests a language model takes at once, and what its KV cache for them costs: one rule for Fornax4j
- * Server's routes and fornax-llama's in-process provider, which lease the same models from the same kind of pool, so
- * a model counts the same against the budget whichever loads it.
- *
- * <p>Internal plumbing for Fornax4j's own modules, public only because the server is another module; it may change in
- * any release.
+ * How many chat requests a language model takes at once, and what its KV cache for them costs, for fornax-llama's
+ * in-process provider, which Fornax4j Server's chat runs on too: a model counts the same against the budget whether a
+ * server or {@code Fornax.open()} loads it.
  */
-public final class ChatSlots {
+final class ChatSlots {
     private final int contextSize;
     private final int parallel;
     private final ToLongBiFunction<String, Integer> kvCacheBytes;
@@ -24,12 +21,10 @@ public final class ChatSlots {
     private final Map<String, Long> kvBytes = new ConcurrentHashMap<>();
 
     /**
-     * @param contextSize each slot's context in tokens
-     * @param parallel    the slots a chat model is loaded with ({@code parallel}, 1 for none)
+     * @param contextSize  each slot's context in tokens
+     * @param parallel     the slots a chat model is loaded with ({@code parallel}, 1 for none)
+     * @param kvCacheBytes the KV cache's size (GGUF, context tokens): {@code LlamaModel::kvCacheBytes}, but in tests
      */
-    public ChatSlots(int contextSize, int parallel) { this(contextSize, parallel, LlamaModel::kvCacheBytes); }
-
-    /** With the KV cache's size worked out by {@code kvCacheBytes} (GGUF, context tokens): the engine's, but in tests. */
     ChatSlots(int contextSize, int parallel, ToLongBiFunction<String, Integer> kvCacheBytes) {
         this.contextSize = contextSize;
         this.parallel = parallel;
@@ -40,7 +35,7 @@ public final class ChatSlots {
      * A model's slots: {@code parallel} for a chat model, except a vision model, whose images a model with slots can't
      * take; 1 for the rest (embeddings run one call at a time).
      */
-    public int slots(Found f) {
+    int slots(Found f) {
         return f.use() == Capability.CHAT && !(f.set() != null && f.set().kind() == Kind.VISION) ? parallel : 1;
     }
 
@@ -49,7 +44,7 @@ public final class ChatSlots {
      * tokens, worked out from its GGUF's header once a model. 0 for one slot: the pool counts such a model by its files
      * alone, as the server always has.
      */
-    public long kvBytes(Found f, int slots) {
+    long kvBytes(Found f, int slots) {
         if (slots <= 1) return 0;
         String gguf = f.file("gguf").toString();
         return kvBytes.computeIfAbsent(gguf + "#" + slots, k -> kvCacheBytes.applyAsLong(gguf, contextSize * slots));

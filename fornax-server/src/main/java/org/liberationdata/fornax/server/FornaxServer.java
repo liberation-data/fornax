@@ -12,9 +12,9 @@ import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.internal.Wav;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.PullListener;
+import org.liberationdata.fornax.internal.Stopper;
 import org.liberationdata.fornax.sd.ImageGeneration;
 import org.liberationdata.fornax.server.Engines.ImageJob;
-import org.liberationdata.fornax.server.Engines.Stopper;
 import org.liberationdata.fornax.whisper.Transcript;
 
 import java.io.ByteArrayOutputStream;

@@ -1,23 +1,26 @@
-package org.liberationdata.fornax.server;
+package org.liberationdata.fornax.llama;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.liberationdata.fornax.ModelThread;
-import org.liberationdata.fornax.server.Engines.Stopper;
+import org.liberationdata.fornax.internal.Stopper;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * A chat on a model with slots, as the server runs it ({@link ProviderEngines#chatInSlot}), against a ModelThread with
- * lanes standing in for the model: an engine that streams numbered pieces and, stopped, ends with what it has, as the
- * batched llama.cpp shim does. No model is loaded.
+ * A chat on a model with slots, as the server runs it through the provider ({@link LlamaProvider#chatInSlot}), against
+ * a ModelThread with lanes standing in for the model: an engine that streams numbered pieces and, stopped, ends with
+ * what it has, as the batched llama.cpp shim does. No model is loaded.
  */
 @Timeout(20)
 class ChatInSlotTest {
@@ -31,7 +34,7 @@ class ChatInSlotTest {
      * machine, and overflow instead.)
      */
     String chat(int n, java.util.function.Consumer<String> onContent, Stopper stop) {
-        return ProviderEngines.chatInSlot(sub -> thread.<String, String>submit((c, sink) -> {
+        return LlamaProvider.chatInSlot(sub -> thread.<String, String>submit((c, sink) -> {
             for (int i = 0; i < n; i++) {
                 if (c.stopRequested()) return "stopped after " + i;
                 sink.accept(String.valueOf(i));
@@ -82,11 +85,25 @@ class ChatInSlotTest {
                 new Stopper()));
     }
 
-    @Test void theEnginesRefusalIsTheSameApiErrorAsTheSerialPath() {
-        ApiError e = assertThrows(ApiError.class, () -> ProviderEngines.chatInSlot(sub -> thread.<String, String>submit((c, sink) -> {
-            throw new IllegalStateException("llama chat failed (rc=2): the prompt is 9000 tokens, more than the context");
-        }, sub), null, new Stopper()));
-        assertEquals(400, e.status);
-        assertTrue(e.getMessage().contains("more than the context"), e.getMessage());
+    /** As the serial chat throws it: with its code, which the server reads for context_length_exceeded. */
+    @Test void theEnginesRefusalIsThrownAsItIs() {
+        var refusal = new IllegalStateException("llama chat failed (rc=2): the prompt is 9000 tokens, more than the context");
+        assertSame(refusal, assertThrows(IllegalStateException.class, () -> LlamaProvider.chatInSlot(
+                sub -> thread.<String, String>submit((c, sink) -> { throw refusal; }, sub), null, new Stopper())));
+    }
+
+    /**
+     * Two requests on the model's two slots at once: stopping one (its client has gone) ends it with its text so far,
+     * and the other runs on to its end. cancel() would have stopped both.
+     */
+    @Test void aStopEndsOnlyItsOwnSlotsRequest() throws Exception {
+        Stopper first = new Stopper(), second = new Stopper();
+        CountDownLatch bothStarted = new CountDownLatch(2);
+        var a = CompletableFuture.supplyAsync(() -> chat(100_000, p -> { if (p.equals("0")) bothStarted.countDown(); }, first));
+        var b = CompletableFuture.supplyAsync(() -> chat(300, p -> { if (p.equals("0")) bothStarted.countDown(); }, second));
+        assertTrue(bothStarted.await(10, TimeUnit.SECONDS), "both slots generating");
+        first.stop();
+        assertTrue(a.get(10, TimeUnit.SECONDS).startsWith("stopped after"));
+        assertEquals("all", b.get(10, TimeUnit.SECONDS), "the other request ran on");
     }
 }

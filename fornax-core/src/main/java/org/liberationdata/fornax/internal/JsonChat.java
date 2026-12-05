@@ -1,0 +1,70 @@
+package org.liberationdata.fornax.internal;
+
+import org.liberationdata.fornax.LocalModels.Found;
+import org.liberationdata.fornax.api.Embeddings;
+
+import java.util.List;
+import java.util.function.Consumer;
+
+/**
+ * Chat and embeddings as Fornax4j Server's routes run them, on a language engine's in-process provider (fornax-llama's,
+ * or fornax-jitllm's): the request as OpenAI-style JSON and the engine's whole reply as JSON, with its tool calls and
+ * reasoning, which fornax-api's {@link org.liberationdata.fornax.api.Chat} doesn't carry yet (issue #335). The server
+ * runs these on the same provider, pool and {@code close()} a {@code Fornax.open()} caller gets, so each capability has
+ * one implementation.
+ *
+ * <p>On the provider, not on a model's handle, as {@code Transcripts} is on whisper's: the server finds a model for the
+ * route's use whatever its name says (a GGUF named on {@code /v1/embeddings} is loaded for embeddings, even if its name
+ * and header would say chat), where {@code open} would go by the name.
+ *
+ * <p>The calls fail as {@link org.liberationdata.fornax.InProcessProvider}'s do, with one difference that is the point:
+ * the engine's own failures come through untranslated, with their code ({@code "llama chat failed (rc=2): ..."}), so
+ * that the server can tell a prompt longer than the context ({@code context_length_exceeded}) from a schema it can't
+ * take.
+ *
+ * <p><b>Not API.</b> Internal plumbing between Fornax4j's own modules, public only because the server is another module.
+ * Don't build on it: it may change or go in any release. Applications chat through
+ * {@link org.liberationdata.fornax.api.Chat} and embed through {@link org.liberationdata.fornax.api.Embedder}.
+ */
+public interface JsonChat {
+
+    /**
+     * Refuses a chat this engine can't run before anything is loaded or downloaded, so that a stream can still answer
+     * with an error status: images to a model that isn't a vision model, or a model the engine doesn't run.
+     *
+     * @param model  the model found for chat ({@code LocalModels.find}), its files fetched or not
+     * @param images whether the request has images in it
+     * @throws org.liberationdata.fornax.ModelRefusedException for the model itself (the engine doesn't run it): the
+     *                                                         model's fault
+     * @throws IllegalArgumentException                        for the request's messages (images the model can't take)
+     */
+    void check(Found model, boolean images);
+
+    /**
+     * The engine's reply to an OpenAI-style chat request: {@code {"message": {"role", "content", "reasoning_content",
+     * "tool_calls"}, "finish_reason", "usage"}}, the model found for chat whatever its name says. Call {@link #check}
+     * first: this doesn't look at the request's images.
+     *
+     * @param model       the model's name, as {@link #check}'s was found by
+     * @param requestJson the request as the engine takes it ({@code chatJson})
+     * @param onContent   the content as it is generated, or null; a piece it throws for (a client that has gone) fails
+     *                    the call with that exception
+     * @param stop        attached to this request while it runs: a stop ends it with the text so far, and stops only it,
+     *                    never another request on the same model's other slots
+     * @throws IllegalStateException the engine's failure as it is, its code in the message; "this Fornax is closed" if
+     *                               the provider closes; and as {@code InProcessProvider.call} throws (a
+     *                               {@code ModelRefusedException} for a model the lookup refuses, fornax-api's
+     *                               {@code ModelFailedException} for a model that failed)
+     */
+    String chatJson(String model, String requestJson, Consumer<String> onContent, Stopper stop);
+
+    /**
+     * One embedding per text, normalised, and the tokens they took, the model found for embeddings whatever its name
+     * says. The texts are the caller's to check: none empty, none with a NUL in it.
+     *
+     * @throws IllegalArgumentException a text the engine refused (one longer than the context), with the engine's message
+     *                                  without its code, and the engine's exception, with it, as its cause; and as
+     *                                  {@code InProcessProvider.call} throws
+     */
+    Embeddings embed(String model, List<String> texts);
+}

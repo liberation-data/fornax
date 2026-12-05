@@ -10,6 +10,7 @@ import org.liberationdata.fornax.ModelPool;
 import org.liberationdata.fornax.ModelRefusedException;
 import org.liberationdata.fornax.UnknownModelException;
 import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.Embeddings;
 import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.ImageMaker;
@@ -26,9 +27,11 @@ import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelReferences;
 import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
-import org.liberationdata.fornax.jitllm.JitLlmModel;
-import org.liberationdata.fornax.llama.ChatSlots;
+import org.liberationdata.fornax.internal.JsonChat;
+import org.liberationdata.fornax.internal.Stopper;
+import org.liberationdata.fornax.jitllm.JitLlmProvider;
 import org.liberationdata.fornax.llama.LlamaModel;
+import org.liberationdata.fornax.llama.LlamaProvider;
 import org.liberationdata.fornax.sd.DiffusionProvider;
 import org.liberationdata.fornax.tts.TtsProvider;
 import org.liberationdata.fornax.whisper.Transcript;
@@ -45,25 +48,24 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
-import java.util.concurrent.Flow;
 import java.util.function.Consumer;
-import java.util.function.Function;
+import java.util.stream.Stream;
 
 /**
  * The server's engines, on the in-process providers a Java caller gets through fornax-api ({@code Fornax.open()}), so
- * each capability has one implementation: images, speech and transcription run on fornax-sd's, fornax-tts's and
- * fornax-whisper's providers, made here over one {@link LocalRuntime} with the server's settings. Chat and embeddings
- * still load llama.cpp or jitllm models here, on the same runtime, until they move to their providers too.
+ * each capability has one implementation: chat and embeddings run on fornax-llama's provider (or fornax-jitllm's, when
+ * jitllm is the language engine), images, speech and transcription on fornax-sd's, fornax-tts's and fornax-whisper's,
+ * all made here over one {@link LocalRuntime} with the server's settings. Nothing is loaded here: the providers load
+ * their own models. What stays is the server's: each request's model looked up first (a name that names nothing is a
+ * 404 before anything is downloaded), what the providers throw as HTTP errors, and the listing.
  *
  * <p>A model named by a request is found with the runtime's {@link LocalModels} (downloaded the first time, when
  * downloads are allowed; otherwise it must be one the server was started with, or a catalogue model already
  * downloaded), and kept loaded in its {@link ModelPool}, one for every model of every kind, which unloads the least
  * recently used to stay within its budget, and idle ones after its timeout. A model has one request at a time; others
- * wait for it. With {@code parallel} above 1, a language model is loaded with that many slots and has that many
- * requests at once ({@link #chatInSlot}), its KV cache counted in its size. What LocalModels and the providers refuse
- * becomes an HTTP error here, in one place ({@link #apiError}, {@link #provided}).
+ * wait for it. With {@code parallel} above 1, a llama.cpp language model is loaded with that many slots and has that
+ * many requests at once, its KV cache counted in its size (fornax-llama's provider does both). What LocalModels and the
+ * providers refuse becomes an HTTP error here, in one place ({@link #apiError}, {@link #provided}, {@link #engineError}).
  *
  * <p>A name is a catalogue alias ({@code qwen3-4b}, {@code flux2-klein}, {@code kokoro}, {@code whisper-base.en}), an
  * {@code org/name[:TAG]} reference to one GGUF (or whisper.cpp) file, or a path to one. Embeddings take
@@ -75,12 +77,22 @@ final class ProviderEngines implements Engines {
     private static final LlamaModel.Weights EMBEDDING_WEIGHTS = LlamaModel.Weights.QWEN3_EMBEDDING_0_6B;
 
     /**
-     * The providers the server runs images, transcription and speech on, made from their factories rather than found
+     * The providers the server runs transcription, images and speech on, made from their factories rather than found
      * with {@link java.util.ServiceLoader}: the server depends on these engine modules, and a provider found on the
      * classpath besides would serve a route the server's own code doesn't.
      */
     static final List<LocalProvider.Factory> PROVIDERS =
             List.of(new WhisperProvider.Factory(), new DiffusionProvider.Factory(), new TtsProvider.Factory());
+
+    /**
+     * The language engine's provider, for chat and embeddings, then {@link #PROVIDERS}: fornax-llama's, or fornax-jitllm's
+     * for jitllm, which only the server makes (it has no {@code Fornax.open()} plan yet).
+     */
+    static List<LocalProvider.Factory> providers(FornaxServer.LanguageEngine languageEngine) {
+        LocalProvider.Factory language = languageEngine == FornaxServer.LanguageEngine.JITLLM
+                ? new JitLlmProvider.Factory() : new LlamaProvider.Factory();
+        return Stream.concat(Stream.of(language), PROVIDERS.stream()).toList();
+    }
 
     private final LocalRuntime runtime;
     /** The providers' shared state, with {@link #runtime} put in it first: closed after them, which closes the runtime. */
@@ -89,12 +101,10 @@ final class ProviderEngines implements Engines {
     private final List<LocalProvider> providers;
     private final LocalProvider imageProvider, speechProvider;
     private final Transcripts transcripts;
+    private final JsonChat chats, embedder;
     private final FornaxHub hub;
     private final ModelPool pool;
     private final List<String> configured;
-    private final int contextSize;
-    /** A language model's slots ({@code parallel}) and their KV cache: fornax-llama's provider counts them alike. */
-    private final ChatSlots chatSlots;
     /** Each listed model's facts, by use, GGUF, size and modification time: a file is read again only once it changes. */
     private final Map<String, ModelFacts> facts = new java.util.concurrent.ConcurrentHashMap<>();
     /** How the server's refusals read: its operator serves another model by restarting it with -m or --allow-downloads. */
@@ -105,31 +115,27 @@ final class ProviderEngines implements Engines {
     private final LocalModels models;
     private final boolean jitllm;   // language and embedding models run on jitllm, not llama.cpp
 
-    /** Over a runtime made with these settings ({@link FornaxServer.Builder}'s), with the providers of {@link #PROVIDERS}. */
+    /** Over a runtime made with these settings ({@link FornaxServer.Builder}'s), with the providers of {@link #providers}. */
     ProviderEngines(LocalRuntime.Settings settings, FornaxServer.LanguageEngine languageEngine) {
-        this(settings, languageEngine, PROVIDERS);
+        this(settings, languageEngine, providers(languageEngine));
     }
 
     /**
      * Makes the runtime, puts it in a fresh state and makes the providers over it, so they find and keep models as the
-     * routes here do. Registers the language models' leases with the runtime first, for {@link #warm}: llama.cpp and
-     * jitllm models are loaded here, not by a provider, until chat and embeddings move to theirs.
+     * routes here do; each registers its uses with the runtime, for {@link #warm}.
      *
-     * @param factories the providers' factories, among them one for each of images, speech and transcription (that one
-     *                  a {@link Transcripts}): {@link #PROVIDERS}, or a test's
-     * @throws IllegalArgumentException for parallel above 1 on jitllm, before the runtime (and its pool's reaper) is made,
-     *                                  and as {@link LocalRuntime.Settings} refuses settings
+     * @param languageEngine what the listing says a vision model can do: nothing on jitllm, which doesn't run one
+     * @param factories      the providers' factories, among them one for each of chat, embeddings, images, speech and
+     *                       transcription (chat's and embeddings' a {@link JsonChat}, transcription's a
+     *                       {@link Transcripts}): {@link #providers}, or a test's
+     * @throws IllegalArgumentException as {@link LocalRuntime.Settings} refuses settings, and for parallel above 1 on
+     *                                  jitllm (its provider's refusal; the runtime made is closed again)
      */
-    @SuppressWarnings("this-escape")   // this::lease, which the runtime calls only from warm(), once this is made
     ProviderEngines(LocalRuntime.Settings settings, FornaxServer.LanguageEngine languageEngine,
                     List<LocalProvider.Factory> factories) {
         this.jitllm = languageEngine == FornaxServer.LanguageEngine.JITLLM;
-        if (jitllm && settings.parallel() > 1)
-            throw new IllegalArgumentException("parallel is for llama.cpp; jitllm answers one request at a time per model");
-        this.chatSlots = new ChatSlots(settings.contextSize(), settings.parallel());
         this.hub = settings.hub();
         this.configured = settings.models();
-        this.contextSize = settings.contextSize();
         this.runtime = new LocalRuntime(settings);
         this.pool = runtime.pool();
         this.models = runtime.models();
@@ -137,10 +143,10 @@ final class ProviderEngines implements Engines {
         List<LocalProvider> made = new ArrayList<>();
         try {
             state.put(LocalRuntime.class, runtime);
-            runtime.leases(Capability.CHAT, this::lease);
-            runtime.leases(Capability.EMBEDDING, this::lease);
             for (LocalProvider.Factory f : factories) made.add(f.create(FornaxConfig.local(), state));
             this.providers = List.copyOf(made);
+            this.chats = jsonChat(Capability.CHAT);
+            this.embedder = jsonChat(Capability.EMBEDDING);
             this.imageProvider = provider(Capability.IMAGE);
             this.speechProvider = provider(Capability.SPEECH);
             if (!(provider(Capability.TRANSCRIPTION) instanceof Transcripts t))
@@ -159,19 +165,25 @@ final class ProviderEngines implements Engines {
                 .orElseThrow(() -> new IllegalStateException("no provider here runs " + c));
     }
 
-    /** The runtime its providers and its own language models share: one pool, one budget, one {@link LocalModels}. */
+    /** The first provider made for this use, which must run it as the server's routes do: through {@link JsonChat}. */
+    private JsonChat jsonChat(Capability use) {
+        if (!(provider(use) instanceof JsonChat c))
+            throw new IllegalStateException("the " + use.name().toLowerCase(Locale.ROOT) + " provider has no JSON chat (JsonChat)");
+        return c;
+    }
+
+    /** The runtime its providers share: one pool, one budget, one {@link LocalModels}. */
     LocalRuntime runtime() { return runtime; }
 
     /**
      * Loads (downloading first if need be) each model the server was started with, for what {@link LocalModels#use}
-     * says it is: {@link LocalRuntime#warm}, which logs each "loaded ... in ...s". A chat model this server's language
-     * engine can't run (a vision model on jitllm) fails first, before anything is downloaded. What the lookup refuses
-     * fails as the HTTP error a request would get ({@link #apiError}), which {@link FornaxServer#start} reports by its
-     * message.
+     * says it is: {@link LocalRuntime#warm}, through the provider for that use, which logs each "loaded ... in ...s". A
+     * chat model this server's language engine can't run (a vision model on jitllm) fails first, before anything is
+     * downloaded. What the lookup refuses fails as the HTTP error a request would get ({@link #apiError}), which
+     * {@link FornaxServer#start} reports by its message.
      */
     void warm() {
-        for (String name : configured)
-            if (models.use(name) == Capability.CHAT) check(find(name, Capability.CHAT, false), false);
+        for (String name : configured) if (models.use(name) == Capability.CHAT) checkChat(name, false);
         try { runtime.warm(); }
         catch (IllegalArgumentException | UncheckedIOException e) { throw apiError(e); }
     }
@@ -183,74 +195,25 @@ final class ProviderEngines implements Engines {
 
     @Override public void checkChat(String model, boolean images) { check(find(model, Capability.CHAT, false), images); }
 
+    /** The language engine's refusal: a model it doesn't run a 400 on {@code model}, images it can't take on {@code messages}. */
     private void check(Found f, boolean images) {
-        if (jitllm && f.set() != null && f.set().kind() == Kind.VISION)
-            throw ApiError.badRequest(f.id() + " is a vision model, which this server's language engine (jitllm) doesn't run", "model");
-        if (jitllm && images)
-            throw ApiError.badRequest("this server's language engine (jitllm) takes no images", "messages");
-        if (images && (f.set() == null || f.set().kind() != Kind.VISION))
-            throw ApiError.badRequest(f.id() + " takes no images; use a vision model (" + LocalModels.ids(Kind.VISION) + ")", "messages");
-    }
-
-    @Override public String chat(String model, String requestJson, boolean images, Consumer<String> onContent, Stopper stop) {
-        Found f = find(model, Capability.CHAT, true);
-        check(f, images);
-        try (ModelPool.Lease<AutoCloseable> lease = lease(f)) {
-            if (lease.model() instanceof JitLlmModel j) {
-                stop.attach(j::cancel);
-                try { return j.chatJson(requestJson, onContent); }
-                catch (IllegalStateException e) { throw engineError(e); }
-                finally { stop.detach(); }
-            }
-            LlamaModel m = (LlamaModel) lease.model();
-            if (m.slots() > 1) return chatInSlot(sub -> m.chatJsonAsync(requestJson, List.of(), sub), onContent, stop);
-            stop.attach(m::cancel);
-            try { return m.chatJson(requestJson, onContent); }
-            catch (IllegalStateException e) { throw engineError(e); }
-            finally { stop.detach(); }
-        }
+        try { chats.check(f, images); }
+        catch (RuntimeException e) { throw provided(e, "messages"); }
     }
 
     /**
-     * A chat on a model with slots, where cancel() would stop every slot's request. This one is stopped through its
-     * subscription instead (a stop sequence, a client that has gone): the engine then ends just this request with the
-     * text so far, as {@code cancel()} ends a serial chat, so the callers see what they would there. The content
-     * pieces arrive through a buffer on another thread, so this returns only once the last of them has been
-     * delivered: the stream's final chunk must not overtake its content.
-     * @param start runs the chat, streaming its content to the subscriber ({@code LlamaModel.chatJsonAsync})
+     * The language engine's provider's {@link JsonChat}: on a model with slots, the request has one, and a stop ends
+     * only it. The engine's failures come back with their code, which {@link #engineError} reads.
      */
-    static String chatInSlot(Function<Flow.Subscriber<String>, CompletableFuture<String>> start, Consumer<String> onContent,
-                             Stopper stop) {
-        CompletableFuture<Flow.Subscription> subscribed = new CompletableFuture<>();
-        CompletableFuture<Void> delivered = new CompletableFuture<>();   // no more pieces will reach onContent
-        // attached first, so a stop asked for already cancels the subscription in onSubscribe, before any piece
-        stop.attach(() -> subscribed.thenAccept(s -> { s.cancel(); delivered.complete(null); }));
-        try {
-            var f = start.apply(new Flow.Subscriber<String>() {
-                @Override public void onSubscribe(Flow.Subscription s) {
-                    subscribed.complete(s);
-                    s.request(Long.MAX_VALUE);
-                }
-                @Override public void onNext(String piece) {
-                    if (onContent == null) return;
-                    try { onContent.accept(piece); }
-                    catch (RuntimeException | Error e) { delivered.complete(null); throw e; }   // cancels the subscription
-                }
-                @Override public void onError(Throwable t) { delivered.complete(null); }
-                @Override public void onComplete() { delivered.complete(null); }
-            });
-            String reply = f.join();
-            delivered.join();
-            return reply;
-        } catch (CompletionException e) {
-            if (e.getCause() instanceof IllegalStateException ise) throw engineError(ise);
-            if (e.getCause() instanceof RuntimeException re) throw re;
-            throw e;
-        } finally { stop.detach(); }
+    @Override public String chat(String model, String requestJson, boolean images, Consumer<String> onContent, Stopper stop) {
+        Found f = find(model, Capability.CHAT, true);
+        check(f, images);
+        try { return chats.chatJson(f.id(), requestJson, onContent, stop); }
+        catch (RuntimeException e) {
+            RuntimeException told = provided(e, null);
+            throw told instanceof IllegalStateException ise ? engineError(ise) : told;
+        }
     }
-
-    /** An engine's message without its "engine (rc=N): " prefix. */
-    static String withoutCode(IllegalStateException e) { return EngineFailure.withoutCode(e); }
 
     /**
      * A failure the request caused (rc 2: the prompt is longer than the context; 6: a bad schema; 7: bad input) as a
@@ -266,20 +229,17 @@ final class ProviderEngines implements Engines {
 
     // ---- embeddings ----
 
-    @Override public LlamaModel.Embeddings embed(String model, List<String> texts) {
+    /**
+     * The language engine's provider's embeddings. A text it refuses (one longer than the context) is a 400 on
+     * {@code input}, with the engine's message without its code; the code goes to the server's log.
+     */
+    @Override public Embeddings embed(String model, List<String> texts) {
         Found f = find(model, Capability.EMBEDDING, true);
-        try (ModelPool.Lease<AutoCloseable> lease = lease(f)) {
-            if (lease.model() instanceof JitLlmModel j) {
-                // only a text longer than the context is the request's fault; running out of GPU memory isn't
-                try { return j.embeddings(texts); }
-                catch (IllegalStateException e) {
-                    if (EngineFailure.code(e).isPresent()) throw ApiError.badRequest(withoutCode(e), "input");
-                    throw e;
-                }
-            }
-            try { return ((LlamaModel) lease.model()).embeddings(texts, LlamaModel.EmbedOptions.DEFAULT); }
-            catch (ModelFailedException e) { throw e; }
-            catch (IllegalStateException e) { throw ApiError.badRequest(e.getMessage(), "input"); }   // a text longer than the context
+        try { return embedder.embed(f.id(), texts); }
+        catch (RuntimeException e) {
+            if (e instanceof IllegalArgumentException && e.getCause() instanceof IllegalStateException engine)
+                runtime.settings().log().accept("embeddings refused: " + engine.getMessage());
+            throw provided(e, "input");
         }
     }
 
@@ -440,15 +400,16 @@ final class ProviderEngines implements Engines {
     }
 
     /**
-     * Closes the providers, which stops the image or transcription each is running (speech, which the engine decodes
-     * in one go, finishes first), and then the state, which closes the runtime: its pool unloads every model.
+     * Closes the providers, which stops the chat, embedding, image or transcription each is running (speech, which the
+     * engine decodes in one go, finishes first), and then the state, which closes the runtime: its pool unloads every
+     * model.
      */
     @Override public void close() {
         RuntimeException first = state.closeAfter(providers);
         if (first != null) throw first;
     }
 
-    // ---- finding and loading ----
+    // ---- finding ----
 
     /**
      * The model a request names, for use ({@link LocalModels#find}), its refusals as the HTTP errors they are: a name
@@ -459,61 +420,11 @@ final class ProviderEngines implements Engines {
         catch (RuntimeException e) { throw apiError(e); }
     }
 
-    /** The model, from the pool, loaded now unless it already is: its KV cache counted in its size when it has slots. */
-    @SuppressWarnings("unchecked")
-    <M extends AutoCloseable> ModelPool.Lease<M> lease(Found f) {
-        int slots = slots(f);
-        long kv = chatSlots.kvBytes(f, slots);
-        try { return (ModelPool.Lease<M>) (ModelPool.Lease<?>) models.lease(f, kv, slots, this::load); }
-        catch (UncheckedIOException e) { throw apiError(e); }   // an engine's other failures, and load's ApiErrors, as they are
-    }
-
     /** What {@link LocalModels} throws, as the server's error: the one place its exceptions become HTTP statuses. */
     static RuntimeException apiError(RuntimeException e) {
         if (e instanceof UnknownModelException) return ApiError.noSuchModel(e.getMessage());
         if (e instanceof IllegalArgumentException) return ApiError.badRequest(e.getMessage(), "model");
         if (e instanceof UncheckedIOException || e instanceof IllegalStateException) return ApiError.server(e);
         return e;
-    }
-
-    /**
-     * A language model's slots ({@link ChatSlots#slots}): {@code parallel}, except for a vision model, whose images a
-     * model with slots can't take, and on jitllm, which has none.
-     */
-    int slots(Found f) { return jitllm ? 1 : chatSlots.slots(f); }
-
-    private AutoCloseable load(Found f) {
-        if (jitllm && (f.use() == Capability.CHAT || f.use() == Capability.EMBEDDING)) {
-            try {
-                return f.use() == Capability.EMBEDDING
-                        ? new JitLlmModel(f.file("gguf").toString(), jitllmEmbeddingContext(contextSize),
-                                JitLlmModel.Mode.EMBED)
-                        : new JitLlmModel(f.file("gguf").toString(), contextSize, JitLlmModel.Mode.CHAT);
-            } catch (IllegalStateException e) {
-                // a file jitllm has no model for (a vision GGUF named by path or reference): the request's to fix
-                if (String.valueOf(e.getMessage()).contains("(rc=7)")) throw ApiError.badRequest(f.id() + ": " + withoutCode(e), "model");
-                throw e;
-            }
-        }
-        int slots = slots(f);
-        if (slots > 1) return new LlamaModel(f.file("gguf").toString(), -1, contextSize, slots);
-        return switch (f.use()) {
-            case CHAT -> new LlamaModel(f.file("gguf").toString(),
-                    f.set() != null && f.set().kind() == Kind.VISION ? f.file("mmproj").toString() : null, -1, contextSize);
-            case EMBEDDING -> new LlamaModel(f.file("gguf").toString(), -1, contextSize, LlamaModel.Mode.EMBED);
-            default -> throw new IllegalStateException(f.id() + ": the server loads no model for " + f.use());
-        };
-    }
-
-    /**
-     * The context a jitllm embedding model is loaded with: llama.cpp's embedding default (2048 tokens), or contextSize
-     * if that is smaller. llama.cpp's embedding context starts at 512 tokens and grows up to contextSize when a text
-     * needs it; jitllm reserves the KV cache for the whole context when the model loads, and can't grow it without
-     * reloading the model, so a fixed context the size of llama.cpp's default stands in for that. 0 (the model's
-     * own, 32768 tokens for Qwen3-Embedding) would reserve the most, so it gets the default too.
-     */
-    static int jitllmEmbeddingContext(int contextSize) {
-        int d = LlamaModel.defaultContext(LlamaModel.Mode.EMBED);
-        return contextSize > 0 ? Math.min(contextSize, d) : d;
     }
 }
