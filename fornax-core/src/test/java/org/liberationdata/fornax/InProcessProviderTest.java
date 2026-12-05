@@ -15,6 +15,7 @@ import org.liberationdata.fornax.api.UnsupportedCapabilityException;
 import org.liberationdata.fornax.api.internal.SharedState;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.GgufHeaderTest;
+import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelFolders;
 
 import java.nio.file.Files;
@@ -98,6 +99,37 @@ class InProcessProviderTest {
             assertEquals("again", chat.chat(List.of(Message.user("again"))).text());
             assertEquals(1, p.loaded.size(), "kept in the pool between calls");
             assertEquals(List.of(new ModelInfo(path, Set.of(Capability.CHAT))), p.models());
+        }
+    }
+
+    /** A catalogue model's files in the test's Hugging Face cache, at the commits it pins: as a download leaves them. */
+    void downloaded(String id) throws Exception {
+        for (var part : ModelCatalog.byName(id).orElseThrow().parts()) {
+            var s = part.sources().getFirst();
+            cached(s.repo(), s.revision(), s.file());
+        }
+    }
+
+    void cached(String repo, String commit, String file) throws Exception {
+        Path r = dir.resolve("hf/models--" + repo.replace("/", "--"));
+        Files.createDirectories(r.resolve("snapshots/" + commit));
+        Files.createDirectories(r.resolve("refs"));
+        Files.writeString(r.resolve("refs/main"), commit);
+        Files.write(r.resolve("snapshots/" + commit + "/" + file), new byte[] {0});
+    }
+
+    /** What it would run without a download, with the traits a server lists them with; nothing loaded to list them. */
+    @Test
+    void listsTheDownloadedModelsItRunsAndTheEmbeddingsItKnowsByName() throws Exception {
+        downloaded("qwen3-4b");
+        downloaded("qwen3-vl-4b");
+        downloaded("whisper-base.en");   // another engine's
+        cached("org/tiny-embedding-GGUF", "c".repeat(40), "tiny.gguf");
+        try (var p = new Echo(shared, hub())) {
+            assertEquals(List.of(new ModelInfo("qwen3-4b", Set.of(Capability.CHAT)),
+                    new ModelInfo("qwen3-vl-4b", Set.of(Capability.CHAT, Capability.VISION)),
+                    new ModelInfo("tiny-embedding", Set.of(Capability.EMBEDDING))), p.models());
+            assertTrue(p.loaded.isEmpty());
         }
     }
 

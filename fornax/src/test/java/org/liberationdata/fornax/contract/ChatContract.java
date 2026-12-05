@@ -1,15 +1,18 @@
 package org.liberationdata.fornax.contract;
 
 import org.junit.jupiter.api.Test;
+import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Chat;
 import org.liberationdata.fornax.api.Embedder;
 import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.Message;
 import org.liberationdata.fornax.api.Model;
+import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.Reply;
 import org.liberationdata.fornax.api.UnsupportedCapabilityException;
 
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -62,6 +65,14 @@ abstract class ChatContract {
     @Test
     void refusesNoMessages() {
         assertEquals("messages can't be empty", assertThrows(IllegalArgumentException.class, () -> chat().chat(List.of())).getMessage());
+    }
+
+    /** Listed by the name it was opened with, and with the traits it opens with, wherever it runs. */
+    @Test
+    void isListedAsItOpens() {
+        assertTrue(fornax().models(Capability.CHAT).contains(new ModelInfo(Sides.CHAT, Set.of(Capability.CHAT))),
+                fornax().models().toString());
+        assertEquals(Set.of(Capability.CHAT), fornax().open(Sides.CHAT).capabilities());
     }
 
     @Test

@@ -1,13 +1,16 @@
 package org.liberationdata.fornax.contract;
 
 import org.junit.jupiter.api.Test;
+import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Chat;
 import org.liberationdata.fornax.api.Embedder;
 import org.liberationdata.fornax.api.Embeddings;
 import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.Model;
+import org.liberationdata.fornax.api.ModelInfo;
 
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -35,6 +38,14 @@ abstract class EmbedderContract {
     void refusesNoTextsAndEmptyOnes() {
         assertThrows(IllegalArgumentException.class, () -> embedder().embed(List.of()));
         assertThrows(IllegalArgumentException.class, () -> embedder().embed(List.of("a brick kiln", "")));
+    }
+
+    /** Listed by the name it was opened with, and with the traits it opens with, wherever it runs. */
+    @Test
+    void isListedAsItOpens() {
+        assertTrue(fornax().models(Capability.EMBEDDING).contains(new ModelInfo(Sides.EMBEDDING, Set.of(Capability.EMBEDDING))),
+                fornax().models().toString());
+        assertEquals(Set.of(Capability.EMBEDDING), fornax().open(Sides.EMBEDDING).capabilities());
     }
 
     @Test
