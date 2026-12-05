@@ -1,5 +1,7 @@
 package org.liberationdata.fornax;
 
+import org.liberationdata.fornax.api.internal.Wav;
+
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -164,17 +166,11 @@ public record Audio(float[] left, float[] right, int sampleRate) {
         try (var out = new FileOutputStream(f)) { out.write(wav()); }
     }
 
-    /** The audio as a WAV file's bytes: 16-bit PCM, stereo, at its own sample rate (what {@link #writeWav} writes). */
-    public byte[] wav() {
-        int n = left.length;
-        ByteBuffer b = ByteBuffer.allocate(44 + n * 4).order(ByteOrder.LITTLE_ENDIAN);
-        b.put("RIFF".getBytes()).putInt(36 + n * 4).put("WAVE".getBytes())
-         .put("fmt ".getBytes()).putInt(16).putShort((short) 1).putShort((short) 2)
-         .putInt(sampleRate).putInt(sampleRate * 4).putShort((short) 4).putShort((short) 16)
-         .put("data".getBytes()).putInt(n * 4);
-        for (int i = 0; i < n; i++) { b.putShort(pcm16(left[i])); b.putShort(pcm16(right[i])); }
-        return b.array();
-    }
+    /**
+     * The audio as a WAV file's bytes: 16-bit PCM, stereo, at its own sample rate (what {@link #writeWav} writes), as
+     * fornax-api's {@code Wav} writes every WAV, so a Fornax4j Server's speech and an in-process speaker's are the same.
+     */
+    public byte[] wav() { return Wav.write(sampleRate, left, right); }
 
     /**
      * Reads a WAV file: 8, 16, 24 or 32-bit integer PCM or 32/64-bit float, any number of channels (a mono file plays
@@ -243,11 +239,9 @@ public record Audio(float[] left, float[] right, int sampleRate) {
         if (isFloat) return bits == 32 ? b.getFloat(p) : (float) b.getDouble(p);
         return switch (bits) {
             case 8 -> ((b.get(p) & 0xff) - 128) / 128f;
-            case 16 -> b.getShort(p) / 32768f;
+            case 16 -> Wav.sample16(b.getShort(p));
             case 24 -> ((b.get(p) & 0xff) | (b.get(p + 1) & 0xff) << 8 | b.get(p + 2) << 16) / 8388608f;
             default -> b.getInt(p) / 2147483648f;
         };
     }
-
-    private static short pcm16(float v) { return (short) Math.round(Math.max(-1f, Math.min(1f, v)) * 32767f); }
 }

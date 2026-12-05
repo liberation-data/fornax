@@ -92,6 +92,8 @@ Package `org.liberationdata.fornax.tts`. See [Speech](/docs/guides/speech/).
 | `speakAsync(text, voice, options[, subscriber])`, `speakStream(text, voice, options)` | `speak` on the model's own thread, optionally streaming chunks to a `Flow.Subscriber`; `streamOn(executor, bufferSize)` |
 | `TtsModel.Weights` | the models Fornax4j knows by name: `KOKORO`, `ZONOS3`, `LFM3_AUDIO`, `TINY_VOCA`, `CHATTERBOX_TURBO`, `SOPRANO`, `VOXCPM2`, `QWEN3_TTS`; `named(...)`, `vision()`, `model()`, `mmproj()`, `downloaded()`, `downloadCommand()` |
 | `TtsModel.Options` | `lang`, `temperature`, `seed`, `speed`, `maxFrames`; `DEFAULT` and a `with...` for each |
+| `TtsProvider` | `Fornax.open()`'s speech in-process: found through `ServiceLoader` when fornax-tts is on the classpath; use it through `Fornax` |
+| `SpeechGeneration` | how Fornax4j Server and `TtsProvider` both speak with a catalogue set (`load(found)`, `speak(tts, text, voice, speed)`), so the two speak alike. For Fornax's own modules |
 
 ## fornax-sd
 
@@ -112,6 +114,8 @@ Package `org.liberationdata.fornax.sd`. See [Images](/docs/guides/images/) and [
 | `DiffusionModel.Video` | `frames`, `fps`, `audio` (or `null`), `seconds()` |
 | `Upscaler` | an ESRGAN-family upscaler: `new Upscaler(path[, tileSize])`, `scale()`, `upscale(image[, factor])` (a power of `scale()`), `upscaleAsync(...)` on its own thread; it can't be cancelled mid-pass |
 | `Sd` | the raw bindings to stable-diffusion.cpp's C API; `Sd.SdException` is what a failed call throws |
+| `DiffusionProvider` | `Fornax.open()`'s images in-process: found through `ServiceLoader` when fornax-sd is on the classpath; use it through `Fornax` |
+| `ImageGeneration` | how Fornax4j Server and `DiffusionProvider` both draw from a prompt with a catalogue set (`load(found)`, `requests(...)` with the set's own steps and guidance, `png(image)`), so the two give the same PNGs. For Fornax's own modules |
 
 Option keys are stable-diffusion.cpp's, from its
 [C API guide](https://github.com/leejet/stable-diffusion.cpp/blob/master/docs/guides/c_api.md).
@@ -194,9 +198,10 @@ Package `org.liberationdata.fornax.api`, JDK only: ask for a capability rather t
 ([#324](https://github.com/liberation-data/fornax4j/issues/324)).
 
 Where a model runs is the configuration's: on a Fornax4j Server (`fornax.server`), or in-process, by the engine modules
-on the classpath. `fornax-llama` runs chat (a vision model's too) and embeddings, `fornax-whisper` transcription, and
-`org.fornax4j:fornax` brings every engine at once. A model is named as the server names it: a catalogue alias
-(`qwen3-4b`, `qwen3-embedding-0.6b`, `whisper-base.en`), an `org/name:TAG` reference or a path. In-process, a model
+on the classpath. `fornax-llama` runs chat (a vision model's too) and embeddings, `fornax-whisper` transcription,
+`fornax-sd` images and `fornax-tts` speech, and `org.fornax4j:fornax` brings every engine at once. A model is named as
+the server names it: a catalogue alias (`qwen3-4b`, `qwen3-embedding-0.6b`, `whisper-base.en`, `flux2-klein`,
+`kokoro`), an `org/name:TAG` reference or a path (images and speech take an alias: they load a set of files). In-process, a model
 not yet downloaded is downloaded on its first call, as `new LlamaModel("qwen3-4b")` does; `Fornax.open(id)` itself
 downloads and loads nothing. The models a `Fornax` loads share one memory budget, the server's default (24 GB, idle
 ones unloaded after 15 minutes), and load with the server's default context (8192 tokens), so a call answers and fails
@@ -205,13 +210,16 @@ on the GPU a `ModelFailedException` with the same message on either, and `close(
 
 | Type | |
 |---|---|
-| `Fornax` | `Fornax.open()` (settings below) or `open(FornaxConfig)`; `open(id)` gives a `Model`, `chat(id)`, `embedder(id)` and `transcriber(id)` its interfaces, `models(traits...)` lists; `close()` unloads and cuts off calls under way |
+| `Fornax` | `Fornax.open()` (settings below) or `open(FornaxConfig)`; `open(id)` gives a `Model`, `chat(id)`, `embedder(id)`, `transcriber(id)`, `imageMaker(id)` and `speaker(id)` its interfaces, `models(traits...)` lists; `close()` unloads and cuts off calls under way |
 | `FornaxConfig` | where each model runs: `local()`, `fromEnvironment()`, `fromSettings(lookup)` or `builder()` (`server(uri[, key])`, `model(id, server[, key])`, `local(id)`) |
 | `Model`, `Capability` | a model's `id()` and traits (`capabilities()`); `as(Chat.class)` or `is(...)`, checked before any call; `UnsupportedCapabilityException` for a trait it lacks |
 | `Chat`, `Embedder`, `Transcriber` | `chat(messages)` and `chatAsync` (a `Reply`; cancelling its future stops the answer, in-process or on a server, where it is streamed so the server sees the client go), `embed(texts)` (`Embeddings`), `transcribe(samples, sampleRate[, language])` (a `Transcription`) |
+| `ImageMaker` | `generate(prompt)` (one 1024x1024 image), `generate(ImageRequest)` (a `List<Image>`, in order of their seeds) and `generateAsync`: cancelling its future stops the drawing in-process at its next step; on a server it hangs up, but the server draws on (an images reply isn't streamed, so the server can't tell). An image set that edits a picture (`qwen-image-edit`) hasn't the trait |
+| `ImageRequest`, `Image` | what to draw: `ImageRequest.of(prompt)` (1024x1024, one image, the model's own steps and guidance, a random seed), `withSize(w, h)` (multiples of 16, 64 to 4096 a side, at most 4 megapixels), `withN` (1 to 8, seeds counting up), `withSteps` (1 to 100), `withCfgScale`, `withSeed`; and what was drawn: a PNG's bytes (`png()`, the same in-process and from a server) with its `width()` and `height()` |
+| `Speaker`, `Speech` | `speak(text[, voice[, speed]])`: up to 4096 characters, a voice of the model's own or null for its default (OpenAI's names, `alloy`, ..., get the default too; another is refused naming the model's voices), a speed from 0.25 to 4 or 0 for the model's own pace. A `Speech` is mono `samples()` from -1 to 1 (16-bit values, as a server's WAV carries them; in-process speech goes through that WAV too) at the model's `sampleRate()`, with `seconds()` and `wav()` |
 | `ModelFailedException` | a model that failed part-way, usually on the GPU (an `IllegalStateException`): not the request's fault, so not to be sent again as it is. In-process and from a server alike, its message is one of two fixed sentences, `ModelFailedException.FAILED` (the next call loads the model again) or `DEVICE_LOST` (`deviceLost()`: restart the application), deliberately short: no path or worker, which in-process are in its cause, and on a server in its log. fornax-core's own, which the engines throw with the detail, is one; `of(cause)` gives the short one |
 | `Message`, `ModelInfo` | a chat's turn (`system`, `user`, `assistant`), and a model `models(...)` lists with its traits |
-| `spi.LocalProvider` | for engine modules: runs models in-process, found through `ServiceLoader` as a `LocalProvider.Factory`, which `create(config, shared)` gets the `Fornax`'s `LocalProvider.Shared` state: one of each type for all its providers (their models' pool), closed after them. fornax-llama's `LlamaProvider` and fornax-whisper's `WhisperProvider` are two, each over fornax-core's `InProcessProvider` |
+| `spi.LocalProvider` | for engine modules: runs models in-process, found through `ServiceLoader` as a `LocalProvider.Factory`, which `create(config, shared)` gets the `Fornax`'s `LocalProvider.Shared` state: one of each type for all its providers (their models' pool), closed after them. fornax-llama's `LlamaProvider`, fornax-whisper's `WhisperProvider`, fornax-sd's `DiffusionProvider` and fornax-tts's `TtsProvider`, each over fornax-core's `InProcessProvider` |
 
 ## fornax-examples
 

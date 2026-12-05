@@ -247,7 +247,9 @@ public abstract class InProcessProvider implements LocalProvider {
 
         protected Handle(String id, Set<Capability> traits) {
             this.id = Objects.requireNonNull(id, "id");
-            this.traits = Collections.unmodifiableSet(EnumSet.copyOf(traits));
+            EnumSet<Capability> t = EnumSet.noneOf(Capability.class);   // copyOf refuses an empty set, which a model may have
+            t.addAll(traits);
+            this.traits = Collections.unmodifiableSet(t);
         }
 
         @Override public final String id() { return id; }

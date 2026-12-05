@@ -3,6 +3,7 @@ package org.liberationdata.fornax.api;
 import org.liberationdata.fornax.api.internal.Json;
 import org.liberationdata.fornax.api.internal.Languages;
 import org.liberationdata.fornax.api.internal.Requests;
+import org.liberationdata.fornax.api.internal.Wav;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
@@ -17,10 +18,10 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.EnumSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -32,6 +33,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 
 /**
  * A Fornax4j Server, through its OpenAI-compatible routes: the remote side of each capability interface. Its errors
@@ -39,7 +41,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * an error event with code {@code model_failed}) {@link ModelFailedException} with the server's message, which is the
  * in-process one, anything else {@link IllegalStateException}, and a server that can't be reached
  * {@link UncheckedIOException}. Once the {@link Fornax} is closed, its models' calls are {@link IllegalStateException}.
- * An async chat is streamed, so that cancelling it stops the answer on the server, as it does in-process.
+ * An async chat is streamed, so that cancelling it stops the answer on the server, as it does in-process. An async
+ * image isn't (OpenAI's images route has no stream), so cancelling it hangs up but leaves the server drawing.
  */
 final class RemoteServer {
 
@@ -125,6 +128,38 @@ final class RemoteServer {
             throw new CancellationException("interrupted while waiting for " + base);
         }
         return reply(res);
+    }
+
+    /** The reply's bytes (a WAV, from the speech route), or the exception its error status stands for. */
+    private byte[] bytes(HttpRequest req) {
+        checkOpen();
+        HttpResponse<byte[]> res;
+        try { res = http.send(req, HttpResponse.BodyHandlers.ofByteArray()); }
+        catch (IOException e) { throw unreachable(e); }
+        catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new CancellationException("interrupted while waiting for " + base);
+        }
+        if (res.statusCode() / 100 != 2) reply(res.statusCode(), new String(res.body(), StandardCharsets.UTF_8));
+        return res.body();
+    }
+
+    /**
+     * {@link #json} off the calling thread, its JSON read by {@code read}. Cancelling the future aborts the exchange; a
+     * server that writes nothing until it is done (an image's reply) goes on with the work, as it can't tell.
+     */
+    private <R> CompletableFuture<R> jsonAsync(HttpRequest req, Function<Object, R> read) {
+        checkOpen();
+        var out = new CompletableFuture<R>();
+        var sent = http.sendAsync(req, HttpResponse.BodyHandlers.ofString());
+        sent.whenComplete((res, e) -> {
+            Throwable c = e instanceof CompletionException && e.getCause() != null ? e.getCause() : e;
+            if (c != null) { out.completeExceptionally(c instanceof IOException io ? unreachable(io) : c); return; }
+            try { out.complete(read.apply(reply(res))); }
+            catch (RuntimeException x) { out.completeExceptionally(x); }
+        });
+        out.whenComplete((r, e) -> { if (e instanceof CancellationException) sent.cancel(true); });
+        return out;
     }
 
     /**
@@ -238,7 +273,7 @@ final class RemoteServer {
 
     // ---- the capabilities ----
 
-    final class RemoteModel implements Chat, Embedder, Transcriber {
+    final class RemoteModel implements Chat, Embedder, Transcriber, ImageMaker, Speaker {
         private final String id;
         private final Set<Capability> traits;
 
@@ -310,11 +345,79 @@ final class RemoteServer {
             if (language != null) fields.put("language", language);
             String boundary = "fornax" + HexFormat.of().formatHex(randomBytes());
             var req = request("audio/transcriptions").header("Content-Type", "multipart/form-data; boundary=" + boundary)
-                    .POST(HttpRequest.BodyPublishers.ofByteArray(multipart(boundary, fields, wav(samples, sampleRate)))).build();
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(multipart(boundary, fields, Wav.write(sampleRate, samples)))).build();
             Map<String, Object> r = Json.map(json(req));
             return new Transcription(r.get("text") instanceof String t ? t.strip() : "",
                     r.get("language") instanceof String l ? Languages.code(l) : null);
         }
+
+        @Override public List<Image> generate(ImageRequest request) {
+            need(Capability.IMAGE);
+            return images(json(post("images/generations", imageBody(Requests.image(request)))));
+        }
+
+        /** Hangs up when cancelled, but the server draws on: its reply isn't streamed ({@link #jsonAsync}). */
+        @Override public CompletableFuture<List<Image>> generateAsync(ImageRequest request) {
+            need(Capability.IMAGE);
+            return jsonAsync(post("images/generations", imageBody(Requests.image(request))), RemoteServer.this::images);
+        }
+
+        /** The request as {@code /v1/images/generations} takes it: what is left out the server chooses, as in-process. */
+        private Map<String, Object> imageBody(ImageRequest r) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("model", id);
+            body.put("prompt", r.prompt());
+            body.put("n", r.n());
+            body.put("size", r.width() + "x" + r.height());
+            body.put("response_format", "b64_json");
+            if (r.steps() != null) body.put("steps", r.steps());
+            if (r.cfgScale() != null) body.put("cfg_scale", r.cfgScale());
+            if (r.seed() != null) body.put("seed", r.seed());
+            return body;
+        }
+
+        /** The server's WAV read as an in-process {@link Speaker}'s speech is ({@link Wav#speech}), 16-bit alike. */
+        @Override public Speech speak(String text, String voice, float speed) {
+            need(Capability.SPEECH);
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("model", id);
+            body.put("input", Requests.speechText(text, "text"));
+            if (Requests.voice(voice) != null) body.put("voice", voice);
+            if (Requests.speed(speed) != 0) body.put("speed", speed);
+            body.put("response_format", "wav");
+            byte[] wav = bytes(post("audio/speech", body));
+            try { return Wav.speech(wav); }
+            catch (IllegalArgumentException e) {
+                throw new IllegalStateException(base + " answered with something that isn't speech: " + e.getMessage());
+            }
+        }
+    }
+
+    /** {@code /v1/images/generations}' reply: each image's PNG, its size read from the PNG itself. */
+    List<Image> images(Object json) {
+        List<Image> out = new ArrayList<>();
+        List<Object> data = Json.list(Json.map(json).get("data"));
+        if (data != null) for (Object o : data) {
+            Map<String, Object> image = Json.map(o);
+            if (image == null || !(image.get("b64_json") instanceof String b64))
+                throw new IllegalStateException(base + " answered with an image that isn't b64_json");
+            byte[] png;
+            try { png = Base64.getDecoder().decode(b64); }
+            catch (IllegalArgumentException e) {
+                throw new IllegalStateException(base + " answered with an image that isn't base64: " + e.getMessage());
+            }
+            out.add(png(png));
+        }
+        return out;
+    }
+
+    /** A PNG with its size, from its header (IHDR): the server sends no size of its own for each image. */
+    private Image png(byte[] png) {
+        ByteBuffer b = ByteBuffer.wrap(png);   // big-endian, as PNG is
+        if (png.length < 24 || b.getLong(0) != 0x89504E470D0A1A0AL || b.getInt(12) != 0x49484452   // the signature, "IHDR"
+                || b.getInt(16) <= 0 || b.getInt(20) <= 0)
+            throw new IllegalStateException(base + " answered with an image that isn't a PNG");
+        return new Image(png, b.getInt(16), b.getInt(20));
     }
 
     private static int whole(Object n) { return n instanceof Number x ? x.intValue() : 0; }
@@ -336,17 +439,5 @@ final class RemoteServer {
         out.writeBytes(wav);
         out.writeBytes(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
         return out.toByteArray();
-    }
-
-    /** Mono 16-bit PCM: what every WAV reader takes, at a quarter of float's size and well past whisper's needs. */
-    static byte[] wav(float[] samples, int sampleRate) {
-        int data = samples.length * 2;
-        ByteBuffer b = ByteBuffer.allocate(44 + data).order(ByteOrder.LITTLE_ENDIAN);
-        b.put("RIFF".getBytes(StandardCharsets.US_ASCII)).putInt(36 + data).put("WAVE".getBytes(StandardCharsets.US_ASCII));
-        b.put("fmt ".getBytes(StandardCharsets.US_ASCII)).putInt(16).putShort((short) 1).putShort((short) 1)
-                .putInt(sampleRate).putInt(sampleRate * 2).putShort((short) 2).putShort((short) 16);
-        b.put("data".getBytes(StandardCharsets.US_ASCII)).putInt(data);
-        for (float s : samples) b.putShort((short) Math.round(Math.max(-1f, Math.min(1f, s)) * 32767));
-        return b.array();
     }
 }

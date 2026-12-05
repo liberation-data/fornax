@@ -27,8 +27,9 @@ import java.util.stream.Collectors;
  *
  * Where each model runs is {@link FornaxConfig}'s. In-process models come from the engine modules on the classpath
  * ({@link LocalProvider}): {@code org.fornax4j:fornax} for every engine, or an engine's own module, such as
- * {@code org.fornax4j:fornax-llama} (chat and embeddings) or {@code org.fornax4j:fornax-whisper} (transcription), for
- * an app that carries only what it uses. Its engines share one memory budget for the models they load
+ * {@code org.fornax4j:fornax-llama} (chat and embeddings), {@code org.fornax4j:fornax-whisper} (transcription),
+ * {@code org.fornax4j:fornax-sd} (images) or {@code org.fornax4j:fornax-tts} (speech), for an app that carries only
+ * what it uses. Its engines share one memory budget for the models they load
  * ({@link LocalProvider.Shared}); another {@code Fornax} has its own.
  */
 public final class Fornax implements AutoCloseable {
@@ -83,6 +84,12 @@ public final class Fornax implements AutoCloseable {
 
     /** {@code open(id).as(Transcriber.class)}, refused first as {@link #chat} is. */
     public Transcriber transcriber(String id) { return open(id, Transcriber.class); }
+
+    /** {@code open(id).as(ImageMaker.class)}, refused first as {@link #chat} is. */
+    public ImageMaker imageMaker(String id) { return open(id, ImageMaker.class); }
+
+    /** {@code open(id).as(Speaker.class)}, refused first as {@link #chat} is. */
+    public Speaker speaker(String id) { return open(id, Speaker.class); }
 
     private <T> T open(String id, Class<T> api) {
         Capability c = Capability.of(api);

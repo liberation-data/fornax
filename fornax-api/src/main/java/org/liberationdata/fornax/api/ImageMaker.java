@@ -1,0 +1,37 @@
+package org.liberationdata.fornax.api;
+
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+
+/**
+ * A model that draws images from a prompt ({@link Capability#IMAGE}). Thread-safe; one image at a time per model, so
+ * calls wait their turn. A model that edits an image it is given (Qwen-Image-Edit) needs one, so it hasn't this trait.
+ */
+public interface ImageMaker extends Model {
+
+    /** One 1024x1024 image of the prompt, with the model's own settings ({@link ImageRequest#of}). */
+    default Image generate(String prompt) { return generate(ImageRequest.of(prompt)).getFirst(); }
+
+    /**
+     * The images asked for, in order of their seeds.
+     *
+     * @throws IllegalArgumentException before anything is sent or loaded, for a blank prompt or one with a NUL in it, a
+     *         size that isn't in multiples of 16 from 64 to 4096 a side or is past 4 megapixels, {@code n} outside 1 to 8,
+     *         steps outside 1 to 100, or a negative or NaN cfg scale; and for a prompt that names a file
+     *         ({@code <image:PATH>}), which the engine would open
+     * @throws ModelFailedException if the model failed part-way, usually on the GPU: not the request's fault, so not to
+     *         be sent again as it is; the same message in-process and from a server. The next call loads the model
+     *         again, unless the device was lost ({@link ModelFailedException#deviceLost()})
+     */
+    List<Image> generate(ImageRequest request);
+
+    /**
+     * {@link #generate(ImageRequest)}, off the calling thread: an image takes seconds on a GPU and minutes on a CPU. The
+     * future fails as {@link #generate} does, with the exception itself rather than a wrapper.
+     *
+     * <p>Cancelling the future stops the drawing in-process, at its next step. On a Fornax4j Server it stops the wait and
+     * hangs up, but the server goes on drawing the image under way (and the others asked for) until it is done: a reply
+     * that isn't streamed writes nothing until then, so the server can't tell that its client has gone.
+     */
+    CompletableFuture<List<Image>> generateAsync(ImageRequest request);
+}

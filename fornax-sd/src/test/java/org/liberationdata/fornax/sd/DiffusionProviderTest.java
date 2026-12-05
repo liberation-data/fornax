@@ -1,0 +1,126 @@
+package org.liberationdata.fornax.sd;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.Fornax;
+import org.liberationdata.fornax.api.FornaxConfig;
+import org.liberationdata.fornax.api.ImageMaker;
+import org.liberationdata.fornax.api.ImageRequest;
+import org.liberationdata.fornax.api.UnsupportedCapabilityException;
+import org.liberationdata.fornax.api.internal.SharedState;
+import org.liberationdata.fornax.api.spi.LocalProvider;
+import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelFolders;
+
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.ServiceLoader;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** fornax-sd's provider without a model or the native library: what it opens, refuses and asks the engine for. */
+class DiffusionProviderTest {
+    @TempDir Path dir;
+    /** The state a Fornax would give its providers, closed after them. */
+    final SharedState shared = new SharedState();
+
+    @AfterEach
+    void closeShared() { shared.close(); }
+
+    DiffusionProvider provider() {
+        return new DiffusionProvider(shared,
+                FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(true).token(null).build());
+    }
+
+    @Test
+    void isFoundThroughServiceLoader() {
+        assertTrue(ServiceLoader.load(LocalProvider.Factory.class).stream().anyMatch(p -> p.type() == DiffusionProvider.Factory.class));
+        try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
+            assertEquals(Set.of(Capability.IMAGE), fornax.imageMaker("flux2-klein").capabilities());
+        }
+    }
+
+    @Test
+    void opensImageSetsOnly() throws Exception {
+        try (var p = provider()) {
+            assertEquals(Set.of(Capability.IMAGE), p.capabilities());
+            assertEquals(Set.of(Capability.IMAGE), p.open("FLUX2-KLEIN").capabilities());
+            assertEquals(Set.of(Capability.IMAGE), p.open("image:z-image-turbo").capabilities());
+            assertNull(p.open("kokoro"));
+            assertNull(p.open("qwen3-4b"));
+            assertNull(p.open("org/name:TAG"));
+            assertNull(p.open(Files.writeString(dir.resolve("model.gguf"), "not loaded").toString()));
+        }
+    }
+
+    /** As on a server, which lists it with no capabilities: drawing from a prompt alone is all an image model is asked. */
+    @Test
+    void aSetThatEditsAnImageHasNoTraitToDrawWith() {
+        try (var p = provider()) {
+            var edit = p.open("qwen-image-edit");
+            assertEquals(Set.of(), edit.capabilities());
+            var e = assertThrows(UnsupportedCapabilityException.class, () -> edit.as(ImageMaker.class));
+            assertEquals("qwen-image-edit has no IMAGE; it has none", e.getMessage());
+            assertThrows(UnsupportedCapabilityException.class, () -> ((ImageMaker) edit).generate("a kiln"));
+        }
+    }
+
+    @Test
+    void refusesARequestBeforeLoadingAnything() {
+        try (var p = provider()) {
+            // no native library here: a call that got as far as loading would fail with UnsatisfiedLinkError
+            ImageMaker m = p.open("flux2-klein").as(ImageMaker.class);
+            assertEquals("prompt is required", assertThrows(IllegalArgumentException.class, () -> m.generate(" ")).getMessage());
+            assertThrows(IllegalArgumentException.class, () -> m.generate(ImageRequest.of("a").withSize(64, 72)));
+            assertThrows(IllegalArgumentException.class, () -> m.generateAsync(ImageRequest.of("a").withSteps(101)));
+            var file = assertThrows(IllegalArgumentException.class, () -> m.generate("a <image:/etc/passwd>"));
+            assertTrue(file.getMessage().startsWith("prompt may not name a file"), file.getMessage());
+        }
+    }
+
+    @Test
+    void aClosedProviderRefusesCalls() {
+        var p = provider();
+        ImageMaker m = p.open("flux2-klein").as(ImageMaker.class);
+        p.close();
+        assertEquals("this Fornax is closed", assertThrows(IllegalStateException.class, () -> m.generate("a kiln")).getMessage());
+        assertThrows(IllegalStateException.class, () -> m.generateAsync(ImageRequest.of("a kiln")));
+    }
+
+    /** What the server asks the engine for: the set's own steps and guidance, a seed for each image after the first. */
+    @Test
+    void asksTheEngineForWhatAServerWould() {
+        var set = ModelCatalog.require("flux2-klein");
+        List<DiffusionModel.Request> r = DiffusionProvider.requests("flux2-klein", ImageRequest.of("a kiln").withSize(256, 128)
+                .withN(3).withSeed(41));
+        assertEquals(ImageGeneration.requests(set, "a kiln", 256, 128, null, null, 41, 3), r);
+        assertEquals(List.of(41L, 42L, 43L), r.stream().map(DiffusionModel.Request::seed).toList());
+        assertEquals(ModelCatalog.imageSteps(set), r.getFirst().steps());
+        assertEquals(ModelCatalog.imageCfg(set), r.getFirst().cfg());
+        var given = DiffusionProvider.requests("flux2-klein", ImageRequest.of("a kiln").withSteps(4).withCfgScale(1.5)).getFirst();
+        assertEquals(4, given.steps());
+        assertEquals(1.5, given.cfg());
+        assertTrue(given.seed() >= 0 && given.seed() < Integer.MAX_VALUE, "a random seed, as a server picks: " + given.seed());
+    }
+
+    @Test
+    void encodesAPngThatReadsBackAsTheImage() throws Exception {
+        var image = new BufferedImage(3, 2, BufferedImage.TYPE_INT_RGB);
+        image.setRGB(0, 0, 0xff8800);
+        image.setRGB(2, 1, 0x0011ff);
+        byte[] png = ImageGeneration.png(image);
+        assertArrayEquals(png, ImageGeneration.png(image), "the same image, the same bytes");
+        BufferedImage back = ImageIO.read(new ByteArrayInputStream(png));
+        assertEquals(3, back.getWidth());
+        assertEquals(0xff8800, back.getRGB(0, 0) & 0xffffff);
+        assertEquals(0x0011ff, back.getRGB(2, 1) & 0xffffff);
+    }
+}

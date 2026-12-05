@@ -21,7 +21,8 @@ public interface Model {
     }
 
     /**
-     * This model as {@code api} ({@link Chat}, {@link Embedder}, {@link Transcriber}). By default the handle itself,
+     * This model as {@code api} ({@link Chat}, {@link Embedder}, {@link Transcriber}, {@link ImageMaker},
+     * {@link Speaker}). By default the handle itself,
      * so every provider refuses a missing trait alike; one whose handle isn't every interface its traits allow
      * overrides it.
      *
