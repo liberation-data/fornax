@@ -117,20 +117,21 @@ public final class LocalModels {
      * @param log            where "downloading ..." and "loading ..." go
      * @param wording        how its refusals name the caller ({@link Wording#IN_PROCESS} for one in this process)
      * @throws IllegalArgumentException for an embedding reference that doesn't name its file
+     * @throws NullPointerException     for a null argument: each is used only later, in a download, a load or a refusal
      */
     public LocalModels(FornaxHub hub, ModelPool pool, List<String> configured, boolean allowDownloads,
                        Map<String, String> embeddings, PullListener pulls, Consumer<String> log, Wording wording) {
         for (var e : embeddings.entrySet())
             if (ModelRef.tryParse(e.getValue()).filter(r -> r.tag() != null).isEmpty())
                 throw new IllegalArgumentException(e.getKey() + ": " + e.getValue() + " isn't an org/name:file reference");
-        this.hub = hub;
-        this.pool = pool;
+        this.hub = Objects.requireNonNull(hub, "hub");
+        this.pool = Objects.requireNonNull(pool, "pool");
         this.configured = List.copyOf(configured);
         this.allowDownloads = allowDownloads;
         this.embeddings = Collections.unmodifiableMap(new LinkedHashMap<>(embeddings));
-        this.pulls = pulls;
-        this.log = log;
-        this.wording = wording;
+        this.pulls = Objects.requireNonNull(pulls, "pulls");
+        this.log = Objects.requireNonNull(log, "log");
+        this.wording = Objects.requireNonNull(wording, "wording");
     }
 
     // ---- what a model is for ----

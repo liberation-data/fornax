@@ -348,6 +348,20 @@ class LocalModelsTest {
         assertThrows(NullPointerException.class, () -> new LocalModels.Wording("this", n -> "", null));
     }
 
+    /** Each part a LocalModels is made with is required when it is made, not first used in a download, load or refusal. */
+    @Test void aLocalModelsNeedsEachPart() {
+        var pool = new ModelPool(1L << 30, null);
+        var w = LocalModels.Wording.IN_PROCESS;
+        var none = PullListener.NONE;
+        List<org.junit.jupiter.api.function.Executable> nulls = List.of(
+                () -> new LocalModels(null, pool, List.of(), false, Map.of(), none, s -> {}, w),
+                () -> new LocalModels(hub(), null, List.of(), false, Map.of(), none, s -> {}, w),
+                () -> new LocalModels(hub(), pool, List.of(), false, Map.of(), null, s -> {}, w),
+                () -> new LocalModels(hub(), pool, List.of(), false, Map.of(), none, null, w),
+                () -> new LocalModels(hub(), pool, List.of(), false, Map.of(), none, s -> {}, null));
+        for (var call : nulls) assertThrows(NullPointerException.class, call);
+    }
+
     @Test
     void aRefusalNamesItsCallerAsTheWordingSays() {
         var app = new LocalModels(hub(), new ModelPool(1L << 30, null), List.of(), false, EMBEDDINGS, PullListener.NONE, s -> {},
