@@ -46,4 +46,27 @@ class JsonTest {
     @Test void writesRawJsonAsItIs() {
         assertEquals("{\"r\":{\"x\":1}}", Json.write(Json.obj("r", Json.raw("{\"x\":1}"))));
     }
+
+    /**
+     * Studio reads no file it saved through this parser: the app keeps its settings, theme and chosen models with its
+     * own JavaScript (JSON.parse), and the server's one saved file, outputs/NAME.json, is written for the user and never
+     * read back. What this parser does read from Studio is request bodies, which the app writes with JSON.stringify:
+     * strict JSON in every case, as these, shaped as it writes them, show. (Model output, the other input, has its own
+     * fallback where it is parsed.) The old parser's leniencies (01, 1., unknown escapes) are nothing JSON.stringify
+     * writes.
+     */
+    @Test void readsRequestBodiesAsTheAppWritesThem() {
+        var m = Json.object("{\"prompt\":\"a \\\"kiln\\\"\\n\\u0001\\u2028 \\ud83d\\ude00 é\",\"seed\":-0,\"cfg\":1e+21,"
+                + "\"w\":1e-7,\"steps\":4,\"tools\":[],\"opts\":{\"thinking\":false,\"stop\":null},\"lone\":\"\\ud800\"}");
+        assertEquals("a \"kiln\"\n\u0001\u2028 \ud83d\ude00 é", m.get("prompt"));
+        assertEquals(0L, m.get("seed"));
+        assertEquals(1e21, m.get("cfg"));
+        assertEquals(1e-7, m.get("w"));
+        assertEquals(4L, m.get("steps"));
+        assertEquals(List.of(), m.get("tools"));
+        assertEquals("\ud800", m.get("lone"));
+        var opts = Json.object(Json.write(m.get("opts")));
+        assertEquals(false, opts.get("thinking"));
+        assertTrue(opts.containsKey("stop") && opts.get("stop") == null);
+    }
 }
