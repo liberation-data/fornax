@@ -126,7 +126,9 @@ open("kiln.png", "wb").write(base64.b64decode(r.data[0].b64_json))
 megapixels (2048x2048, or 4096x1024; default 1024x1024); `n` makes up to 8, with seeds counting up from `seed`.
 Beyond OpenAI's: `seed`, `steps` (default 20, 8 for the two Turbos; at most 100)
 and `cfg_scale` (4.0 for flux2-klein, 2.5 for the Qwen-Image models, 1.0 for z-image-turbo and ernie-image-turbo). Images come back as `b64_json` PNGs; the
-server keeps no files, so `response_format: "url"` is refused.
+server keeps no files, so `response_format: "url"` is refused. The reply comes when every image is drawn, so a client
+that hangs up before then doesn't stop the drawing: the server can't tell it has gone until it writes.
+`qwen-image-edit` edits a picture, which this route doesn't take: it is refused, and listed with no capabilities.
 
 ### Speech and transcription
 

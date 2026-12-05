@@ -8,6 +8,7 @@ import org.liberationdata.fornax.ModelFailedException;
 import org.liberationdata.fornax.ModelPool;
 import org.liberationdata.fornax.UnknownModelException;
 import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelFacts;
 import org.liberationdata.fornax.hub.ModelCatalog;
@@ -18,6 +19,8 @@ import org.liberationdata.fornax.hub.PullListener;
 import org.liberationdata.fornax.jitllm.JitLlmModel;
 import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.sd.DiffusionModel;
+import org.liberationdata.fornax.sd.ImageGeneration;
+import org.liberationdata.fornax.tts.SpeechGeneration;
 import org.liberationdata.fornax.tts.TtsModel;
 import org.liberationdata.fornax.whisper.Transcript;
 import org.liberationdata.fornax.whisper.WhisperModel;
@@ -55,9 +58,6 @@ final class PooledEngines implements Engines {
     /** The embedding model known by name. */
     static final String EMBEDDING = "qwen3-embedding-0.6b";
     private static final LlamaModel.Weights EMBEDDING_WEIGHTS = LlamaModel.Weights.QWEN3_EMBEDDING_0_6B;
-    /** OpenAI's voice names, which clients send by default: each gets the model's own default voice. */
-    static final Set<String> OPENAI_VOICES = Set.of("alloy", "ash", "ballad", "coral", "echo", "fable", "nova", "onyx",
-            "sage", "shimmer", "verse", "marin", "cedar");
 
     private final FornaxHub hub;
     private final ModelPool pool;
@@ -233,14 +233,10 @@ final class PooledEngines implements Engines {
         Found f = find(model, Capability.IMAGE, true);
         if (ModelCatalog.needsRefImage(f.set()))
             throw ApiError.badRequest(f.set().id() + " edits an image, which /v1/images/generations doesn't take; use "
-                    + String.join(", ", ModelCatalog.of(Kind.IMAGE).stream().filter(m -> !ModelCatalog.needsRefImage(m)).map(ModelSet::id).toList()), "model");
-        double cfg = job.cfg() != null ? job.cfg() : ModelCatalog.imageCfg(f.set());
-        int steps = job.steps() != null ? job.steps() : ModelCatalog.imageSteps(f.set());
-        List<DiffusionModel.Request> requests = new ArrayList<>();
-        try {   // before anything is loaded
-            for (int i = 0; i < job.n(); i++)
-                requests.add(new DiffusionModel.Request(job.prompt(), job.width(), job.height(), steps, cfg, job.seed() + i));
-        } catch (IllegalArgumentException e) { throw ApiError.badRequest(e.getMessage(), "prompt"); }
+                    + String.join(", ", ModelCatalog.of(Kind.IMAGE).stream().filter(m -> !ModelCatalog.needsRefImage(m))
+                            .map(ModelSet::id).toList()), "model");
+        List<DiffusionModel.Request> requests = checkedField("prompt", () -> ImageGeneration.requests(   // before anything is loaded
+                f.set(), job.prompt(), job.width(), job.height(), job.steps(), job.cfg(), job.seed(), job.n()));
         try (ModelPool.Lease<DiffusionModel> lease = lease(f)) {
             List<BufferedImage> out = new ArrayList<>();
             for (var r : requests) out.addAll(lease.model().generate(r));
@@ -250,36 +246,26 @@ final class PooledEngines implements Engines {
 
     // ---- speech ----
 
+    /** Spoken as fornax-api's in-process speaker speaks it ({@link SpeechGeneration#speak}); a voice it refuses is a 400. */
     @Override public Audio speak(String model, String text, String voice, float speed) {
-        noFile(voice);   // before anything is looked up, downloaded or loaded
+        checkField("voice", () -> Requests.voice(voice));   // before anything is looked up, downloaded or loaded
         Found f = find(model, Capability.SPEECH, true);
         try (ModelPool.Lease<TtsModel> lease = lease(f)) {
             TtsModel tts = lease.model();
-            String v = voice(f.id(), tts.voices(), voice);
-            TtsModel.Options o = speed > 0 ? TtsModel.Options.DEFAULT.withSpeed(speed) : TtsModel.Options.DEFAULT;
-            return tts.speak(text, v, o, null);
+            String v = checkedField("voice", () -> Requests.voice(f.id(), tts.voices(), voice));
+            return SpeechGeneration.speak(tts, text, v, speed);
         }
     }
 
-    /**
-     * The voice to pass to the engine: the model's own by that name, its first for none or one of OpenAI's, null if it
-     * has none. Nothing else gets through, as fornax-tts reads "@file" as a clip on this machine to speak like.
-     */
-    static String voice(String model, List<String> voices, String voice) {
-        boolean byDefault = voice == null || OPENAI_VOICES.contains(voice.toLowerCase(Locale.ROOT)) && !voices.contains(voice);
-        if (voices.isEmpty()) {
-            if (!byDefault) throw ApiError.badRequest(model + " has no voices: leave voice out", "voice");
-            return null;
-        }
-        String v = byDefault ? voices.get(0) : voice;
-        if (!voices.contains(v))
-            throw ApiError.badRequest(model + " has no voice " + v + "; its voices: " + String.join(", ", voices), "voice");
-        noFile(v);
-        return v;
+    /** What {@code check} gives, its refusal ({@link Requests}' IllegalArgumentException) a 400 for this field. */
+    static <T> T checkedField(String param, java.util.function.Supplier<T> check) {
+        try { return check.get(); }
+        catch (IllegalArgumentException e) { throw ApiError.badRequest(e.getMessage(), param); }
     }
 
-    private static void noFile(String voice) {
-        if (voice != null && voice.startsWith("@")) throw ApiError.badRequest("voice must be the name of a voice, not a file", "voice");
+    /** {@link #checkedField} for a check that gives nothing back. */
+    static void checkField(String param, Runnable check) {
+        checkedField(param, () -> { check.run(); return null; });
     }
 
     // ---- transcription ----
@@ -318,13 +304,13 @@ final class PooledEngines implements Engines {
 
     /**
      * What a request can ask of the model here: its traits ({@link LocalModels#traits}), as fornax-api's in-process
-     * providers give them, but nothing of one that every request is refused for.
+     * providers give them (none for an image set that edits, which images() refuses), but nothing of a vision model
+     * when jitllm, which check() refuses it for, runs the language models.
      */
     private List<String> capabilities(String id, Capability use) {
         ModelSet set = use == Capability.EMBEDDING ? null : ModelCatalog.byName(id).orElse(null);
         Set<Capability> traits = LocalModels.traits(use, set);
         if (traits.contains(Capability.VISION) && jitllm) return List.of();   // as check() refuses
-        if (traits.contains(Capability.IMAGE) && set != null && ModelCatalog.needsRefImage(set)) return List.of();   // as images() refuses
         return traits.stream().map(c -> c.name().toLowerCase(Locale.ROOT)).toList();
     }
 
@@ -424,9 +410,8 @@ final class PooledEngines implements Engines {
             case CHAT -> new LlamaModel(f.file("gguf").toString(),
                     f.set() != null && f.set().kind() == Kind.VISION ? f.file("mmproj").toString() : null, -1, contextSize);
             case EMBEDDING -> new LlamaModel(f.file("gguf").toString(), -1, contextSize, LlamaModel.Mode.EMBED);
-            case IMAGE -> new DiffusionModel(DiffusionModel.Config.builder().diffusionModel(f.file("diffusion_model").toString())
-                    .vae(f.file("vae").toString()).llm(f.file("llm").toString()).build());
-            case SPEECH -> new TtsModel(f.file("gguf").toString(), f.file("mmproj").toString());
+            case IMAGE -> ImageGeneration.load(f);
+            case SPEECH -> SpeechGeneration.load(f);
             case TRANSCRIPTION -> new WhisperModel(f.file("model").toString(), WhisperModel.Alignment.ofFile(f.file("model")), true);
             default -> throw new IllegalStateException(f.id() + ": the server loads no model for " + f.use());
         };

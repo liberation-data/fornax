@@ -225,7 +225,14 @@ public abstract class InProcessProvider implements LocalProvider {
         return e instanceof ModelFailedException ? org.liberationdata.fornax.api.ModelFailedException.of(e) : e;
     }
 
-    private void checkOpen() {
+    /**
+     * Refuses a call once {@link #close} has run. For work that makes several engine calls (one image after another):
+     * {@code close()} stops only the engine call under way, so the work checks between them, or it would go on to the
+     * next, and the {@code Fornax}'s close would wait for them all.
+     *
+     * @throws IllegalStateException "this Fornax is closed"
+     */
+    protected final void checkOpen() {
         if (closed || runtime.closed()) throw new IllegalStateException("this Fornax is closed");
     }
 
@@ -247,7 +254,9 @@ public abstract class InProcessProvider implements LocalProvider {
 
         protected Handle(String id, Set<Capability> traits) {
             this.id = Objects.requireNonNull(id, "id");
-            this.traits = Collections.unmodifiableSet(EnumSet.copyOf(traits));
+            EnumSet<Capability> t = EnumSet.noneOf(Capability.class);   // copyOf refuses an empty set, which a model may have
+            t.addAll(traits);
+            this.traits = Collections.unmodifiableSet(t);
         }
 
         @Override public final String id() { return id; }

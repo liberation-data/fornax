@@ -29,10 +29,10 @@ public enum Capability {
     RERANK(null, "fornax-llama"),
     /** Writes down speech: {@link Transcriber}. */
     TRANSCRIPTION(Transcriber.class, "fornax-whisper"),
-    /** Speaks text. */
-    SPEECH(null, "fornax-tts"),
-    /** Draws an image from a prompt. */
-    IMAGE(null, "fornax-sd"),
+    /** Speaks text: {@link Speaker}. */
+    SPEECH(Speaker.class, "fornax-tts"),
+    /** Draws an image from a prompt: {@link ImageMaker}. */
+    IMAGE(ImageMaker.class, "fornax-sd"),
     /** Edits an image it is given. */
     IMAGE_EDIT(null, "fornax-sd"),
     /** Makes a clip. */

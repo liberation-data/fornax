@@ -9,17 +9,16 @@ import org.liberationdata.fornax.api.internal.Languages;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.PullListener;
+import org.liberationdata.fornax.sd.ImageGeneration;
 import org.liberationdata.fornax.server.Engines.ImageJob;
 import org.liberationdata.fornax.server.Engines.Stopper;
 import org.liberationdata.fornax.whisper.Transcript;
 
-import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.io.UncheckedIOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
@@ -475,56 +474,51 @@ public final class FornaxServer implements AutoCloseable {
         ImageJob job = imageJob(body);
         String model = ChatRequest.model(body, engines.defaultModel(Capability.IMAGE));
         List<Object> data = new ArrayList<>();
-        for (BufferedImage img : engines.images(model, job)) data.add(Json.obj("b64_json", Base64.getEncoder().encodeToString(png(img))));
+        for (BufferedImage img : engines.images(model, job))
+            data.add(Json.obj("b64_json", Base64.getEncoder().encodeToString(ImageGeneration.png(img))));
         json(ex, 200, Json.obj("created", System.currentTimeMillis() / 1000, "data", data, "output_format", "png",
                 "size", job.width() + "x" + job.height()));
     }
 
-    /** The most steps an image request may take (Fornax's own parameter; the models need 4 to 50). */
-    static final int MAX_STEPS = 100;
-    /** The most pixels an image may have (4 megapixels: 2048 x 2048, or 4096 x 1024), the most the image models make well. */
-    static final int MAX_IMAGE_PIXELS = 2048 * 2048;
+    /** The most steps an image request may take, as fornax-api's clients check ({@link Requests#MAX_STEPS}). */
+    static final int MAX_STEPS = Requests.MAX_STEPS;
+    /** The most pixels an image may have ({@link Requests#MAX_IMAGE_PIXELS}). */
+    static final int MAX_IMAGE_PIXELS = Requests.MAX_IMAGE_PIXELS;
     /** An image size: digits only (no sign, no trailing x), at most 5 a side so it parses as an int. */
     private static final java.util.regex.Pattern SIZE = java.util.regex.Pattern.compile("([0-9]{1,5})x([0-9]{1,5})");
 
     /**
      * The image request, checked: a prompt, n from 1 to 8, a size in multiples of 16 of at most {@link #MAX_IMAGE_PIXELS},
-     * and Fornax's own steps (at most {@link #MAX_STEPS}) and cfg_scale.
+     * and Fornax's own steps (at most {@link #MAX_STEPS}) and cfg_scale. The values are checked as fornax-api's clients
+     * and in-process providers check them ({@link Requests}), so the three refuse a request alike.
      */
     static ImageJob imageJob(Map<String, Object> body) {
-        if (!(body.get("prompt") instanceof String prompt) || prompt.isBlank()) throw ApiError.badRequest("prompt is required", "prompt");
-        noNul(prompt, "prompt");
+        if (!(body.get("prompt") instanceof String prompt)) throw ApiError.badRequest("prompt is required", "prompt");
+        PooledEngines.checkField("prompt", () -> Requests.prompt(prompt));
         Object format = body.get("response_format");
         if (format != null && !"b64_json".equals(format))
             throw ApiError.badRequest("response_format must be b64_json: the server keeps no files to link to", "response_format");
         Object output = body.get("output_format");
         if (output != null && !"png".equals(output)) throw ApiError.badRequest("output_format must be png", "output_format");
         long n = body.get("n") == null ? 1 : ChatRequest.whole(body.get("n"), "n", 1);   // checked before it is an int: 2^32 + 1 isn't 1
-        if (n > 8) throw ApiError.badRequest("n can be at most 8", "n");
+        PooledEngines.checkField("n", () -> Requests.imageCount(n));
         Object size = body.get("size");
         int w = 1024, h = 1024;
         if (size != null && !"auto".equals(size)) {
             var wh = size instanceof String s ? SIZE.matcher(s) : null;
             if (wh == null || !wh.matches()) throw ApiError.badRequest("size must be WIDTHxHEIGHT, such as 1024x1024", "size");
-            w = Integer.parseInt(wh.group(1));
-            h = Integer.parseInt(wh.group(2));
-            if (w < 64 || h < 64 || w > 4096 || h > 4096 || w % 16 != 0 || h % 16 != 0)
-                throw ApiError.badRequest("size must be from 64 to 4096 a side, in multiples of 16", "size");
-            if ((long) w * h > MAX_IMAGE_PIXELS)
-                throw ApiError.badRequest("size can be at most " + MAX_IMAGE_PIXELS / (1 << 20) + " megapixels (2048x2048, or 4096x1024)", "size");
+            int width = Integer.parseInt(wh.group(1)), height = Integer.parseInt(wh.group(2));
+            PooledEngines.checkField("size", () -> Requests.imageSize(width, height));
+            w = width;
+            h = height;
         }
         Long steps = body.get("steps") == null ? null : ChatRequest.whole(body.get("steps"), "steps", 1);
-        if (steps != null && steps > MAX_STEPS) throw ApiError.badRequest("steps can be at most " + MAX_STEPS, "steps");
+        if (steps != null) PooledEngines.checkField("steps", () -> Requests.steps(steps));
         Object cfg = body.get("cfg_scale");
-        if (cfg != null && !(cfg instanceof Number c && c.doubleValue() >= 0)) throw ApiError.badRequest("cfg_scale must be 0 or more", "cfg_scale");
-        long seed = body.get("seed") == null ? ThreadLocalRandom.current().nextInt(Integer.MAX_VALUE) : ChatRequest.whole(body.get("seed"), "seed", 0);
+        if (cfg != null && !(cfg instanceof Number)) throw ApiError.badRequest("cfg_scale must be 0 or more", "cfg_scale");
+        if (cfg != null) PooledEngines.checkField("cfg_scale", () -> Requests.cfgScale(((Number) cfg).doubleValue()));
+        long seed = body.get("seed") == null ? ImageGeneration.randomSeed() : ChatRequest.whole(body.get("seed"), "seed", 0);
         return new ImageJob(prompt, w, h, steps == null ? null : steps.intValue(), cfg == null ? null : ((Number) cfg).doubleValue(), seed, (int) n);
-    }
-
-    private static byte[] png(BufferedImage img) {
-        var out = new ByteArrayOutputStream();
-        try { ImageIO.write(img, "png", out); } catch (IOException e) { throw new UncheckedIOException(e); }
-        return out.toByteArray();
     }
 
     // ---- /v1/audio ----
@@ -532,25 +526,26 @@ public final class FornaxServer implements AutoCloseable {
     /** The sample rates a WAV to transcribe may have: telephone audio's to studio audio's, as fornax-api's clients check. */
     static final int MIN_SAMPLE_RATE = Requests.MIN_SAMPLE_RATE, MAX_SAMPLE_RATE = Requests.MAX_SAMPLE_RATE;
 
-    /** The most characters {@code /v1/audio/speech} speaks in one request, as OpenAI's. */
-    static final int MAX_SPEECH_INPUT = 4096;
+    /** The most characters {@code /v1/audio/speech} speaks in one request, as OpenAI's ({@link Requests#MAX_SPEECH_INPUT}). */
+    static final int MAX_SPEECH_INPUT = Requests.MAX_SPEECH_INPUT;
 
+    /** Its input, voice and speed checked as fornax-api's clients and in-process speakers check them ({@link Requests}). */
     private void speech(HttpExchange ex) throws IOException {
         Map<String, Object> body = Json.object(body(ex));
-        if (!(body.get("input") instanceof String input) || input.isBlank()) throw ApiError.badRequest("input is required", "input");
-        if (input.codePointCount(0, input.length()) > MAX_SPEECH_INPUT)   // as OpenAI: speech is one request's text, not a book's
-            throw ApiError.badRequest("input can be at most " + MAX_SPEECH_INPUT + " characters; split longer text", "input");
+        Object text = body.get("input");
+        String input = PooledEngines.checkedField("input", () -> Requests.speechText(text instanceof String s ? s : null, "input"));
         String model = ChatRequest.model(body, engines.defaultModel(Capability.SPEECH));
         Object format = body.get("response_format");
         if (format != null && !"wav".equals(format)) throw ApiError.badRequest("response_format must be wav", "response_format");
         Object voice = body.get("voice");
         if (voice != null && !(voice instanceof String)) throw ApiError.badRequest("voice must be a string", "voice");
         Object speed = body.get("speed");
-        if (speed != null && !(speed instanceof Number s && s.doubleValue() >= 0.25 && s.doubleValue() <= 4))
+        // 0 is the Java API's "the model's own pace", which a request asks for by leaving speed out
+        if (speed != null && !(speed instanceof Number s && s.floatValue() != 0))   // 1e-50 is 0 as a float
             throw ApiError.badRequest("speed must be from 0.25 to 4", "speed");
-        noNul(input, "input");
-        noNul((String) voice, "voice");
-        Audio audio = engines.speak(model, input, (String) voice, speed == null ? 0 : ((Number) speed).floatValue());
+        float pace = speed == null ? 0 : PooledEngines.checkedField("speed", () -> Requests.speed(((Number) speed).floatValue()));
+        PooledEngines.checkField("voice", () -> Requests.voice((String) voice));
+        Audio audio = engines.speak(model, input, (String) voice, pace);
         send(ex, 200, "audio/wav", audio.wav());
     }
 

@@ -184,25 +184,6 @@ class PooledEnginesTest {
         }
     }
 
-    @Test void aModelsVoicesAreTheOnlyOnesPassedOn() {
-        var kokoro = List.of("af_heart", "am_adam");
-        assertEquals("am_adam", PooledEngines.voice("kokoro", kokoro, "am_adam"));
-        assertEquals("af_heart", PooledEngines.voice("kokoro", kokoro, null));
-        assertEquals("af_heart", PooledEngines.voice("kokoro", kokoro, "Alloy"));
-        assertNull(PooledEngines.voice("voxcpm2", List.of(), null));
-        assertNull(PooledEngines.voice("voxcpm2", List.of(), "alloy"));
-        for (String v : new String[] {"nobody", "", " @clip.wav", "@clip.wav", "/some/clip.wav"}) {
-            assertEquals("voice", assertThrows(ApiError.class, () -> PooledEngines.voice("kokoro", kokoro, v), v).param);
-            ApiError x = assertThrows(ApiError.class, () -> PooledEngines.voice("voxcpm2", List.of(), v), v);
-            assertEquals(400, x.status);
-            assertEquals("voice", x.param);
-            assertTrue(x.getMessage().contains("no voices"), x.getMessage());
-        }
-        // a model that named a voice like a file still couldn't have it passed on as one
-        assertThrows(ApiError.class, () -> PooledEngines.voice("m", List.of("@clip.wav"), "@clip.wav"));
-        assertThrows(ApiError.class, () -> PooledEngines.voice("m", List.of("@clip.wav"), null));
-    }
-
     @Test void theModelsItWasStartedWithAndThoseDownloadedAreServed() throws Exception {
         try (var e = engines(false, "qwen3-4b", REF)) {
             e.checkChat("qwen3-4b", false);

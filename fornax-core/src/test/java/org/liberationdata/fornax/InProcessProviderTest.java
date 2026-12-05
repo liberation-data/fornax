@@ -175,6 +175,24 @@ class InProcessProviderTest {
         p.close();   // again: nothing more to do
     }
 
+    /**
+     * close() stops only the engine call under way: work that makes several (fornax-sd's images, one after another)
+     * checks between them, so the rest aren't made for nothing while the Fornax's close waits for the model.
+     */
+    @Test
+    void closeStopsWorkOfSeveralEngineCallsBetweenThem() throws Exception {
+        var p = new Echo(shared, hub());
+        Embedder embedder = p.open("tiny-embedding").as(Embedder.class);
+        cached("org/tiny-embedding-GGUF", "c".repeat(40), "tiny.gguf");
+        p.blockUntilStopped = true;
+        var call = CompletableFuture.supplyAsync(() -> embedder.embed(List.of("first", "second")));
+        assertTrue(p.started.await(10, TimeUnit.SECONDS));
+        p.close();
+        var e = assertThrows(ExecutionException.class, () -> call.get(10, TimeUnit.SECONDS));
+        assertEquals("this Fornax is closed", e.getCause().getMessage());
+        assertEquals(1, p.threads.size(), "the second engine call was made after close()");
+    }
+
     /** An engine that fails to stop doesn't keep close() from stopping the others: the first failure, the rest in it. */
     @Test
     void closeStopsEveryCallPastAStopThatFails() throws Exception {
@@ -330,7 +348,7 @@ class InProcessProviderTest {
         }
     }
 
-    /** An engine whose chat answers with the last message, and whose embeddings are never called. */
+    /** An engine whose chat answers with the last message, and whose embeddings are an engine call for each text. */
     static final class Echo extends InProcessProvider {
         final List<Engine> loaded = new CopyOnWriteArrayList<>();
         final List<String> threads = new CopyOnWriteArrayList<>();
@@ -387,9 +405,16 @@ class InProcessProviderTest {
                 });
             }
 
+            /** An engine call for each text, as fornax-sd draws one image after another: checked open between them. */
             @Override public org.liberationdata.fornax.api.Embeddings embed(List<String> texts) {
                 need(Capability.EMBEDDING);
-                throw new UnsupportedOperationException();
+                return call(id(), Capability.EMBEDDING, (Engine e) -> {
+                    for (String t : texts) {
+                        checkOpen();
+                        answer(e, List.of(Message.user(t)));
+                    }
+                    return new org.liberationdata.fornax.api.Embeddings(new float[0][], 0);
+                });
             }
         }
     }

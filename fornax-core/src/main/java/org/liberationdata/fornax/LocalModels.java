@@ -351,10 +351,13 @@ public final class LocalModels {
     /**
      * A model's traits for a use, from its catalogue set (null for a file or reference): a vision model's chat takes
      * images too, and a set of a kind the use doesn't take (a song model named for chat) has none, as nothing can be
-     * asked of it. One mapping, so a model has the same traits in-process as on a server.
+     * asked of it; nor has an image set that edits a picture ({@link ModelCatalog#needsRefImage}), as drawing from a
+     * prompt alone is all that is asked of an image model yet. One mapping, so a model has the same traits in-process
+     * as on a server.
      */
     public static Set<Capability> traits(Capability use, ModelSet set) {
         if (set == null || use == Capability.EMBEDDING) return Collections.unmodifiableSet(EnumSet.of(use));
+        if (use == Capability.IMAGE && ModelCatalog.needsRefImage(set)) return Set.of();
         if (use == Capability.CHAT && set.kind() == Kind.VISION)
             return Collections.unmodifiableSet(EnumSet.of(Capability.CHAT, Capability.VISION));
         return fits(set.kind(), use) ? Collections.unmodifiableSet(EnumSet.of(use)) : Set.of();

@@ -16,7 +16,6 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.URLClassLoader;
 import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -77,9 +76,14 @@ class FornaxTest {
             case "/v1/models/org/name:TAG" -> send(ex, 200, "{\"id\":\"org/name:TAG\",\"capabilities\":[\"chat\"]}");
             case "/v1/models/gone" -> send(ex, 200, "{\"id\":\"gone\",\"capabilities\":[\"chat\"]}");
             case "/v1/models/gpu-failed", "/v1/models/gpu-lost" -> send(ex, 200, "{\"id\":\"" + path.substring(11)
-                    + "\",\"capabilities\":[\"chat\",\"embedding\",\"transcription\"]}");
-            case "/v1/models/slow", "/v1/models/midstream", "/v1/models/badmid", "/v1/models/cut" ->
+                    + "\",\"capabilities\":[\"chat\",\"embedding\",\"transcription\",\"image\",\"speech\"]}");
+            case "/v1/models/slow" -> send(ex, 200, "{\"id\":\"slow\",\"capabilities\":[\"chat\",\"image\"]}");
+            case "/v1/models/midstream", "/v1/models/badmid", "/v1/models/cut" ->
                     send(ex, 200, "{\"id\":\"" + path.substring(11) + "\",\"capabilities\":[\"chat\"]}");
+            case "/v1/models/flux2-klein", "/v1/models/refused", "/v1/models/garbled-image", "/v1/models/url-image",
+                 "/v1/models/bad-base64" ->
+                    send(ex, 200, "{\"id\":\"" + path.substring(11) + "\",\"capabilities\":[\"image\",\"speech\"]}");
+            case "/v1/models/kokoro" -> send(ex, 200, "{\"id\":\"kokoro\",\"capabilities\":[\"speech\"]}");
             case "/v1/models/broken" -> send(ex, 500, "oops");
             case "/v1/models/garbled" -> send(ex, 200, "<html>");
             case "/v1/chat/completions" -> {
@@ -92,6 +96,28 @@ class FornaxTest {
             case "/v1/embeddings" -> send(ex, 200, "{\"data\":[{\"index\":1,\"embedding\":[0,1]},{\"index\":0,\"embedding\":[1,0.5]}],"
                     + "\"usage\":{\"prompt_tokens\":4}}");
             case "/v1/audio/transcriptions" -> send(ex, 200, "{\"task\":\"transcribe\",\"text\":\" hello \",\"language\":\"english\"}");
+            case "/v1/images/generations" -> {
+                String body = seen.get(path);
+                if (body.contains("\"model\":\"slow\"")) slow(ex);
+                else if (body.contains("\"model\":\"refused\"")) send(ex, 400, REFUSED);
+                else if (body.contains("\"model\":\"garbled-image\"")) send(ex, 200, "{\"data\":[{\"b64_json\":\"aGVsbG8=\"}]}");
+                else if (body.contains("\"model\":\"url-image\"")) send(ex, 200, "{\"data\":[{\"url\":\"https://x/1.png\"}]}");
+                else if (body.contains("\"model\":\"bad-base64\"")) send(ex, 200, "{\"data\":[{\"b64_json\":\"not base64!\"}]}");
+                else {   // as Fornax4j Server answers: each image a PNG, b64_json, and the size asked for
+                    String png = java.util.Base64.getEncoder().encodeToString(png(32, 16));
+                    send(ex, 200, "{\"created\":1,\"data\":[{\"b64_json\":\"" + png + "\"},{\"b64_json\":\"" + png + "\"}],"
+                            + "\"output_format\":\"png\",\"size\":\"32x16\"}");
+                }
+            }
+            case "/v1/audio/speech" -> {
+                if (seen.get(path).contains("\"model\":\"refused\"")) { send(ex, 400, REFUSED); return; }
+                if (seen.get(path).contains("\"model\":\"garbled-image\"")) { send(ex, 200, "<html>"); return; }
+                // as Fornax4j Server sends speech: a stereo 16-bit WAV, the same samples on both sides
+                byte[] wav = org.liberationdata.fornax.api.internal.Wav.write(24000, new float[] {0, 0.5f, -1}, new float[] {0, 0.5f, -1});
+                ex.getResponseHeaders().set("Content-Type", "audio/wav");
+                ex.sendResponseHeaders(200, wav.length);
+                try (var out = ex.getResponseBody()) { out.write(wav); }
+            }
             default -> send(ex, 404, "{\"error\":{\"message\":\"no model nope here (GET /v1/models lists them)\",\"code\":\"model_not_found\"}}");
         }
     }
@@ -138,6 +164,15 @@ class FornaxTest {
         ex.getResponseHeaders().set("Content-Type", "text/event-stream");
         ex.sendResponseHeaders(200, bytes.length);
         try (var out = ex.getResponseBody()) { out.write(bytes); }
+    }
+
+    static final String REFUSED = "{\"error\":{\"message\":\"kokoro has no voice x; its voices: af_heart\","
+            + "\"type\":\"invalid_request_error\",\"param\":\"voice\"}}";
+
+    /** A PNG's signature and header (IHDR), all a client reads of one for its size. */
+    static byte[] png(int width, int height) {
+        return ByteBuffer.allocate(33).putLong(0x89504E470D0A1A0AL).putInt(13).putInt(0x49484452).putInt(width).putInt(height)
+                .put((byte) 8).put((byte) 6).put((byte) 0).put((byte) 0).put((byte) 0).putInt(0).array();
     }
 
     static final String CHAT = "{\"id\":\"qwen3-4b\",\"object\":\"model\",\"capabilities\":[\"chat\"]}";
@@ -581,6 +616,24 @@ class FornaxTest {
         }
     }
 
+    /** Images (sync and async) and speech take their own ways to the server: lost, they fail as a chat does. */
+    @Test
+    void aServerLostAfterOpeningFailsImagesAndSpeechAsUnreachable() {
+        try (Fornax fornax = remote()) {
+            ImageMaker maker = fornax.imageMaker("flux2-klein");
+            Speaker speaker = fornax.speaker("kokoro");
+            server.stop(0);
+            var e = assertThrows(UncheckedIOException.class, () -> maker.generate("a kiln"));
+            assertTrue(e.getMessage().startsWith("can't connect to " + url + "/v1"), e.getMessage());
+            var a = assertThrows(ExecutionException.class,
+                    () -> maker.generateAsync(ImageRequest.of("a kiln")).get(10, TimeUnit.SECONDS));
+            assertInstanceOf(UncheckedIOException.class, a.getCause());
+            assertTrue(a.getCause().getMessage().startsWith("can't connect to " + url + "/v1"), a.getCause().getMessage());
+            var s = assertThrows(UncheckedIOException.class, () -> speaker.speak("Hi"));
+            assertTrue(s.getMessage().startsWith("can't connect to " + url + "/v1"), s.getMessage());
+        }
+    }
+
     @Test
     void aServerErrorFailsAnAsyncChatWithTheLocalException() {
         try (Fornax fornax = remote()) {
@@ -747,15 +800,170 @@ class FornaxTest {
     }
 
     @Test
-    void writesAMono16BitWav() {
-        byte[] wav = RemoteServer.wav(new float[] {0, 1, -1, 2}, 22050);
-        var b = ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN);
-        assertEquals(44 + 8, wav.length);
-        assertEquals(22050, b.getInt(24));
-        assertEquals(16, b.getShort(34));
-        assertEquals(32767, b.getShort(46));
-        assertEquals(-32767, b.getShort(48));
-        assertEquals(32767, b.getShort(50));   // clipped
+    void drawsOnAServerAsPngsOfTheirOwnSize() {
+        try (Fornax fornax = remote()) {
+            ImageMaker maker = fornax.imageMaker("flux2-klein");
+            List<Image> images = maker.generate(ImageRequest.of("a kiln").withSize(512, 256).withN(2).withSteps(4)
+                    .withCfgScale(1.5).withSeed(7));
+            assertEquals(2, images.size());
+            assertArrayEquals(png(32, 16), images.getFirst().png());
+            assertEquals(32, images.getFirst().width());
+            assertEquals(16, images.getFirst().height());
+            assertEquals(Map.of("model", "flux2-klein", "prompt", "a kiln", "n", 2L, "size", "512x256", "response_format", "b64_json",
+                    "steps", 4L, "cfg_scale", 1.5, "seed", 7L), Json.parse(seen.get("/v1/images/generations")));
+            assertEquals(32, maker.generate("a kiln").width());   // the first of what it sent
+            assertEquals(Map.of("model", "flux2-klein", "prompt", "a kiln", "n", 1L, "size", "1024x1024", "response_format", "b64_json"),
+                    Json.parse(seen.get("/v1/images/generations")), "what it leaves to the model isn't sent");
+        }
+    }
+
+    @Test
+    void anAsyncImageIsTheSyncOne() throws Exception {
+        try (Fornax fornax = remote()) {
+            var images = fornax.imageMaker("flux2-klein").generateAsync(ImageRequest.of("a kiln")).get(10, TimeUnit.SECONDS);
+            assertEquals(2, images.size());
+            var refused = assertThrows(ExecutionException.class,
+                    () -> fornax.imageMaker("refused").generateAsync(ImageRequest.of("a kiln")).get(10, TimeUnit.SECONDS));
+            assertInstanceOf(IllegalArgumentException.class, refused.getCause());
+            var failed = assertThrows(ExecutionException.class,
+                    () -> fornax.imageMaker("gpu-failed").generateAsync(ImageRequest.of("a kiln")).get(10, TimeUnit.SECONDS));
+            assertInstanceOf(ModelFailedException.class, failed.getCause());
+            assertEquals(ModelFailedException.FAILED, failed.getCause().getMessage());
+        }
+    }
+
+    @Test
+    void cancellingAnImageHangsUp() throws Exception {
+        try (Fornax fornax = remote()) {
+            var images = fornax.imageMaker("slow").generateAsync(ImageRequest.of("take your time"));
+            assertTrue(slowArrived.await(10, TimeUnit.SECONDS));
+            assertTrue(images.cancel(true));
+            assertThrows(CancellationException.class, images::join);
+            assertTrue(slowAborted.await(10, TimeUnit.SECONDS), "the request went on after the future was cancelled");
+        }
+    }
+
+    @Test
+    void closingCutsOffAnImageUnderWay() throws Exception {
+        Fornax fornax = remote();
+        var images = fornax.imageMaker("slow").generateAsync(ImageRequest.of("take your time"));
+        assertTrue(slowArrived.await(10, TimeUnit.SECONDS));
+        fornax.close();
+        var e = assertThrows(ExecutionException.class, () -> images.get(10, TimeUnit.SECONDS));
+        assertEquals("this Fornax is closed", e.getCause().getMessage());
+    }
+
+    @Test
+    void anImageThatIsntAPngIsTheServersFault() {
+        try (Fornax fornax = remote()) {
+            var e = assertThrows(IllegalStateException.class, () -> fornax.imageMaker("garbled-image").generate("a kiln"));
+            assertTrue(e.getMessage().endsWith("answered with an image that isn't a PNG"), e.getMessage());
+            var url = assertThrows(IllegalStateException.class, () -> fornax.imageMaker("url-image").generate("a kiln"));
+            assertTrue(url.getMessage().endsWith("answered with an image that isn't b64_json"), url.getMessage());
+            var b64 = assertThrows(IllegalStateException.class, () -> fornax.imageMaker("bad-base64").generate("a kiln"));
+            assertTrue(b64.getMessage().contains("answered with an image that isn't base64: "), b64.getMessage());
+        }
+    }
+
+    @Test
+    void speechThatIsntAWavIsTheServersFault() {
+        try (Fornax fornax = remote()) {
+            var e = assertThrows(IllegalStateException.class, () -> fornax.speaker("garbled-image").speak("Hi"));
+            assertTrue(e.getMessage().endsWith("answered with something that isn't speech: not a WAV file"), e.getMessage());
+        }
+    }
+
+    @Test
+    void speaksOnAServerAsTheSamplesOfItsWav() {
+        try (Fornax fornax = remote()) {
+            Speech s = fornax.speaker("kokoro").speak("Hello there.", "alloy", 1.5f);
+            assertArrayEquals(new float[] {0, 16384 / 32768f, -32767 / 32768f}, s.samples());   // as 16 bits, read back
+            assertEquals(24000, s.sampleRate());
+            assertEquals(Map.of("model", "kokoro", "input", "Hello there.", "voice", "alloy", "speed", 1.5, "response_format", "wav"),
+                    Json.parse(seen.get("/v1/audio/speech")));
+            fornax.speaker("kokoro").speak("Hi");
+            assertEquals(Map.of("model", "kokoro", "input", "Hi", "response_format", "wav"), Json.parse(seen.get("/v1/audio/speech")),
+                    "no voice or speed: the model's own");
+        }
+    }
+
+    @Test
+    void aSpeechTheServerRefusesIsTheRequestsFault() {
+        try (Fornax fornax = remote()) {
+            var e = assertThrows(IllegalArgumentException.class, () -> fornax.speaker("refused").speak("Hi", "x"));
+            assertEquals("kokoro has no voice x; its voices: af_heart", e.getMessage());
+            var lost = assertThrows(ModelFailedException.class, () -> fornax.speaker("gpu-lost").speak("Hi"));
+            assertEquals(ModelFailedException.DEVICE_LOST, lost.getMessage());
+            assertEquals(ModelFailedException.FAILED,
+                    assertThrows(ModelFailedException.class, () -> fornax.imageMaker("gpu-failed").generate("a kiln")).getMessage());
+        }
+    }
+
+    @Test
+    void imagesAndSpeechAreRefusedBeforeAnyCall() {
+        try (Fornax fornax = remote()) {
+            ImageMaker maker = fornax.imageMaker("flux2-klein");
+            assertEquals("prompt is required", assertThrows(IllegalArgumentException.class, () -> maker.generate(" ")).getMessage());
+            assertThrows(IllegalArgumentException.class, () -> maker.generate(ImageRequest.of("a").withSize(100, 100)));
+            assertThrows(IllegalArgumentException.class, () -> maker.generateAsync(ImageRequest.of("a").withN(9)));
+            assertThrows(IllegalArgumentException.class, () -> maker.generate(ImageRequest.of("a").withSeed(-1)));
+            assertThrows(IllegalArgumentException.class, () -> maker.generate(ImageRequest.of("a").withCfgScale(Double.POSITIVE_INFINITY)));
+            Speaker speaker = fornax.speaker("kokoro");
+            assertThrows(IllegalArgumentException.class, () -> speaker.speak(""));
+            assertThrows(IllegalArgumentException.class, () -> speaker.speak("Hi", "@/etc/passwd"));
+            assertThrows(IllegalArgumentException.class, () -> speaker.speak("Hi", null, 5));
+            assertFalse(seen.keySet().stream().anyMatch(p -> !p.startsWith("/v1/models") && !p.equals("auth")),
+                    seen.keySet().toString());
+        }
+    }
+
+    /** A server's model without the trait is refused before any call, by {@code as} and by a handle cast past it. */
+    @Test
+    void aServersModelWithoutImagesOrSpeechIsRefused() {
+        try (Fornax fornax = remote()) {
+            var e = assertThrows(UnsupportedCapabilityException.class, () -> fornax.imageMaker("kokoro"));
+            assertEquals("kokoro has no IMAGE; it has SPEECH", e.getMessage());
+            assertThrows(UnsupportedCapabilityException.class, () -> fornax.speaker("slow"));
+            ImageMaker maker = (ImageMaker) fornax.open("kokoro");   // a server's handle implements every interface
+            assertThrows(UnsupportedCapabilityException.class, () -> maker.generate("a kiln"));
+            assertThrows(UnsupportedCapabilityException.class, () -> maker.generateAsync(ImageRequest.of("a kiln")));
+            assertThrows(UnsupportedCapabilityException.class, () -> ((Speaker) fornax.open("slow")).speak("Hi"));
+            assertFalse(seen.containsKey("/v1/images/generations") || seen.containsKey("/v1/audio/speech"), seen.keySet().toString());
+        }
+    }
+
+    @Test
+    void aClosedFornaxsImagesAndSpeechRefuseCalls() {
+        Fornax fornax = remote();
+        ImageMaker maker = fornax.imageMaker("flux2-klein");
+        Speaker speaker = fornax.speaker("kokoro");
+        fornax.close();
+        assertEquals("this Fornax is closed", assertThrows(IllegalStateException.class, () -> maker.generate("a")).getMessage());
+        assertThrows(IllegalStateException.class, () -> maker.generateAsync(ImageRequest.of("a")));
+        assertEquals("this Fornax is closed", assertThrows(IllegalStateException.class, () -> speaker.speak("a")).getMessage());
+    }
+
+    @Test
+    void imagesAndSpeechNameTheirModules() {
+        try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
+            assertTrue(assertThrows(IllegalStateException.class, () -> fornax.imageMaker("flux2-klein")).getMessage()
+                    .startsWith("No local provider for IMAGE: add org.fornax4j:fornax-sd"));
+            assertTrue(assertThrows(IllegalStateException.class, () -> fornax.speaker("kokoro")).getMessage()
+                    .startsWith("No local provider for SPEECH: add org.fornax4j:fornax-tts"));
+        }
+        assertEquals(Capability.IMAGE, Capability.of(ImageMaker.class));
+        assertEquals(Speaker.class, Capability.SPEECH.api());
+    }
+
+    @Test
+    void imagesAndSpeechHaveSizesThatMakeSense() {
+        assertThrows(IllegalArgumentException.class, () -> new Image(new byte[0], 0, 1));
+        assertThrows(IllegalArgumentException.class, () -> new Speech(new float[0], 0));
+        assertEquals(0.5, new Speech(new float[12000], 24000).seconds());
+        assertEquals(44 + 2 * 12000, new Speech(new float[12000], 24000).wav().length);
+        var r = ImageRequest.of("p");
+        assertEquals(new ImageRequest("p", 1024, 1024, 1, null, null, null), r);
+        assertEquals(new ImageRequest("p", 64, 128, 3, 5, 2.0, 9L), r.withSize(64, 128).withN(3).withSteps(5).withCfgScale(2).withSeed(9));
     }
 
     @Test
