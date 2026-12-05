@@ -58,6 +58,16 @@ class FornaxTest {
         String auth = ex.getRequestHeaders().getFirst("Authorization");
         if (auth != null) seen.put("auth", auth);
         if ("Bearer wrong".equals(auth)) { send(ex, 401, "{\"error\":{\"message\":\"no such key\",\"type\":\"invalid_request_error\"}}"); return; }
+        // a failed model, as Fornax4j Server answers for one: a 503, code model_failed (in a JSON body or a form field)
+        if (!path.startsWith("/v1/models") && seen.get(path).contains("gpu-")) {
+            String message = seen.get(path).contains("gpu-lost")
+                    ? ModelFailedException.DEVICE_LOST : ModelFailedException.FAILED;
+            if (!seen.get(path).contains("\"stream\":true")) {
+                send(ex, 503, "{\"error\":{\"message\":\"" + message + "\",\"type\":\"server_error\",\"param\":null,"
+                        + "\"code\":\"model_failed\"}}");
+                return;
+            }
+        }
         switch (path) {
             case "/v1/models" -> send(ex, 200, "{\"object\":\"list\",\"data\":[" + CHAT + "," + EMBED + "," + WHISPER + ","
                     + "{\"id\":\"future\",\"capabilities\":[\"telepathy\"]}]}");
@@ -66,12 +76,16 @@ class FornaxTest {
             case "/v1/models/whisper-base.en" -> send(ex, 200, WHISPER);
             case "/v1/models/org/name:TAG" -> send(ex, 200, "{\"id\":\"org/name:TAG\",\"capabilities\":[\"chat\"]}");
             case "/v1/models/gone" -> send(ex, 200, "{\"id\":\"gone\",\"capabilities\":[\"chat\"]}");
-            case "/v1/models/slow" ->send(ex, 200, "{\"id\":\"slow\",\"capabilities\":[\"chat\"]}");
+            case "/v1/models/gpu-failed", "/v1/models/gpu-lost" -> send(ex, 200, "{\"id\":\"" + path.substring(11)
+                    + "\",\"capabilities\":[\"chat\",\"embedding\",\"transcription\"]}");
+            case "/v1/models/slow", "/v1/models/midstream", "/v1/models/badmid", "/v1/models/cut" ->
+                    send(ex, 200, "{\"id\":\"" + path.substring(11) + "\",\"capabilities\":[\"chat\"]}");
             case "/v1/models/broken" -> send(ex, 500, "oops");
             case "/v1/models/garbled" -> send(ex, 200, "<html>");
             case "/v1/chat/completions" -> {
                 if (seen.get(path).contains("\"model\":\"slow\"")) slow(ex);
                 else if (seen.get(path).contains("\"model\":\"gone\"")) send(ex, 404, "{\"error\":{\"message\":\"no model gone here\"}}");
+                else if (seen.get(path).contains("\"stream\":true")) stream(ex, seen.get(path));
                 else send(ex, 200, "{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Rayleigh \\u00e9\"},"
                     + "\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3}}");
             }
@@ -100,6 +114,32 @@ class FornaxTest {
         }
     }
 
+    /** A streamed chat as Fornax4j Server sends one (FornaxServer.stream), or one that fails part-way, by model. */
+    private static void stream(HttpExchange ex, String request) throws IOException {
+        String chunk = "data: {\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":%s,\"finish_reason\":%s}]}\n\n";
+        StringBuilder b = new StringBuilder(": keep-alive\n\n");
+        b.append(chunk.formatted("{\"role\":\"assistant\",\"content\":\"\"}", "null"));
+        b.append(chunk.formatted("{\"content\":\"Rayleigh \"}", "null"));
+        if (request.contains("\"model\":\"midstream\""))
+            b.append("data: {\"error\":{\"message\":\"out of memory\",\"type\":\"server_error\",\"param\":null,\"code\":null}}\n\n");
+        else if (request.contains("\"model\":\"gpu-failed\""))
+            b.append("data: {\"error\":{\"message\":\"" + ModelFailedException.FAILED
+                    + "\",\"type\":\"server_error\",\"param\":null,\"code\":\"model_failed\"}}\n\n");
+        else if (request.contains("\"model\":\"badmid\""))
+            b.append("data: {\"error\":{\"message\":\"bad schema\",\"type\":\"invalid_request_error\"}}\n\n");
+        if (!request.contains("\"model\":\"cut\"") && !request.contains("\"model\":\"gpu-failed\"")) {
+            b.append(chunk.formatted("{\"content\":\"\\u00e9\"}", "null"));
+            b.append(chunk.formatted("{}", "\"stop\""));
+            b.append("data: {\"object\":\"chat.completion.chunk\",\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3,"
+                    + "\"total_tokens\":15}}\n\n");
+            b.append("data: [DONE]\n\n");
+        }
+        byte[] bytes = b.toString().getBytes(StandardCharsets.UTF_8);
+        ex.getResponseHeaders().set("Content-Type", "text/event-stream");
+        ex.sendResponseHeaders(200, bytes.length);
+        try (var out = ex.getResponseBody()) { out.write(bytes); }
+    }
+
     static final String CHAT = "{\"id\":\"qwen3-4b\",\"object\":\"model\",\"capabilities\":[\"chat\"]}";
     static final String EMBED = "{\"id\":\"qwen3-embedding-0.6b\",\"capabilities\":[\"embedding\"]}";
     static final String WHISPER = "{\"id\":\"whisper-base.en\",\"capabilities\":[\"transcription\"]}";
@@ -119,9 +159,11 @@ class FornaxTest {
             Chat chat = fornax.chat("qwen3-4b");
             Reply r = chat.chat(List.of(Message.system("Be brief."), Message.user("Why is the sky blue?")));
             assertEquals(new Reply("Rayleigh \u00e9", "stop", 12, 3), r);
-            assertEquals(r, chat.chatAsync(List.of(Message.user("again"))).get(10, TimeUnit.SECONDS));
+            assertEquals(r, chat.chatAsync(List.of(Message.user("again"))).get(10, TimeUnit.SECONDS), "streamed, and put together");
             var body = Json.map(Json.parse(seen.get("/v1/chat/completions")));
             assertEquals("qwen3-4b", body.get("model"));
+            assertEquals(true, body.get("stream"));
+            assertEquals(Map.of("include_usage", true), body.get("stream_options"));
             assertEquals(Map.of("role", "user", "content", "again"), Json.list(body.get("messages")).getFirst());
             assertEquals("Bearer k1", seen.get("auth"));
         }
@@ -136,6 +178,100 @@ class FornaxTest {
             assertTrue(answer.isCancelled());
             assertThrows(CancellationException.class, answer::join);
             assertTrue(slowAborted.await(10, TimeUnit.SECONDS), "the request went on after the future was cancelled");
+        }
+    }
+
+    @Test
+    void anAsyncChatsErrorsAreTheSyncOnes() {
+        try (Fornax fornax = remote()) {
+            var status = assertThrows(ExecutionException.class, () -> fornax.chat("gone").chatAsync(List.of(Message.user("hi"))).get(10, TimeUnit.SECONDS));
+            assertInstanceOf(IllegalArgumentException.class, status.getCause());
+            assertEquals("no model gone here", status.getCause().getMessage());
+            var server = assertThrows(ExecutionException.class,
+                    () -> fornax.chat("midstream").chatAsync(List.of(Message.user("hi"))).get(10, TimeUnit.SECONDS));
+            assertInstanceOf(IllegalStateException.class, server.getCause(), "an error event mid-stream");
+            assertTrue(server.getCause().getMessage().endsWith(": out of memory"), server.getCause().getMessage());
+            var request = assertThrows(ExecutionException.class,
+                    () -> fornax.chat("badmid").chatAsync(List.of(Message.user("hi"))).get(10, TimeUnit.SECONDS));
+            assertInstanceOf(IllegalArgumentException.class, request.getCause());
+            assertEquals("bad schema", request.getCause().getMessage());
+        }
+    }
+
+    /**
+     * A model that failed on the server is fornax-api's ModelFailedException, with the server's message as it is (the
+     * in-process one: no base before it), for every call: a 503 for chat, embeddings and transcription, and an error
+     * event mid-stream for an async chat.
+     */
+    @Test
+    void aModelThatFailedOnTheServerIsAModelFailedException() {
+        try (Fornax fornax = remote()) {
+            Model m = fornax.open("gpu-failed");
+            List<Message> hi = List.of(Message.user("hi"));
+            List<Throwable> all = List.of(
+                    assertThrows(ModelFailedException.class, () -> m.as(Chat.class).chat(hi)),
+                    assertThrows(ExecutionException.class,
+                            () -> m.as(Chat.class).chatAsync(hi).get(10, TimeUnit.SECONDS)).getCause(),
+                    assertThrows(ModelFailedException.class, () -> m.as(Embedder.class).embed(List.of("a"))),
+                    assertThrows(ModelFailedException.class,
+                            () -> m.as(Transcriber.class).transcribe(new float[16000], 16000)));
+            for (Throwable e : all) {
+                assertInstanceOf(ModelFailedException.class, e);
+                assertEquals(ModelFailedException.FAILED, e.getMessage());
+                assertFalse(((ModelFailedException) e).deviceLost());
+            }
+            var lost = assertThrows(ModelFailedException.class, () -> fornax.open("gpu-lost").as(Chat.class).chat(hi));
+            assertEquals(ModelFailedException.DEVICE_LOST, lost.getMessage());
+            assertTrue(lost.deviceLost());
+        }
+    }
+
+    /** The message a caller is told: one of two fixed ones, whatever the detail said, which stays as the cause. */
+    @Test
+    void aFailuresMessageIsFixedAndItsDetailIsTheCause() {
+        var detail = new IllegalStateException("the model failed (rc=17): /home/someone/models/m.gguf in worker"
+                + " fornax-1 (pid 4242) (the cause: vk::DeviceLostError)");
+        var e = ModelFailedException.of(detail);
+        assertEquals(ModelFailedException.FAILED, e.getMessage());
+        assertFalse(e.getMessage().contains("/") || e.getMessage().contains("4242"), e.getMessage());
+        assertSame(detail, e.getCause());
+        assertFalse(e.deviceLost());
+        var lost = ModelFailedException.of(new IllegalStateException("ggml_vulkan: /dev/dri/card1: the GPU device was"
+                + " lost; restart the application"));
+        assertEquals(ModelFailedException.DEVICE_LOST, lost.getMessage());
+        assertTrue(lost.deviceLost());
+        assertTrue(ModelFailedException.of(lost).deviceLost(), "one already told, told the same");
+        assertEquals(ModelFailedException.FAILED, ModelFailedException.of(new IllegalStateException()).getMessage(),
+                "a cause with no message");
+        assertInstanceOf(IllegalStateException.class, e, "as the engines threw before 0.3.5's own");
+    }
+
+    /** Server-sent events as the spec has them: data over several lines, CRLF line ends, no space after the colon. */
+    @Test
+    void readsAStreamAsServerSentEventsAre() throws IOException {
+        var server = new RemoteServer(url, null);
+        try {
+            String sse = ": keep-alive\r\n\r\n"
+                    + "data: {\"choices\":[{\"index\":0,\r\ndata: \"delta\":{\"content\":\"Ray\"}}]}\r\n\r\n"
+                    + "data:{\"choices\":[{\"index\":0,\"delta\":{\"content\":\"leigh\"},\"finish_reason\":\"stop\"}]}\r\n\r\n"
+                    + "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3}}\r\n\r\n"
+                    + "data: [DONE]\r\n\r\n";
+            assertEquals(new Reply("Rayleigh", "stop", 12, 3), server.events(stream(sse)));
+            assertEquals(new Reply("", "length", 0, 0), server.events(stream(
+                    "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n")), "no content");
+            var e = assertThrows(IllegalStateException.class, () -> server.events(stream("data: {not json\n\ndata: [DONE]\n\n")));
+            assertTrue(e.getMessage().contains("streamed something that isn't JSON"), e.getMessage());
+        } finally { server.close(); }
+    }
+
+    private static java.io.InputStream stream(String s) { return new java.io.ByteArrayInputStream(s.getBytes(StandardCharsets.UTF_8)); }
+
+    @Test
+    void aStreamThatEndsBeforeDoneIsALostConnectionNotAShortAnswer() {
+        try (Fornax fornax = remote()) {
+            var e = assertThrows(ExecutionException.class, () -> fornax.chat("cut").chatAsync(List.of(Message.user("hi"))).get(10, TimeUnit.SECONDS));
+            assertInstanceOf(UncheckedIOException.class, e.getCause());
+            assertTrue(e.getCause().getMessage().contains("ended before data: [DONE]"), e.getCause().getMessage());
         }
     }
 
@@ -243,7 +379,8 @@ class FornaxTest {
             assertEquals("hi", fornax.chat("echo").chat(List.of(Message.user("hi"))).text());
             assertEquals(List.of(new ModelInfo("echo", Set.of(Capability.CHAT))), fornax.models(Capability.CHAT));
             var e = assertThrows(IllegalStateException.class, () -> fornax.embedder("echo"));
-            assertEquals("No local provider for EMBEDDING: add org.fornax4j:fornax-llama, or set fornax.server to use a Fornax4j Server",
+            assertEquals("No local provider for EMBEDDING: add org.fornax4j:fornax-llama (or org.fornax4j:fornax, every engine), or set "
+                    + "fornax.server to use a Fornax4j Server",
                     e.getMessage());
             assertThrows(IllegalArgumentException.class, () -> fornax.open("nope"));
             var u = assertThrows(UnsupportedCapabilityException.class, () -> fornax.open("echo").as(Embedder.class));
@@ -260,7 +397,8 @@ class FornaxTest {
             t.setContextClassLoader(empty);
             try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
                 var e = assertThrows(IllegalStateException.class, () -> fornax.open("echo"));
-                assertTrue(e.getMessage().startsWith("No engine here to run a model in-process: add the engine's module"), e.getMessage());
+                assertTrue(e.getMessage().startsWith("No engine here to run a model in-process: add org.fornax4j:fornax (every engine)"),
+                        e.getMessage());
                 var c = assertThrows(IllegalStateException.class, () -> fornax.transcriber("whisper-base.en"));
                 assertTrue(c.getMessage().startsWith("No local provider for TRANSCRIPTION: add org.fornax4j:fornax-whisper"), c.getMessage());
             }
@@ -470,10 +608,11 @@ class FornaxTest {
         try (Fornax fornax = remote()) {
             assertThrows(IllegalArgumentException.class, () -> fornax.chat("qwen3-4b").chat(List.of()));
             assertThrows(IllegalArgumentException.class, () -> fornax.embedder("qwen3-embedding-0.6b").embed(List.of()));
+            assertThrows(IllegalArgumentException.class, () -> fornax.embedder("qwen3-embedding-0.6b").embed(List.of("")));
             Transcriber t = fornax.transcriber("whisper-base.en");
             assertThrows(IllegalArgumentException.class, () -> t.transcribe(new float[0], 16000));
             var e = assertThrows(IllegalArgumentException.class, () -> t.transcribe(new float[] {0}, 0));
-            assertEquals("sampleRate must be positive, not 0", e.getMessage());
+            assertEquals("sampleRate must be from 8000 to 384000 Hz, not 0", e.getMessage());
             assertFalse(seen.keySet().stream().anyMatch(p -> !p.startsWith("/v1/models") && !p.equals("auth")),
                     seen.keySet().toString());
         }
@@ -511,10 +650,12 @@ class FornaxTest {
         int before = FakeProvider.closed.get();
         try (var loader = new URLClassLoader(new java.net.URL[] {dir.toUri().toURL()}, old)) {
             t.setContextClassLoader(loader);
+            FakeProvider.events.clear();
             try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
                 var e = assertThrows(IllegalStateException.class, () -> fornax.open("echo"));
                 assertEquals("can't start", e.getMessage());
                 assertEquals(before + 1, FakeProvider.closed.get());
+                assertEquals(List.of("provider echo", "pool"), FakeProvider.events, "the shared state made already is closed too");
             }
             assertEquals(before + 1, FakeProvider.closed.get());
         } finally { t.setContextClassLoader(old); }
@@ -535,6 +676,59 @@ class FornaxTest {
         assertEquals("this Fornax is closed", e.getMessage());
     }
 
+    /** Registers {@link FakeProvider.Second} after the test's own factory, for {@code body}, then puts things back. */
+    static void withASecondEngine(Path dir, Runnable body) throws Exception {
+        Path services = dir.resolve("META-INF/services/" + LocalProvider.Factory.class.getName());
+        Files.createDirectories(services.getParent());
+        Files.writeString(services, FakeProvider.Second.class.getName() + "\n");
+        Thread t = Thread.currentThread();
+        ClassLoader old = t.getContextClassLoader();
+        try (var loader = new URLClassLoader(new java.net.URL[] {dir.toUri().toURL()}, old)) {
+            t.setContextClassLoader(loader);
+            body.run();
+        } finally { t.setContextClassLoader(old); }
+    }
+
+    static FakeProvider.Pool poolOf(Fornax fornax, String model) { return ((FakeProvider.Echo) fornax.open(model)).pool(); }
+
+    @Test
+    void theProvidersOfOneFornaxShareItsState(@TempDir Path dir) throws Exception {
+        withASecondEngine(dir, () -> {
+            try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
+                assertSame(poolOf(fornax, "echo"), poolOf(fornax, "echo2"));
+            }
+        });
+    }
+
+    @Test
+    void twoFornaxOpenedWithOneConfigHaveTheirOwnState() {
+        var config = FornaxConfig.local();
+        Fornax a = Fornax.open(config);
+        try (Fornax b = Fornax.open(config)) {
+            FakeProvider.Pool pa = poolOf(a, "echo"), pb = poolOf(b, "echo");
+            assertNotSame(pa, pb);
+            a.close();
+            assertTrue(pa.closed);
+            assertFalse(pb.closed, "closing one leaves the other's models loaded");
+        } finally { a.close(); }
+    }
+
+    @Test
+    void sharedStateClosesAfterTheProvidersEvenWhenOneFailsToClose(@TempDir Path dir) throws Exception {
+        withASecondEngine(dir, () -> {
+            Fornax fornax = Fornax.open(FornaxConfig.local());
+            FakeProvider.Pool pool = poolOf(fornax, "echo");
+            FakeProvider.events.clear();
+            var failure = new IllegalStateException("can't unload");
+            FakeProvider.closeFails = failure;
+            try {
+                assertSame(failure, assertThrows(IllegalStateException.class, fornax::close));
+            } finally { FakeProvider.closeFails = null; }
+            assertEquals(List.of("provider echo", "provider echo2", "pool"), FakeProvider.events);
+            assertTrue(pool.closed);
+        });
+    }
+
     @Test
     void aClosedFornaxRefusesNewModels() {
         Fornax fornax = remote();
@@ -550,17 +744,6 @@ class FornaxTest {
         assertThrows(IllegalArgumentException.class, () -> Capability.of(String.class));
         assertNull(Capability.fromWire("telepathy"));
         assertEquals(Capability.AUDIO_INPUT, Capability.fromWire("audio_input"));
-    }
-
-    @Test
-    void givesTheServersLanguageNamesAsCodes() {
-        assertEquals("fr", RemoteServer.languageCode("French"));
-        assertEquals("jw", RemoteServer.languageCode("javanese"));   // whisper's, not Java's jv
-        assertEquals("yue", RemoteServer.languageCode("cantonese"));
-        assertEquals("yi", RemoteServer.languageCode("yiddish"));    // not ji, the old code Java also lists
-        assertEquals("he", RemoteServer.languageCode("hebrew"));
-        assertEquals("id", RemoteServer.languageCode("indonesian"));
-        assertEquals("xx", RemoteServer.languageCode("xx"));         // a code the server didn't know a name for
     }
 
     @Test

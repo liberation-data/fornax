@@ -52,6 +52,15 @@ import java.util.function.Supplier;
  */
 public final class ModelPool implements AutoCloseable {
 
+    /**
+     * The budget a pool gets when its owner doesn't choose one: Fornax4j Server's default, and the in-process
+     * providers' ({@link InProcessProvider}), so a model fits the same way in either.
+     */
+    public static final long DEFAULT_BUDGET_BYTES = 24L << 30;
+
+    /** How long an unused model stays loaded when its owner doesn't choose: the server's and the providers' default. */
+    public static final Duration DEFAULT_IDLE_TIMEOUT = Duration.ofMinutes(15);
+
     /** A model borrowed from the pool. Close it to give the model back (it stays loaded). */
     public interface Lease<M> extends AutoCloseable {
         M model();

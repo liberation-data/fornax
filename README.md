@@ -119,7 +119,8 @@ that needs them with a 400. It samples with temperature and top-p: `min_p` and `
 ## Getting started
 
 Fornax is on Maven Central as `org.fornax4j`. Add an engine module (`fornax-llama`, `fornax-tts`, `fornax-sd`, `fornax-acestep`,
-`fornax-yue2`, `fornax-whisper` or `fornax-demucs`) and the **natives jar** for your platform, which holds the engines' native libraries.
+`fornax-yue2`, `fornax-whisper` or `fornax-demucs`), or `fornax` for all of them at once, and the **natives jar** for your
+platform, which holds the engines' native libraries.
 
 The quickest start is [`samples/hello-fornax`](samples/hello-fornax): a standalone app for Gradle and Maven that streams
 a chat reply from Qwen3 4B. Copy it out and run `./gradlew run` or `mvn -q compile exec:java`.

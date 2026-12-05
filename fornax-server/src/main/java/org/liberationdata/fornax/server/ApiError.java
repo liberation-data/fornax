@@ -1,6 +1,6 @@
 package org.liberationdata.fornax.server;
 
-import org.liberationdata.fornax.ModelFailedException;
+import org.liberationdata.fornax.api.ModelFailedException;
 import java.util.Map;
 
 /**
@@ -50,8 +50,11 @@ final class ApiError extends RuntimeException {
      * directories.
      */
     static ApiError server(Throwable e) {
-        // a model that can't be used any more: the request may be sent again, and then the model is loaded anew, or it says why not
-        if (e instanceof ModelFailedException) return new ApiError(503, "server_error", e.getMessage(), null, "model_failed");
+        // a model that can't be used any more: the request may be sent again, and then the model is loaded anew, or it
+        // says why not. The caller is told the short fixed message the in-process side gives (ModelFailedException.of),
+        // never the engine's, which may name a pool key (a path), a worker's pid or the backend: the log has that.
+        if (e instanceof ModelFailedException)
+            return new ApiError(503, "server_error", ModelFailedException.of(e).getMessage(), null, "model_failed");
         return server(e.getMessage() != null ? e.getMessage() : e.toString());
     }
 

@@ -28,4 +28,11 @@ class WeightsTest {
         Path file = Files.writeString(dir.resolve("ggml-base.en.bin"), "x");
         assertEquals(Alignment.NONE, Weights.alignmentOf(file.toString()));   // a path keeps "without DTW"
     }
+
+    /** A file found for the server or Fornax.open() is told by its name: the cache keeps whisper.cpp's file names. */
+    @Test void aFileIsToldByItsName() {
+        assertEquals(Alignment.BASE_EN, Alignment.ofFile(dir.resolve("snapshots/abc/ggml-base.en.bin")));
+        assertEquals(Alignment.LARGE_V3_TURBO, Alignment.ofFile(Path.of("ggml-large-v3-turbo-q5_0.bin")));
+        assertEquals(Alignment.NONE, Alignment.ofFile(dir.resolve("my-whisper.bin")));
+    }
 }

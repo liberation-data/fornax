@@ -5,37 +5,65 @@ import org.liberationdata.fornax.api.spi.LocalProvider;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/** A local provider for the tests, registered in META-INF/services: one chat model, {@code echo}. */
+/**
+ * A local provider for the tests, registered in META-INF/services: one chat model, {@code echo}, and a {@link Pool}
+ * from its {@code Fornax}'s shared state, as an engine's provider keeps its models' pool there.
+ */
 public final class FakeProvider implements LocalProvider {
 
     static final AtomicInteger closed = new AtomicInteger();
-    static volatile RuntimeException closeFails;   // what close() throws, when a test sets it
+    static volatile RuntimeException closeFails;   // what echo's provider's close() throws, when a test sets it
+    /** What closed, in order: "provider echo", "pool". */
+    static final List<String> events = new CopyOnWriteArrayList<>();
+
+    /** Shared state, one per {@code Fornax}. */
+    static final class Pool implements AutoCloseable {
+        volatile boolean closed;
+
+        @Override public void close() {
+            closed = true;
+            events.add("pool");
+        }
+    }
 
     public static final class Factory implements LocalProvider.Factory {
-        @Override public LocalProvider create(FornaxConfig config) { return new FakeProvider(); }
+        @Override public LocalProvider create(FornaxConfig config, Shared shared) { return new FakeProvider(shared, "echo"); }
+    }
+
+    /** A second engine, with a model of its own, for a test that registers it after {@link Factory}. */
+    public static final class Second implements LocalProvider.Factory {
+        @Override public LocalProvider create(FornaxConfig config, Shared shared) { return new FakeProvider(shared, "echo2"); }
     }
 
     /** A factory whose provider can't be made, for a test that registers it after {@link Factory}. */
     public static final class Failing implements LocalProvider.Factory {
-        @Override public LocalProvider create(FornaxConfig config) { throw new IllegalStateException("can't start"); }
+        @Override public LocalProvider create(FornaxConfig config, Shared shared) { throw new IllegalStateException("can't start"); }
+    }
+
+    final Pool pool;
+    private final String model;
+
+    private FakeProvider(Shared shared, String model) {
+        this.pool = shared.get(Pool.class, Pool::new);
+        this.model = model;
     }
 
     @Override public Set<Capability> capabilities() { return Set.of(Capability.CHAT); }
 
-    @Override public Model open(String id) { return id.equals("echo") ? new Echo() : null; }
+    @Override public Model open(String id) { return id.equals(model) ? new Echo(id, pool) : null; }
 
-    @Override public List<ModelInfo> models() { return List.of(new ModelInfo("echo", Set.of(Capability.CHAT))); }
+    @Override public List<ModelInfo> models() { return List.of(new ModelInfo(model, Set.of(Capability.CHAT))); }
 
     @Override public void close() {
         closed.incrementAndGet();
-        if (closeFails != null) throw closeFails;
+        events.add("provider " + model);
+        if (closeFails != null && model.equals("echo")) throw closeFails;
     }
 
-    static final class Echo implements Chat {
-        @Override public String id() { return "echo"; }
-
+    record Echo(String id, Pool pool) implements Chat {
         @Override public Set<Capability> capabilities() { return Set.of(Capability.CHAT); }
 
         @Override public Reply chat(List<Message> messages) {

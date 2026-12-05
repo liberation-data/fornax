@@ -33,6 +33,8 @@ Package `org.liberationdata.fornax`. The engine modules depend on it.
 | `ModelPool.Entry` | a snapshot of one pooled model: `key`, `sizeBytes`, `loaded`, `inUse`, `lastUsed` |
 | `LocalModels` | models by name for a use (a `Capability`: chat, embeddings, image, speech, transcription), found with a `FornaxHub` and leased from a `ModelPool`: `find(name, use, fetch)` (a `Found`: key, id, files by role, catalogue set), `lease(found, extraBytes, slots, loader)`, `use(name)`, `canonical`, `onDisk`. What the server and the engine modules' local providers share; you won't usually call it |
 | `UnknownModelException` | what `LocalModels.find` throws for a name that names nothing here (an `IllegalArgumentException`, as a bad request about a model that is there is) |
+| `InProcessProvider` | the engine-free part of an engine module's provider for `Fornax.open()`: models by name through `LocalModels`, one `ModelPool` for the providers of one `Fornax`, kept in its shared state (`ModelPool.DEFAULT_BUDGET_BYTES`, 24 GB, and `DEFAULT_IDLE_TIMEOUT`, 15 minutes, as the server's), calls cut off by `close()`. For engine modules; you won't usually call it |
+| `EngineFailure` | an engine's failure by its `(rc=N)` code: `byRequest(e)` (the request's fault: a prompt past the context, a bad schema, bad input), `withoutCode(e)`. The server answers those with a 400, the providers with an `IllegalArgumentException` |
 | `MemoryCheck` | asked before a model is loaded, whether it fits in free memory: `languageModel`, `files`, `most()`. What can't fit throws `NotEnoughMemoryException`, or its `ModelTooLargeException` when the machine can't hold it; what may not fit is a notice, as is more than is free on a Mac. Only the `fornax` commands ask it. See [When a model may not fit](/docs/guides/cli/#when-a-model-may-not-fit) |
 | `MemoryReader` | what memory the machine has and its GPUs use, read by a reader picked for its OS and GPU at start: `thisMachine()`, `installed()`, `gpus()` (amdgpu's counters, each card's). `linux(root)` reads a copy of `/proc` and `/sys` under `root` |
 | `MemoryReader.GpuCounters` | one GPU's counters, in bytes, each null where its driver doesn't give it: `card`, `vramUsed`, `vramTotal`, `gttUsed`, `gttTotal` |
@@ -76,6 +78,7 @@ Package `org.liberationdata.fornax.llama`. See [Language models](/docs/guides/la
 | `LlamaModel.Result` | `text` (the answer alone), `promptTokens`, `generatedTokens`, `reasoning` (the model's reasoning, apart from the answer; empty when none) |
 | `SpeechRecognition` | speech to text with Qwen3-ASR, as `fornax transcribe` and Fornax Studio run it: `transcribe(model, audio, listener)`, `transcribe(pieces, hear, listener)`, `pieces(audio, sampleRate)`, `tooShort(audio)`, `cutShort(result)`, and its settings `ASK`, `OPTIONS`, `CONTEXT`, `PIECE_SECONDS`, `MIN_SECONDS`. See [Speech to text](/docs/guides/speech-to-text/#qwen3-asr-through-llamacpp) |
 | `SpeechRecognition.Transcript`, `SpeechRecognition.Listener` | `text`, `pieces`; told about each piece as it is transcribed |
+| `LlamaProvider` | `Fornax.open()`'s chat and embeddings in-process: found through `ServiceLoader` when fornax-llama is on the classpath; use it through `Fornax` |
 
 ## fornax-tts
 
@@ -145,9 +148,10 @@ Package `org.liberationdata.fornax.whisper`. See [Speech to text](/docs/guides/s
 | `transcribe(audio[, options][, listener])` | a `Transcript` from `Audio` at any rate, or from 16 kHz mono `float[]` |
 | `multilingual()`, `type()`, `cancel()` | English-only or not, the model size, and stopping a call from another thread |
 | `WhisperModel.Weights` | the models Fornax4j knows by name: `LARGE_V3_TURBO`, `LARGE_V3_TURBO_Q8_0`, `BASE_EN`; `named(...)`, `path()`, `downloaded()`, `alignment` |
-| `WhisperModel.Alignment` | the DTW alignment heads for a model size (`LARGE_V3_TURBO`, `BASE_EN`, ...), or `NONE` |
+| `WhisperModel.Alignment` | the DTW alignment heads for a model size (`LARGE_V3_TURBO`, `BASE_EN`, ...), or `NONE`; `ofFile(path)` for one of whisper.cpp's own files by its name |
 | `WhisperModel.Options` | `language`, `translate`, `initialPrompt`, `threads`, `beamSize`, `temperature`, `conditionOnPreviousText`, `suppressNonSpeech`, `temperatureIncrement`, `entropyThreshold`, `logProbThreshold`, `noSpeechThreshold`, `vad`; `DEFAULT` and a `with...` for each |
 | `WhisperModel.Vad` | voice activity detection: `Vad.of(path)` or `Vad.of(VadWeights)`, then `withThreshold`, `withMinSpeechMs`, `withMinSilenceMs`, `withMaxSpeechSeconds`, `withSpeechPadMs`, `withOverlapSeconds` |
+| `WhisperProvider` | `Fornax.open()`'s transcription in-process: found through `ServiceLoader` when fornax-whisper is on the classpath; use it through `Fornax` |
 | `WhisperModel.VadWeights` | Silero VAD models by name: `SILERO_V6_2_0`, `SILERO_V5_1_2`; `named(...)`, `path()`, `downloaded()` |
 | `WhisperModel.Listener` | `progress(percent)` and `segment(segment)` as the transcription runs |
 | `Transcript` | `text`, `language`, `segments`; `words()`, `wordsTsv()`, `srt()`, `vtt()` |
@@ -187,16 +191,27 @@ Package `org.liberationdata.fornax.onnx.vision`, on ONNX Runtime, on the CPU for
 ## fornax-api
 
 Package `org.liberationdata.fornax.api`, JDK only: ask for a capability rather than an engine. A preview
-([#324](https://github.com/liberation-data/fornax4j/issues/324)): it talks to a Fornax4j Server today.
+([#324](https://github.com/liberation-data/fornax4j/issues/324)).
+
+Where a model runs is the configuration's: on a Fornax4j Server (`fornax.server`), or in-process, by the engine modules
+on the classpath. `fornax-llama` runs chat (a vision model's too) and embeddings, `fornax-whisper` transcription, and
+`org.fornax4j:fornax` brings every engine at once. A model is named as the server names it: a catalogue alias
+(`qwen3-4b`, `qwen3-embedding-0.6b`, `whisper-base.en`), an `org/name:TAG` reference or a path. In-process, a model
+not yet downloaded is downloaded on its first call, as `new LlamaModel("qwen3-4b")` does; `Fornax.open(id)` itself
+downloads and loads nothing. The models a `Fornax` loads share one memory budget, the server's default (24 GB, idle
+ones unloaded after 15 minutes), and load with the server's default context (8192 tokens), so a call answers and fails
+alike in-process and on a server: a request's fault is an `IllegalArgumentException` on either, a model that failed
+on the GPU a `ModelFailedException` with the same message on either, and `close()` cuts off calls under way on either. With no engine here for what is asked, the error says which module to add.
 
 | Type | |
 |---|---|
 | `Fornax` | `Fornax.open()` (settings below) or `open(FornaxConfig)`; `open(id)` gives a `Model`, `chat(id)`, `embedder(id)` and `transcriber(id)` its interfaces, `models(traits...)` lists; `close()` unloads and cuts off calls under way |
 | `FornaxConfig` | where each model runs: `local()`, `fromEnvironment()`, `fromSettings(lookup)` or `builder()` (`server(uri[, key])`, `model(id, server[, key])`, `local(id)`) |
 | `Model`, `Capability` | a model's `id()` and traits (`capabilities()`); `as(Chat.class)` or `is(...)`, checked before any call; `UnsupportedCapabilityException` for a trait it lacks |
-| `Chat`, `Embedder`, `Transcriber` | `chat(messages)` and `chatAsync` (a `Reply`), `embed(texts)` (`Embeddings`), `transcribe(samples, sampleRate[, language])` (a `Transcription`) |
+| `Chat`, `Embedder`, `Transcriber` | `chat(messages)` and `chatAsync` (a `Reply`; cancelling its future stops the answer, in-process or on a server, where it is streamed so the server sees the client go), `embed(texts)` (`Embeddings`), `transcribe(samples, sampleRate[, language])` (a `Transcription`) |
+| `ModelFailedException` | a model that failed part-way, usually on the GPU (an `IllegalStateException`): not the request's fault, so not to be sent again as it is. In-process and from a server alike, its message is one of two fixed sentences, `ModelFailedException.FAILED` (the next call loads the model again) or `DEVICE_LOST` (`deviceLost()`: restart the application), deliberately short: no path or worker, which in-process are in its cause, and on a server in its log. fornax-core's own, which the engines throw with the detail, is one; `of(cause)` gives the short one |
 | `Message`, `ModelInfo` | a chat's turn (`system`, `user`, `assistant`), and a model `models(...)` lists with its traits |
-| `spi.LocalProvider` | for engine modules: runs models in-process, found through `ServiceLoader` as a `LocalProvider.Factory` |
+| `spi.LocalProvider` | for engine modules: runs models in-process, found through `ServiceLoader` as a `LocalProvider.Factory`, which `create(config, shared)` gets the `Fornax`'s `LocalProvider.Shared` state: one of each type for all its providers (their models' pool), closed after them. fornax-llama's `LlamaProvider` and fornax-whisper's `WhisperProvider` are two, each over fornax-core's `InProcessProvider` |
 
 ## fornax-examples
 

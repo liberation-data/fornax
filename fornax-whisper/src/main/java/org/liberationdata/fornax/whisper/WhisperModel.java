@@ -19,6 +19,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -102,6 +103,17 @@ public final class WhisperModel implements FailableModel {
         final int preset;
 
         Alignment(int preset) { this.preset = preset; }
+
+        /**
+         * The heads for one of whisper.cpp's own files ({@link Weights}), told by its file name, else {@code NONE}:
+         * what {@code fornax transcribe}, the server, Studio and the in-process provider load a model file with, as a
+         * file found in the cache has lost the alias or reference that named it.
+         */
+        public static Alignment ofFile(Path model) {
+            String name = model.getFileName().toString();
+            for (Weights w : Weights.values()) if (w.file.equals(name)) return w.alignment;
+            return NONE;
+        }
     }
 
     /**

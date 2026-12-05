@@ -116,6 +116,7 @@ configure(subprojects.findAll { !(it.name in pomOnly) }) {
 
 // What goes to Maven Central, as org.fornax4j:<project name>. The version is gradle.properties' unless -Pversion=...
 ext.published = [
+    'fornax'        : 'Fornax4j: every engine at once, for Fornax.open() in-process: fornax-api, fornax-core and the engine modules',
     'fornax-api'    : 'Fornax API: ask for a capability (chat, embeddings, transcription), in-process or on a Fornax4j Server; JDK only',
     'fornax-core'   : 'Fornax core: native library loading, model download and Hugging Face cache lookup, audio, the model pool and vector search',
     'fornax-llama'  : 'Fornax llama: GGUF language, vision language, embedding and reranker models through llama.cpp, in-process via Java FFM',
@@ -357,6 +358,7 @@ project(':fornax-jitllm') {
 }
 
 project(':fornax-llama') {
+    dependencies { testImplementation project(':fornax-core').sourceSets.test.output }   // GgufHeaderTest.gguf, for the provider's tests
     // ./gradlew :fornax-llama:isolationBench --args=model.gguf: tokens/s in-process vs isolated, one model at a time
     tasks.register('isolationBench', JavaExec) {
         group = 'fornax examples'
@@ -403,6 +405,25 @@ project(':fornax-demucs') {
         maxHeapSize = '2g'  // a whole song and its stems as float arrays
         def cli = gradle.startParameter.projectProperties
         ['fornax.demucs.song', 'fornax.demucs.vocals', 'fornax.demucs.out'].each { p -> if (cli.containsKey(p)) systemProperty p, cli[p] }
+    }
+}
+
+// org.fornax4j:fornax: no code of its own, only the modules an app that runs models in-process through Fornax.open()
+// would otherwise list one by one. The engines whose natives every natives jar carries; not jitllm (TornadoVM, a
+// dependency outside the JDK), fornax-onnx (ONNX Runtime's own natives jar), the server or the CLI. Its tests run one
+// contract suite against the in-process providers and against a Fornax4j Server, which only they depend on.
+project(':fornax') {
+    dependencies {
+        api project(':fornax-api')
+        api project(':fornax-core')
+        api project(':fornax-llama')
+        api project(':fornax-whisper')
+        api project(':fornax-tts')
+        api project(':fornax-sd')
+        api project(':fornax-acestep')
+        api project(':fornax-yue2')
+        api project(':fornax-demucs')
+        testImplementation project(':fornax-server')
     }
 }
 

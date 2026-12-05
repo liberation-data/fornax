@@ -9,6 +9,15 @@ public interface Transcriber extends Model {
     /** What is said in the audio, its language detected. */
     default Transcription transcribe(float[] samples, int sampleRate) { return transcribe(samples, sampleRate, null); }
 
-    /** What is said in the audio; {@code language} (such as {@code en}) null to detect it. */
+    /**
+     * What is said in the audio; {@code language} (such as {@code en}) null to detect it.
+     *
+     * @throws IllegalArgumentException before anything is sent or loaded, for no samples, a sample that is NaN or
+     *         infinite, or a rate below 8 kHz or above 384 kHz (resampling sizes the work by it); and for a language
+     *         the model doesn't know
+     * @throws ModelFailedException if the model failed part-way, usually on the GPU: not the request's fault, so not to
+     *         be sent again as it is; the same message in-process and from a server. The next call loads the model
+     *         again, unless the device was lost ({@link ModelFailedException#deviceLost()})
+     */
     Transcription transcribe(float[] samples, int sampleRate, String language);
 }

@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.api;
 
+import org.liberationdata.fornax.api.internal.SharedState;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 
 import java.util.ArrayList;
@@ -25,7 +26,10 @@ import java.util.stream.Collectors;
  * }</pre>
  *
  * Where each model runs is {@link FornaxConfig}'s. In-process models come from the engine modules on the classpath
- * ({@link LocalProvider}): an engine's module, such as {@code org.fornax4j:fornax-llama}.
+ * ({@link LocalProvider}): {@code org.fornax4j:fornax} for every engine, or an engine's own module, such as
+ * {@code org.fornax4j:fornax-llama} (chat and embeddings) or {@code org.fornax4j:fornax-whisper} (transcription), for
+ * an app that carries only what it uses. Its engines share one memory budget for the models they load
+ * ({@link LocalProvider.Shared}); another {@code Fornax} has its own.
  */
 public final class Fornax implements AutoCloseable {
 
@@ -33,6 +37,7 @@ public final class Fornax implements AutoCloseable {
     private final Map<FornaxConfig.Target, RemoteServer> servers = new LinkedHashMap<>();   // one per server and key
     private final ClassLoader loader;
     private List<LocalProvider> providers;   // found on first in-process use
+    private SharedState shared;   // what those providers share: made with them, closed after them
     private boolean closed;
 
     private Fornax(FornaxConfig config, ClassLoader loader) {
@@ -107,27 +112,33 @@ public final class Fornax implements AutoCloseable {
         checkOpen();
         if (providers == null) {
             List<LocalProvider> found = new ArrayList<>();
+            SharedState state = new SharedState();
             try {
-                for (LocalProvider.Factory f : ServiceLoader.load(LocalProvider.Factory.class, loader)) found.add(f.create(config));
+                for (LocalProvider.Factory f : ServiceLoader.load(LocalProvider.Factory.class, loader)) found.add(f.create(config, state));
             } catch (RuntimeException | ServiceConfigurationError e) {   // else those made already stay open, unclosable
-                RuntimeException c = closeAll(found);
+                RuntimeException c = closeAll(found, state);
                 if (c != null) e.addSuppressed(c);
                 throw e;
             }
             providers = List.copyOf(found);
+            shared = state;
         }
         return providers;
     }
 
+    /**
+     * What to add when no engine here runs a model in-process: the trait's own module, for an app that carries only
+     * what it uses, or org.fornax4j:fornax, which brings every engine.
+     */
     static IllegalStateException noProvider(Capability c) {
-        // Engine modules only: org.fornax4j:fornax, every engine at once, comes with the providers (#324)
         if (c == null)
-            return new IllegalStateException("No engine here to run a model in-process: add the engine's module (such as "
-                    + "org.fornax4j:fornax-llama), or set fornax.server to use a Fornax4j Server");
+            return new IllegalStateException("No engine here to run a model in-process: add org.fornax4j:fornax (every "
+                    + "engine) or an engine's own module (such as org.fornax4j:fornax-llama), or set fornax.server to use a "
+                    + "Fornax4j Server");
         if (c.module() == null)
             return new IllegalStateException(c + " isn't available in-process yet: set fornax.server to use a Fornax4j Server that has it");
         return new IllegalStateException("No local provider for " + c + ": add org.fornax4j:" + c.module()
-                + ", or set fornax.server to use a Fornax4j Server");
+                + " (or org.fornax4j:fornax, every engine), or set fornax.server to use a Fornax4j Server");
     }
 
     private void checkOpen() {
@@ -135,25 +146,30 @@ public final class Fornax implements AutoCloseable {
     }
 
     /**
-     * Unloads what the engines here loaded, and cuts off calls under way on servers. Models opened from it can't be
-     * used after.
+     * Closes the engines here, which cuts off their calls under way, then what they share (their models' pool, which
+     * unloads what they loaded), and cuts off calls under way on servers. Models opened from it can't be used after.
      */
     @Override public synchronized void close() {
         if (closed) return;
         closed = true;
-        RuntimeException first = closeAll(providers == null ? List.of() : providers);
+        RuntimeException first = providers == null ? null : closeAll(providers, shared);
         for (RemoteServer s : servers.values()) s.close();
         servers.clear();
         if (first != null) throw first;
     }
 
-    /** Closes every one, past any that fails: the first failure, with the rest suppressed in it, or null. */
-    private static RuntimeException closeAll(List<LocalProvider> providers) {
+    /**
+     * Closes every provider, then what they share (the pool their models are in, which they may use until they are
+     * closed), past any that fails: the first failure, with the rest suppressed in it, or null.
+     */
+    private static RuntimeException closeAll(List<LocalProvider> providers, SharedState shared) {
         RuntimeException first = null;
         for (LocalProvider p : providers) {
             try { p.close(); }
             catch (RuntimeException e) { if (first == null) first = e; else first.addSuppressed(e); }
         }
+        try { shared.close(); }
+        catch (RuntimeException e) { if (first == null) first = e; else first.addSuppressed(e); }
         return first;
     }
 

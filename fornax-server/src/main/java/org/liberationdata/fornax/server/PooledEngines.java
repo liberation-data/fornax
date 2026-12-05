@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.server;
 
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.EngineFailure;
 import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.LocalModels.Found;
 import org.liberationdata.fornax.ModelFailedException;
@@ -37,8 +38,6 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.Flow;
 import java.util.function.Consumer;
 import java.util.function.Function;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * The server's engines: a model named by a request is found with {@link LocalModels} (downloaded the first time, when
@@ -59,7 +58,6 @@ final class PooledEngines implements Engines {
     /** OpenAI's voice names, which clients send by default: each gets the model's own default voice. */
     static final Set<String> OPENAI_VOICES = Set.of("alloy", "ash", "ballad", "coral", "echo", "fable", "nova", "onyx",
             "sage", "shimmer", "verse", "marin", "cedar");
-    private static final Pattern RC = Pattern.compile("\\(rc=(\\d+)\\)");
 
     private final FornaxHub hub;
     private final ModelPool pool;
@@ -196,24 +194,18 @@ final class PooledEngines implements Engines {
     }
 
     /** An engine's message without its "engine (rc=N): " prefix. */
-    static String withoutCode(IllegalStateException e) {
-        String m = String.valueOf(e.getMessage());
-        int at = m.indexOf("): ");
-        return at < 0 ? m : m.substring(at + 3);
-    }
+    static String withoutCode(IllegalStateException e) { return EngineFailure.withoutCode(e); }
 
     /**
      * A failure the request caused (rc 2: the prompt is longer than the context; 6: a bad schema; 7: bad input) as a
      * 400; a prompt too long has OpenAI's {@code context_length_exceeded} code, which clients check to trim a conversation.
      */
     static RuntimeException engineError(IllegalStateException e) {
-        Matcher m = RC.matcher(String.valueOf(e.getMessage()));
-        if (m.find() && Set.of("2", "6", "7").contains(m.group(1))) {
-            String msg = e.getMessage().substring(e.getMessage().indexOf("): ") + 3);
-            return m.group(1).equals("2") ? new ApiError(400, "invalid_request_error", msg, "messages", "context_length_exceeded")
-                    : ApiError.badRequest(msg, null);
-        }
-        return e;
+        if (!EngineFailure.byRequest(e)) return e;
+        String msg = EngineFailure.withoutCode(e);
+        return EngineFailure.code(e).getAsInt() == EngineFailure.CONTEXT_EXCEEDED
+                ? new ApiError(400, "invalid_request_error", msg, "messages", "context_length_exceeded")
+                : ApiError.badRequest(msg, null);
     }
 
     // ---- embeddings ----
@@ -225,7 +217,7 @@ final class PooledEngines implements Engines {
                 // only a text longer than the context is the request's fault; running out of GPU memory isn't
                 try { return j.embeddings(texts); }
                 catch (IllegalStateException e) {
-                    if (RC.matcher(String.valueOf(e.getMessage())).find()) throw ApiError.badRequest(withoutCode(e), "input");
+                    if (EngineFailure.code(e).isPresent()) throw ApiError.badRequest(withoutCode(e), "input");
                     throw e;
                 }
             }
@@ -303,6 +295,10 @@ final class PooledEngines implements Engines {
 
     // ---- models ----
 
+    /**
+     * The models it was started with, then what is here ({@link LocalModels#here}): those loaded, the catalogue's
+     * downloaded models and {@link #EMBEDDING} if it is downloaded, as fornax-api's in-process providers list theirs.
+     */
     @Override public List<Listed> models() {
         Map<String, Listed> out = new LinkedHashMap<>();
         Set<String> loaded = new java.util.HashSet<>();
@@ -312,33 +308,24 @@ final class PooledEngines implements Engines {
             String id = models.canonical(name, use);
             out.putIfAbsent(id, listed(id, use, loaded.contains(LocalModels.key(use, id))));
         }
-        for (String key : loaded) {
-            int colon = key.indexOf(':');
-            String id = key.substring(colon + 1);
-            out.putIfAbsent(id, listed(id, Capability.valueOf(key.substring(0, colon)), true));
-        }
-        for (ModelSet m : ModelCatalog.all()) {
-            if (!ModelCatalog.hasServerEndpoint(m.kind()) || !LocalModels.served(m) || out.containsKey(m.id())) continue;
-            if (hub.status(m).available()) out.put(m.id(), listed(m.id(), models.use(m.id()), false));
-        }
-        if (!out.containsKey(EMBEDDING) && hub.find(EMBEDDING_WEIGHTS.repo, EMBEDDING_WEIGHTS.modelFile).isPresent())
-            out.put(EMBEDDING, listed(EMBEDDING, Capability.EMBEDDING, false));
+        for (LocalModels.Here h : models.here(LocalModels.USES)) out.putIfAbsent(h.id(), listed(h.id(), h.use(), h.loaded()));
         return List.copyOf(out.values());
     }
 
     private Listed listed(String id, Capability use, boolean loaded) {
-        String kind = kind(id, use);
-        return new Listed(id, kind, loaded, facts(id, use), capabilities(id, kind));
+        return new Listed(id, kind(id, use), loaded, facts(id, use), capabilities(id, use));
     }
 
-    /** What a request can ask of the model here: nothing of one that every request is refused for. */
-    private List<String> capabilities(String id, String kind) {
-        return switch (kind) {
-            case "vision" -> jitllm ? List.of() : List.of("chat", "vision");   // as check() refuses
-            case "image" -> ModelCatalog.byName(id).filter(ModelCatalog::needsRefImage).isPresent() ? List.of() : List.of("image");   // as images() refuses
-            case "chat", "embedding", "speech", "transcription" -> List.of(kind);
-            default -> List.of();
-        };
+    /**
+     * What a request can ask of the model here: its traits ({@link LocalModels#traits}), as fornax-api's in-process
+     * providers give them, but nothing of one that every request is refused for.
+     */
+    private List<String> capabilities(String id, Capability use) {
+        ModelSet set = use == Capability.EMBEDDING ? null : ModelCatalog.byName(id).orElse(null);
+        Set<Capability> traits = LocalModels.traits(use, set);
+        if (traits.contains(Capability.VISION) && jitllm) return List.of();   // as check() refuses
+        if (traits.contains(Capability.IMAGE) && set != null && ModelCatalog.needsRefImage(set)) return List.of();   // as images() refuses
+        return traits.stream().map(c -> c.name().toLowerCase(Locale.ROOT)).toList();
     }
 
     /** A language or embedding model's facts, from its GGUF if it is here (nothing is fetched). Each file is read once. */
@@ -440,7 +427,7 @@ final class PooledEngines implements Engines {
             case IMAGE -> new DiffusionModel(DiffusionModel.Config.builder().diffusionModel(f.file("diffusion_model").toString())
                     .vae(f.file("vae").toString()).llm(f.file("llm").toString()).build());
             case SPEECH -> new TtsModel(f.file("gguf").toString(), f.file("mmproj").toString());
-            case TRANSCRIPTION -> new WhisperModel(f.file("model").toString(), alignment(f.file("model")), true);
+            case TRANSCRIPTION -> new WhisperModel(f.file("model").toString(), WhisperModel.Alignment.ofFile(f.file("model")), true);
             default -> throw new IllegalStateException(f.id() + ": the server loads no model for " + f.use());
         };
     }
@@ -455,12 +442,5 @@ final class PooledEngines implements Engines {
     static int jitllmEmbeddingContext(int contextSize) {
         int d = LlamaModel.defaultContext(LlamaModel.Mode.EMBED);
         return contextSize > 0 ? Math.min(contextSize, d) : d;
-    }
-
-    /** The DTW alignment heads for one of whisper.cpp's own files, else none (as fornax transcribe does). */
-    private static WhisperModel.Alignment alignment(Path model) {
-        String name = model.getFileName().toString();
-        for (WhisperModel.Weights w : WhisperModel.Weights.values()) if (w.file.equals(name)) return w.alignment;
-        return WhisperModel.Alignment.NONE;
     }
 }

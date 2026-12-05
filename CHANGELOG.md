@@ -2,16 +2,45 @@
 
 ## Unreleased
 
+- `Fornax.open()` runs models in-process (#324): with `fornax-llama` on the classpath, a chat or vision model as a `Chat`
+  (`chatAsync` cancelled through its future) and an embedding model as an `Embedder`; with `fornax-whisper`, a Whisper
+  model as a `Transcriber`. Models are named as on a Fornax4j Server (alias, reference or path), downloaded on their first
+  call as an engine's constructor downloads them, and share one memory budget per `Fornax`, the server's default (24 GB,
+  idle ones unloaded after 15 minutes). A call answers and fails as it does on a server: the same context (8192
+  tokens), a request's fault an `IllegalArgumentException`, the language as a code, and `close()` cutting off calls
+  under way. One contract suite runs against both. The provider SPI changed with it (unreleased, #326):
+  `LocalProvider.Factory.create(config, shared)` gets the `Fornax`'s `LocalProvider.Shared`, state one of each type for
+  all its providers (the pool), which `Fornax.close()` closes after them. New in fornax-core: `InProcessProvider`, which the engine modules'
+  providers extend, and `EngineFailure`, which reads an engine's `(rc=N)` codes for them and the server alike;
+  `ModelPool.DEFAULT_BUDGET_BYTES` and `DEFAULT_IDLE_TIMEOUT`; `WhisperModel.Alignment.ofFile(path)`.
+- A model that failed part-way, usually on the GPU, is fornax-api's `ModelFailedException` (an `IllegalStateException`,
+  with `deviceLost()`) in-process and from a server alike, with the same message: one of two fixed sentences
+  (`ModelFailedException.FAILED`: the next call loads the model again; `DEVICE_LOST`: restart the application). The
+  message is deliberately short: a failure's detail can name a model's path, a worker's pid or the backend's words, which
+  in-process are in its cause and on a server in its log. fornax-core's `ModelFailedException` now extends it, still an
+  `IllegalStateException`, with the same constructor and `deviceLost()`; `ModelFailedException.of(cause)` gives the
+  short one. Fornax4j Server's 503 (`model_failed`, `x-should-retry: false`) now carries that message rather than the
+  engine's, whose paths it cut to file names; the contract suite pins both sides.
+- A new artifact, `org.fornax4j:fornax`: every engine at once (`fornax-api`, `fornax-core`, `fornax-llama`,
+  `fornax-whisper`, `fornax-tts`, `fornax-sd`, `fornax-acestep`, `fornax-yue2`, `fornax-demucs`), dependencies only. The
+  error for a capability no engine here runs names it beside the engine's own module.
+- fornax-api's client refuses, before sending them, an empty string to embed or one with a NUL in it, and audio at a rate
+  below 8 kHz or above 384 kHz, with the messages the in-process providers give; a server refused them already. It
+  refuses audio with a sample no sound has (NaN, infinite) too, which in-process whisper refuses and the client's WAV
+  would have clipped. The language names a server gives and their codes are one table in fornax-api, which the server
+  uses too.
+- Fornax4j Server answers a transcription in a language whisper doesn't know (`param: language`), or of audio too long
+  to resample to 16 kHz (`param: file`), with a 400, where it was a 500: the request's fault, as it is in-process.
 - A new module, `fornax-api`, in preview (#324): ask for a capability, not an engine. `Fornax.open()` gives `Chat`,
   `Embedder` and `Transcriber` handles by model name, checked against the model's traits (`Capability`) before any call,
   with `UnsupportedCapabilityException` for a model that lacks one. Where each model runs comes from `fornax.server` and
   `fornax.model.<id>.server` (or `FORNAX_SERVER`, ...). A key (`fornax.api.key`, `fornax.model.<id>.api.key`) goes only to
   its own server, as a bearer token, and never in the clear: https, or http on this machine. It needs only the
-  JDK. This first part talks to a Fornax4j Server; in-process models come as the engine modules provide them.
+  JDK. It talks to a Fornax4j Server, and runs models in-process through the engine modules (below).
 - New in fornax-core: `LocalModels`, which finds a model by name (catalogue alias, reference or path), says what it is
   for, downloads it when allowed and leases it from a `ModelPool`, and `UnknownModelException`, for a name that names
-  nothing here. They were the server's own; the engine modules' local providers for `fornax-api` (#324) will use them
-  too. The server's behaviour is unchanged.
+  nothing here. They were the server's own; the engine modules' local providers for `fornax-api` (#324) use them too.
+  The server's behaviour is unchanged.
 - Fornax's modules share one JSON reader and writer (fornax-api's, internal), so they all parse alike: Studio's own
   parser, which also took a few invalid forms (`01`, `1.`, unknown escapes), is gone.
 

@@ -128,9 +128,7 @@ final class Engines {
     /** Whisper, with the DTW alignment heads of whisper.cpp's own files (word times within a frame or two), as fornax transcribe loads it. */
     static Scribe whisper(Catalog.Model m) {
         Path file = m.path("model");
-        var alignment = WhisperModel.Alignment.NONE;
-        for (var w : WhisperModel.Weights.values()) if (w.file.equals(file.getFileName().toString())) alignment = w.alignment;
-        var model = new WhisperModel(file.toString(), alignment, true);
+        var model = new WhisperModel(file.toString(), WhisperModel.Alignment.ofFile(file), true);
         return new Scribe() {
             @Override public Heard transcribe(Audio audio, String language, IntConsumer onProgress) {
                 var t = model.transcribe(audio, WhisperModel.Options.DEFAULT.withLanguage(language), new WhisperModel.Listener() {

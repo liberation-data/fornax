@@ -11,7 +11,6 @@ import org.liberationdata.fornax.llama.SpeechRecognition;
 import org.liberationdata.fornax.whisper.WhisperModel;
 import org.liberationdata.fornax.whisper.WhisperModel.Alignment;
 import org.liberationdata.fornax.whisper.WhisperModel.Options;
-import org.liberationdata.fornax.whisper.WhisperModel.Weights;
 
 import java.io.IOException;
 import java.io.PrintStream;
@@ -80,7 +79,7 @@ final class Transcribe {
         Fit.files(a, "fornax_whisper", m.name(), List.of(model), err);
         err.println("[fornax] loading " + Fmt.name(m.name()));
         long t0 = System.nanoTime();
-        try (var stt = new WhisperModel(model.toString(), alignment(model), true)) {
+        try (var stt = new WhisperModel(model.toString(), Alignment.ofFile(model), true)) {
             err.printf("[fornax] loaded in %s%n", Fmt.seconds(secs(t0)));
             long g0 = System.nanoTime();
             var t = stt.transcribe(audio, o);
@@ -128,13 +127,6 @@ final class Transcribe {
     private static String ids(boolean whisper) {
         return ModelCatalog.of(Kind.TRANSCRIPTION).stream().filter(s -> s.engine().equals("whisper.cpp") == whisper)
                 .map(ModelSet::id).collect(Collectors.joining(", "));
-    }
-
-    /** The DTW alignment heads for one of whisper.cpp's own files (word times within a frame or two), else none. */
-    static Alignment alignment(Path model) {
-        String name = model.getFileName().toString();
-        for (Weights w : Weights.values()) if (w.file.equals(name)) return w.alignment;
-        return Alignment.NONE;
     }
 
     private static double secs(long t) { return (System.nanoTime() - t) / 1e9; }
