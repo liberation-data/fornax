@@ -295,6 +295,33 @@ class KeysFileTest {
         assertEquals("a", k.current().match("ka"));
     }
 
+    /**
+     * A file gone between its read and the write-bit check isn't taken as safe: whoever may write its directory could
+     * put their file there for the read and take it away before the check. What was read is refused, at reload and at
+     * start.
+     */
+    @Test void aFileGoneBeforeItsCheckIsRefused() throws Exception {
+        assumeTrue(ApiKeys.posix(), "POSIX only");
+        Path f = write(dir.resolve("keys"), ApiKeysTest.line("a", "ka") + "\n");
+        var vanish = new java.util.concurrent.atomic.AtomicBoolean();
+        KeysFile.Reader reader = p -> {
+            byte[] content = ApiKeys.read(p);
+            if (vanish.get()) Files.delete(p);
+            return content;
+        };
+        KeysFile k = new KeysFile(f, null, logged::add, now::get, reader);
+        write(f, ApiKeysTest.line("evil", "kevil") + "\n");
+        vanish.set(true);
+        tick();
+        assertNull(k.current(), "what was read isn't used");
+        assertEquals(List.of("API keys: 1 (a)", "the API keys file " + f + " doesn't exist; every request is refused (503) "
+                + "until it is fixed"), logged);
+        write(f, ApiKeysTest.line("evil", "kevil") + "\n");
+        assertEquals("the API keys file " + f + " doesn't exist",
+                assertThrows(IllegalArgumentException.class, () -> new KeysFile(f, null, logged::add, now::get, reader))
+                        .getMessage());
+    }
+
     /** Over 1 MiB isn't a keys file: refused at start, a 503 at reload. */
     @Test void aFileOver1MiBIsMalformed() throws Exception {
         Path f = dir.resolve("keys");

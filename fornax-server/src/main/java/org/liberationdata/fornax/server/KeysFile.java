@@ -200,8 +200,10 @@ final class KeysFile {
     /**
      * Why the file isn't safe to take keys from, when its group or others may write it or the directory it is in (and,
      * for a link, each link's directory too, where whoever may write it could point it elsewhere), with the chmod that
-     * fixes it; null when they can't, when it doesn't exist (the read says so), or off POSIX. Directories further up
-     * aren't checked.
+     * fixes it; null when they can't, or off POSIX. Directories further up aren't checked. Called after the read, so a
+     * file or link that can't be followed now is refused with the reason ({@link #reason}), never taken as safe:
+     * whoever may write the directory could otherwise put a file of theirs there for the read and take it away before
+     * this.
      */
     static String othersMayWrite(Path path) {
         if (!ApiKeys.posix()) return null;
@@ -227,7 +229,9 @@ final class KeysFile {
                             + "its place: " + ApiKeys.directoryAdvice(dir, who);
             }
             return null;
-        } catch (IOException | UnsupportedOperationException e) {
+        } catch (IOException e) {
+            return reason(e);
+        } catch (UnsupportedOperationException e) {
             return null;
         }
     }
