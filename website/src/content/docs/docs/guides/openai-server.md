@@ -338,7 +338,7 @@ It fails closed:
 - **A bad file at start stops it**, with the reason: missing, unreadable, malformed (by line number), a duplicate
   name, the same key under two names (revoking one would leave it working), the name `default`, a hash tag other
   than `sha256:`, or over 1 MiB. So, on POSIX, does a file that its group or others may write, or that is in a
-  directory they may write (for a link, the link's directory too): they could add a key of their own. The error
+  directory they may write (for a link, each link's directory too): they could add a key of their own. The error
   says which, and the `chmod` that fixes it (`chmod go-w ~/.config/fornax/keys`), or, for a shared directory such as
   `/tmp`, to move the file.
 - **A file that turns bad while it runs** (deleted, unreadable, edited into something malformed, or made writable

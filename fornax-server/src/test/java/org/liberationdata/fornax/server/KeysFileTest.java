@@ -247,7 +247,7 @@ class KeysFileTest {
                 + f.toRealPath(), startError(relative));
     }
 
-    /** A link is followed by the server, and both directories count: the file's, and the link's, which can repoint it. */
+    /** A link is followed by the server, and every directory counts: the file's, and each link's, which can repoint it. */
     @Test void aLinkedFilesTwoDirectoriesAreChecked() throws Exception {
         assumeTrue(ApiKeys.posix(), "POSIX only");
         Path shared = Files.createDirectories(dir.resolve("shared")), safe = Files.createDirectories(dir.resolve("safe"));
@@ -255,12 +255,17 @@ class KeysFileTest {
         Path linkFromSafe = Files.createSymbolicLink(safe.resolve("keys"), inShared);
         Path inSafe = write(safe.resolve("real"), ApiKeysTest.line("a", "ka") + "\n");
         Path linkFromShared = Files.createSymbolicLink(shared.resolve("link"), inSafe);
+        // a chain, safe/chain -> shared/link -> safe/real: whoever may write shared could repoint its middle link
+        Path chain = Files.createSymbolicLink(safe.resolve("chain"), linkFromShared);
         assertEquals("a", open(linkFromSafe).current().match("ka"), "followed, and both directories are 0700");
+        assertEquals("a", open(chain).current().match("ka"));
         Files.setPosixFilePermissions(shared, PosixFilePermissions.fromString("rwx---rwx"));
         try {
             String e = startError(linkFromSafe);
             assertTrue(e.contains("writable by others (" + shared.toRealPath() + ")"), e);
             e = startError(linkFromShared);
+            assertTrue(e.contains("writable by others (" + shared.toRealPath() + ")"), e);
+            e = startError(chain);
             assertTrue(e.contains("writable by others (" + shared.toRealPath() + ")"), e);
         } finally {
             Files.setPosixFilePermissions(shared, PosixFilePermissions.fromString("rwx------"));

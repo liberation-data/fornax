@@ -199,7 +199,7 @@ final class KeysFile {
 
     /**
      * Why the file isn't safe to take keys from, when its group or others may write it or the directory it is in (and,
-     * for a link, the link's directory too, where whoever may write it could point it elsewhere), with the chmod that
+     * for a link, each link's directory too, where whoever may write it could point it elsewhere), with the chmod that
      * fixes it; null when they can't, when it doesn't exist (the read says so), or off POSIX. Directories further up
      * aren't checked.
      */
@@ -211,7 +211,15 @@ final class KeysFile {
             if (who != null)
                 return "can be written by " + who + ", who could add a key of their own: chmod " + ApiKeys.chmodWho(who)
                         + "-w " + real;
-            Set<Path> dirs = new LinkedHashSet<>(List.of(real.getParent(), path.toAbsolutePath().getParent().toRealPath()));
+            Set<Path> dirs = new LinkedHashSet<>(List.of(real.getParent()));
+            Path link = path.toAbsolutePath();
+            dirs.add(link.getParent().toRealPath());
+            // each link of a chain: whoever may write the directory of a middle one could repoint it as well as the first's.
+            // Bounded as the kernel bounds it, against a loop made after toRealPath
+            for (int hops = 0; hops < 40 && Files.isSymbolicLink(link); hops++) {
+                link = link.resolveSibling(Files.readSymbolicLink(link));
+                dirs.add(link.toAbsolutePath().getParent().toRealPath());
+            }
             for (Path dir : dirs) {
                 who = ApiKeys.othersMayWrite(Files.getPosixFilePermissions(dir));
                 if (who != null)
