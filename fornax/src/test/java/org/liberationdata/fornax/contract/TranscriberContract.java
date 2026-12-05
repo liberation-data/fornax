@@ -47,6 +47,9 @@ abstract class TranscriberContract {
     void refusesAudioItCantTake() {
         assertThrows(IllegalArgumentException.class, () -> transcriber().transcribe(new float[0], 16000));
         assertThrows(IllegalArgumentException.class, () -> transcriber().transcribe(new float[16000], 1));
+        assertThrows(IllegalArgumentException.class, () -> transcriber().transcribe(new float[] {Float.NaN}, 16000));
+        var unknown = assertThrows(IllegalArgumentException.class, () -> transcriber().transcribe(new float[16000], 16000, "xx"));
+        assertEquals("unknown language: xx", unknown.getMessage());
     }
 
     @Test

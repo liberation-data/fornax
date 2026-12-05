@@ -480,6 +480,21 @@ class FornaxServerTest {
         }
     }
 
+    /** A language whisper doesn't know is the request's fault (a 400), as fornax-api's in-process transcriber has it. */
+    @Test void aLanguageWhisperDoesntKnowIsABadRequest() throws Exception {
+        java.io.File wav = java.io.File.createTempFile("fornax-server", ".wav");
+        try {
+            Audio.ofMono(new float[1600], 16000).writeWav(wav);
+            engines.transcribeFailure = new IllegalArgumentException("unknown language xx");
+            var r = multipart(Map.of("model", "whisper-base.en", "language", "xx"), java.nio.file.Files.readAllBytes(wav.toPath()));
+            assertEquals(400, r.statusCode(), r.body());
+            assertEquals("unknown language xx", get(json(r), "error", "message"));
+            assertEquals("language", get(json(r), "error", "param"));
+        } finally {
+            assertTrue(wav.delete());
+        }
+    }
+
     /** Decoded, a WAV is several times its size: requests to transcribe wait with their bytes, and one is decoded at a time. */
     @Test void transcriptionsAreDecodedOneAtATime() throws Exception {
         java.io.File wav = java.io.File.createTempFile("fornax-server", ".wav");

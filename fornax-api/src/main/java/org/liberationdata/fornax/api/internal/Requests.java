@@ -50,12 +50,19 @@ public final class Requests {
     }
 
     /**
-     * Audio to transcribe, refused before it is sent or resampled.
+     * Audio to transcribe, refused before it is sent or resampled. A sample no sound has (NaN, infinite, or past 2^32,
+     * the engines' own bound) is refused here: in-process the engine refuses it, while the client's 16-bit WAV would
+     * clip it to a number the server transcribes.
      *
-     * @throws IllegalArgumentException for no samples, or a rate outside {@link #MIN_SAMPLE_RATE} to {@link #MAX_SAMPLE_RATE}
+     * @throws IllegalArgumentException for no samples, one no sound has, or a rate outside {@link #MIN_SAMPLE_RATE} to
+     *         {@link #MAX_SAMPLE_RATE}
      */
     public static void audio(float[] samples, int sampleRate) {
         if (samples.length == 0) throw new IllegalArgumentException("samples can't be empty");
+        for (int i = 0; i < samples.length; i++)
+            if (!(Math.abs(samples[i]) <= 0x1p32f))   // false of NaN
+                throw new IllegalArgumentException("sample " + i + " of the audio is " + samples[i]
+                        + ", which is no sound: samples are numbers, from -1 to 1");
         if (sampleRate < MIN_SAMPLE_RATE || sampleRate > MAX_SAMPLE_RATE)
             throw new IllegalArgumentException("sampleRate must be from " + MIN_SAMPLE_RATE + " to " + MAX_SAMPLE_RATE
                     + " Hz, not " + sampleRate);

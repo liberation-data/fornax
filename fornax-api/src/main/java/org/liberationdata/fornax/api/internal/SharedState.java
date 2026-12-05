@@ -3,10 +3,12 @@ package org.liberationdata.fornax.api.internal;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /**
@@ -18,18 +20,26 @@ import java.util.function.Supplier;
  */
 public final class SharedState implements LocalProvider.Shared, AutoCloseable {
     private final Map<Class<?>, AutoCloseable> made = new LinkedHashMap<>();
+    /** The types whose makers are running now: one that asks for its own type would make it again, without end. */
+    private final Set<Class<?>> making = new HashSet<>();
     private boolean closed;
 
     /** Empty: {@link #get} makes each type the first time it is asked for. */
     public SharedState() {}
 
-    /** Held while {@code make} runs, so a type is made once; a maker may ask for another type it needs. */
+    /**
+     * Held while {@code make} runs, so a type is made once; a maker may ask for another type it needs, but not for its
+     * own, which is an {@link IllegalStateException} rather than a stack overflow.
+     */
     @Override public synchronized <T extends AutoCloseable> T get(Class<T> type, Supplier<T> make) {
         Objects.requireNonNull(type, "type");
         if (closed) throw new IllegalStateException("this Fornax is closed");
         AutoCloseable known = made.get(type);
         if (known != null) return type.cast(known);
-        T t = Objects.requireNonNull(make.get(), "make gave null");
+        if (!making.add(type)) throw new IllegalStateException("making " + type.getName() + " asks for " + type.getName() + " itself");
+        T t;
+        try { t = Objects.requireNonNull(make.get(), "make gave null"); }
+        finally { making.remove(type); }
         made.put(type, type.cast(t));
         return t;
     }

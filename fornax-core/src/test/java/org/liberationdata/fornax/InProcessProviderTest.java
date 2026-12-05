@@ -143,6 +143,30 @@ class InProcessProviderTest {
         p.close();   // again: nothing more to do
     }
 
+    /** Closed while it found or loaded its model, a call fails as one closed under way does, whatever the load said. */
+    @Test
+    void aCallWhoseModelCouldntLoadAsTheFornaxClosedSaysItIsClosed() throws Exception {
+        var p = new Echo(shared, hub());
+        Chat chat = p.open(chatGguf("model.gguf").toString()).as(Chat.class);
+        p.onLoad = () -> {
+            p.close();
+            throw new IllegalStateException("loading was cut short");
+        };
+        var e = assertThrows(IllegalStateException.class, () -> chat.chat(List.of(Message.user("hi"))));
+        assertEquals("this Fornax is closed", e.getMessage());
+        assertEquals("loading was cut short", e.getCause().getMessage());
+    }
+
+    /** The pool closes after the providers: a call in between, or one the pool refuses, says what an async one does. */
+    @Test
+    void aCallAfterThePoolClosedSaysTheFornaxIsClosed() throws Exception {
+        var p = new Echo(shared, hub());
+        Chat chat = p.open(chatGguf("model.gguf").toString()).as(Chat.class);
+        shared.close();
+        assertEquals("this Fornax is closed", assertThrows(IllegalStateException.class,
+                () -> chat.chat(List.of(Message.user("hi")))).getMessage(), "not the pool's own \"pool is closed\"");
+    }
+
     @Test
     void anAsyncCallRunsOffTheCallingThread() throws Exception {
         try (var p = new Echo(shared, hub())) {
@@ -201,6 +225,8 @@ class InProcessProviderTest {
         final List<String> threads = new CopyOnWriteArrayList<>();
         final CountDownLatch started = new CountDownLatch(1);
         volatile boolean blockUntilStopped;
+        /** Run as a model loads, before it is made: to close or fail meanwhile. */
+        volatile Runnable onLoad;
 
         Echo(Shared shared, FornaxHub hub) {
             super(shared, EnumSet.of(Capability.CHAT, Capability.VISION, Capability.EMBEDDING),
@@ -210,6 +236,7 @@ class InProcessProviderTest {
         @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits); }
 
         @Override protected AutoCloseable load(Found found) {
+            if (onLoad != null) onLoad.run();
             var e = new Engine();
             loaded.add(e);
             return e;

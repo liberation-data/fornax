@@ -33,6 +33,10 @@ class RequestsTest {
         assertEquals("sampleRate must be from 8000 to 384000 Hz, not 7999",
                 assertThrows(IllegalArgumentException.class, () -> Requests.audio(new float[] {0}, 7999)).getMessage());
         assertThrows(IllegalArgumentException.class, () -> Requests.audio(new float[] {0}, 384_001));
+        assertEquals("sample 1 of the audio is NaN, which is no sound: samples are numbers, from -1 to 1",
+                assertThrows(IllegalArgumentException.class, () -> Requests.audio(new float[] {0, Float.NaN}, 16000)).getMessage());
+        assertThrows(IllegalArgumentException.class, () -> Requests.audio(new float[] {Float.NEGATIVE_INFINITY}, 16000));
+        Requests.audio(new float[] {2, -2}, 16000);   // past full scale, but taken, as the engine takes it
     }
 
     @Test

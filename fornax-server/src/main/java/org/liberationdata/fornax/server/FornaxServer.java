@@ -587,7 +587,9 @@ public final class FornaxServer implements AutoCloseable {
                         + audio.sampleRate(), "file");
             noNul(language, "language");
             noNul(prompt, "prompt");
-            t = engines.transcribe(model, audio, language, prompt);
+            // whisper refuses a language it doesn't know: the request's fault, as it is in-process (fornax-api)
+            try { t = engines.transcribe(model, audio, language, prompt); }
+            catch (IllegalArgumentException e) { throw ApiError.badRequest(e.getMessage(), "language"); }
         } finally { transcribing.release(); }
         String text = t.text().strip();
         switch (format) {

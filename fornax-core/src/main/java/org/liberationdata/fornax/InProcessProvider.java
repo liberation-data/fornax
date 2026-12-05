@@ -67,6 +67,9 @@ public abstract class InProcessProvider implements LocalProvider {
             return t;
         });
 
+        /** Whether its {@code Fornax} has closed it: its pool takes no more leases. */
+        boolean closed() { return executor.isShutdown(); }
+
         /** Unloads every model, once the calls holding them (which their providers stopped) give them back. */
         @Override public void close() {
             executor.shutdownNow();
@@ -207,8 +210,13 @@ public abstract class InProcessProvider implements LocalProvider {
      */
     protected final <M extends AutoCloseable, R> R call(String id, Capability use, Function<? super M, ? extends R> work) {
         checkOpen();
-        Found f = models.find(id, use, true);
-        try (ModelPool.Lease<AutoCloseable> lease = models.lease(f, 0, 1, this::load)) {
+        ModelPool.Lease<AutoCloseable> leased;
+        try { leased = models.lease(models.find(id, use, true), 0, 1, this::load); }
+        catch (RuntimeException e) {   // the Fornax closed while it downloaded: its pool refuses the lease
+            if (closed || runtime.closed()) throw closed(e);
+            throw e;
+        }
+        try (ModelPool.Lease<AutoCloseable> lease = leased) {
             @SuppressWarnings("unchecked") M model = (M) lease.model();
             Runnable stop = () -> stop(model);
             running.add(stop);
@@ -246,7 +254,7 @@ public abstract class InProcessProvider implements LocalProvider {
     }
 
     private void checkOpen() {
-        if (closed) throw new IllegalStateException("this Fornax is closed");
+        if (closed || runtime.closed()) throw new IllegalStateException("this Fornax is closed");
     }
 
     private static IllegalStateException closed(Exception cause) {

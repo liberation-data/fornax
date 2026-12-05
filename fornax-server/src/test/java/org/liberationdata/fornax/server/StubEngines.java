@@ -32,6 +32,8 @@ class StubEngines implements Engines {
     /** Transcriptions running now, the most at once, and how long each takes. */
     final java.util.concurrent.atomic.AtomicInteger transcribing = new java.util.concurrent.atomic.AtomicInteger(), mostTranscribing = new java.util.concurrent.atomic.AtomicInteger();
     volatile long transcribeMillis;
+    /** Thrown by transcribe, or null for none. */
+    volatile RuntimeException transcribeFailure;
 
     @Override public String chat(String model, String requestJson, boolean images, Consumer<String> onContent, Stopper stop) {
         checkChat(model, images);
@@ -89,6 +91,7 @@ class StubEngines implements Engines {
     }
 
     @Override public Transcript transcribe(String model, Audio audio, String language, String prompt) {
+        if (transcribeFailure != null) throw transcribeFailure;
         mostTranscribing.accumulateAndGet(transcribing.incrementAndGet(), Math::max);
         try { Thread.sleep(transcribeMillis); }
         catch (InterruptedException e) { Thread.currentThread().interrupt(); }

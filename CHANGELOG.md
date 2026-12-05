@@ -17,8 +17,12 @@
   `fornax-whisper`, `fornax-tts`, `fornax-sd`, `fornax-acestep`, `fornax-yue2`, `fornax-demucs`), dependencies only. The
   error for a capability no engine here runs names it beside the engine's own module.
 - fornax-api's client refuses, before sending them, an empty string to embed or one with a NUL in it, and audio at a rate
-  below 8 kHz or above 384 kHz, with the messages the in-process providers give; a server refused them already. The
-  language names a server gives and their codes are one table in fornax-api, which the server uses too.
+  below 8 kHz or above 384 kHz, with the messages the in-process providers give; a server refused them already. It
+  refuses audio with a sample no sound has (NaN, infinite) too, which in-process whisper refuses and the client's WAV
+  would have clipped. The language names a server gives and their codes are one table in fornax-api, which the server
+  uses too.
+- Fornax4j Server answers a transcription in a language whisper doesn't know with a 400, where it was a 500: the
+  request's fault, as it is in-process.
 - A new module, `fornax-api`, in preview (#324): ask for a capability, not an engine. `Fornax.open()` gives `Chat`,
   `Embedder` and `Transcriber` handles by model name, checked against the model's traits (`Capability`) before any call,
   with `UnsupportedCapabilityException` for a model that lacks one. Where each model runs comes from `fornax.server` and

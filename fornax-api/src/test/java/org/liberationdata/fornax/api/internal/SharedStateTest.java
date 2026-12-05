@@ -6,6 +6,8 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -47,6 +49,16 @@ class SharedStateTest {
         s.close();   // again: nothing more
         assertEquals(List.of("B", "A"), closed);
         assertThrows(IllegalStateException.class, () -> s.get(A.class, A::new));
+    }
+
+    @Test
+    void aMakerThatAsksForItsOwnTypeIsRefusedNotRecursedInto() {
+        var s = new SharedState();
+        var maker = new AtomicReference<Supplier<A>>();
+        maker.set(() -> s.get(A.class, maker.get()));   // a stack overflow, unchecked
+        var e = assertThrows(IllegalStateException.class, () -> s.get(A.class, maker.get()));
+        assertTrue(e.getMessage().contains("itself"), e.getMessage());
+        assertNotNull(s.get(A.class, A::new), "and it can be made after");
     }
 
     @Test

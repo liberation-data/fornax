@@ -183,6 +183,24 @@ class FornaxTest {
         }
     }
 
+    /** Server-sent events as the spec has them: data over several lines, CRLF line ends, no space after the colon. */
+    @Test
+    void readsAStreamAsServerSentEventsAre() throws IOException {
+        var server = new RemoteServer(url, null);
+        try {
+            String sse = ": keep-alive\r\n\r\n"
+                    + "data: {\"choices\":[{\"index\":0,\r\ndata: \"delta\":{\"content\":\"Ray\"}}]}\r\n\r\n"
+                    + "data:{\"choices\":[{\"index\":0,\"delta\":{\"content\":\"leigh\"},\"finish_reason\":\"stop\"}]}\r\n\r\n"
+                    + "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3}}\r\n\r\n"
+                    + "data: [DONE]\r\n\r\n";
+            assertEquals(new Reply("Rayleigh", "stop", 12, 3), server.events(stream(sse)));
+            assertEquals(new Reply("", "length", 0, 0), server.events(stream(
+                    "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n")), "no content");
+        } finally { server.close(); }
+    }
+
+    private static java.io.InputStream stream(String s) { return new java.io.ByteArrayInputStream(s.getBytes(StandardCharsets.UTF_8)); }
+
     @Test
     void aStreamThatEndsBeforeDoneIsALostConnectionNotAShortAnswer() {
         try (Fornax fornax = remote()) {

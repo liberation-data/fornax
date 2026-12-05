@@ -156,7 +156,8 @@ final class RemoteServer {
 
     /**
      * The reply that a stream of chat completion chunks makes: the content deltas in order, the finish reason, and the
-     * usage chunk's token counts, up to {@code data: [DONE]}. An error event is the exception its type stands for, as
+     * usage chunk's token counts, up to {@code data: [DONE]}. An event's data may span lines, which it joins, as
+     * server-sent events do; it ends at a blank line. An error event is the exception its type stands for, as
      * an error status is; a stream that ends before {@code [DONE]} lost its connection, rather than being an answer.
      */
     Reply events(InputStream in) throws IOException {
@@ -164,9 +165,16 @@ final class RemoteServer {
         StringBuilder text = new StringBuilder();
         String finish = null;
         int prompt = 0, completion = 0;
+        StringBuilder event = null;   // the data lines of the event being read, joined by newlines, as SSE has it
         for (String line; (line = reader.readLine()) != null; ) {
-            if (!line.startsWith("data:")) continue;   // blank lines between events, and keep-alive comments
-            String data = line.substring(5).strip();
+            if (line.startsWith("data:")) {
+                String d = line.startsWith("data: ") ? line.substring(6) : line.substring(5);
+                event = event == null ? new StringBuilder(d) : event.append('\n').append(d);
+                continue;
+            }
+            if (!line.isEmpty() || event == null) continue;   // keep-alive comments and other fields; a blank line ends an event
+            String data = event.toString().strip();
+            event = null;
             if (data.equals("[DONE]")) return new Reply(text.toString(), finish, prompt, completion);
             Map<String, Object> chunk;
             try { chunk = Json.map(Json.parse(data)); }
