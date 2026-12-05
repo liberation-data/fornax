@@ -657,6 +657,8 @@ class ProviderEnginesTest {
         volatile RuntimeException failure;
         /** Thrown by check, or null. */
         volatile RuntimeException refusal;
+        /** Thrown by load, or null. */
+        volatile RuntimeException loadFailure;
 
         Fake(Shared shared) {
             this(shared, EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.IMAGE, Capability.SPEECH, Capability.TRANSCRIPTION));
@@ -672,6 +674,7 @@ class ProviderEnginesTest {
         @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits); }
 
         @Override protected AutoCloseable load(Found f) {
+            if (loadFailure != null) throw loadFailure;
             loaded.add(f.key());
             return new Engine();
         }
@@ -831,6 +834,27 @@ class ProviderEnginesTest {
             assertEquals("messages", images.param);
             assertEquals("qwen3-0.6b takes no images", images.getMessage());
             assertEquals(List.of(), fake.loaded, "refused before it loaded");
+        }
+    }
+
+    /**
+     * A model the language engine won't load for the request (jitllm's provider refuses a file it has no model for, rc=7,
+     * as the lookup refuses one) is a 400 on model, for chat and embeddings, as when the server loaded it itself; any
+     * other load failure is the engine's own (a 500), not read for a code as a chat's failure is.
+     */
+    @Test void aModelTheLanguageEngineWontLoadIsA400OnModel() throws Exception {
+        try (var e = faked(List.of(), s -> {})) {
+            fake.loadFailure = new IllegalArgumentException("qwen3-0.6b: unsupported architecture qwen3vl");
+            ApiError chat = assertThrows(ApiError.class, () -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper()));
+            assertEquals(400, chat.status);
+            assertEquals("model", chat.param);
+            assertEquals("qwen3-0.6b: unsupported architecture qwen3vl", chat.getMessage());
+            ApiError embed = assertThrows(ApiError.class, () -> e.embed(embedding(), List.of("a")));
+            assertEquals(400, embed.status);
+            assertEquals("model", embed.param);
+            var engine = new IllegalStateException("jitllm ran out of GPU memory");
+            fake.loadFailure = engine;
+            assertSame(engine, assertThrows(IllegalStateException.class, () -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper())));
         }
     }
 

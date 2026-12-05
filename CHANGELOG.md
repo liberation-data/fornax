@@ -11,12 +11,11 @@
   embedding the engine refuses (a text longer than the context) is still a 400 on `input`, but its message no longer
   starts with the engine's code (`llama embed failed (rc=2): `), as the in-process side has always given it; the
   server's log keeps the whole message. Stopping the server now stops an embedding under way too, rather than waiting
-  for it. `ChatSlots` is no longer public: only `LlamaProvider` uses it now.
+  for it.
 
 - Fornax4j Server runs `/v1/images/generations`, `/v1/audio/speech` and `/v1/audio/transcriptions` on the same
   in-process providers that `Fornax.open()` gives a Java caller (fornax-sd's, fornax-tts's and fornax-whisper's), over
-  one `LocalRuntime` made from the server's options, so each of those capabilities has one implementation. Chat and
-  embeddings still load their models in the server, but in the same pool, under the same budget. Requests and replies
+  one `LocalRuntime` made from the server's options, so each of those capabilities has one implementation. Requests and replies
   are unchanged, byte for byte: the same PNGs, the same WAV, the same errors. Stopping the server now stops an image or
   a transcription under way, as it stops a chat, rather than waiting for it to finish (speech, which the engine
   decodes in one go, is still waited for).
