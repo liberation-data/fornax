@@ -3,6 +3,7 @@ package org.liberationdata.fornax.sd;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.FornaxConfig;
@@ -36,8 +37,10 @@ class DiffusionProviderTest {
     void closeShared() { shared.close(); }
 
     DiffusionProvider provider() {
-        return new DiffusionProvider(shared,
-                FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(true).token(null).build());
+        // the runtime a Fornax's first provider makes, but over a hub of the test's own
+        FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(true).token(null).build();
+        shared.get(LocalRuntime.class, () -> new LocalRuntime(LocalRuntime.Settings.defaults(hub)));
+        return new DiffusionProvider(shared);
     }
 
     @Test

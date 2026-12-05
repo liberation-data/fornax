@@ -45,6 +45,23 @@ public final class SharedState implements LocalProvider.Shared, AutoCloseable {
     }
 
     /**
+     * Puts in state of this type made elsewhere, before any provider asks for it: so a server can make the providers'
+     * runtime with its own settings and then the providers over this state, which find it rather than make their own.
+     * Closed with the rest, as if made here.
+     *
+     * @throws IllegalStateException if one of this type is here already, or is being made, or this is closed: a
+     *                               provider may have made it with other settings already
+     */
+    public synchronized <T extends AutoCloseable> void put(Class<T> type, T state) {
+        Objects.requireNonNull(type, "type");
+        Objects.requireNonNull(state, "state");
+        if (closed) throw new IllegalStateException("this Fornax is closed");
+        if (made.containsKey(type) || making.contains(type))
+            throw new IllegalStateException(type.getName() + " is here already: put it before any provider is made");
+        made.put(type, type.cast(state));
+    }
+
+    /**
      * Closes each, the last made first, past any that fails: the first failure is thrown, the rest suppressed in it.
      * Once closed, it makes nothing more.
      */

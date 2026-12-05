@@ -4,6 +4,7 @@ import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.EngineFailure;
 import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.LocalModels.Found;
+import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.ModelFailedException;
 import org.liberationdata.fornax.ModelPool;
 import org.liberationdata.fornax.UnknownModelException;
@@ -17,6 +18,7 @@ import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
 import org.liberationdata.fornax.hub.PullListener;
 import org.liberationdata.fornax.jitllm.JitLlmModel;
+import org.liberationdata.fornax.llama.ChatSlots;
 import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.sd.DiffusionModel;
 import org.liberationdata.fornax.sd.ImageGeneration;
@@ -63,9 +65,8 @@ final class PooledEngines implements Engines {
     private final ModelPool pool;
     private final List<String> configured;
     private final int contextSize;
-    private final int parallel;   // chat requests at once per language model: its slots
-    /** Each model with slots' KV cache, by GGUF: read from its header once, not on every request. */
-    private final Map<String, Long> kvBytes = new java.util.concurrent.ConcurrentHashMap<>();
+    /** A language model's slots ({@code parallel}) and their KV cache: fornax-llama's provider counts them alike. */
+    private final ChatSlots chatSlots;
     /** Each listed model's facts, by use, GGUF, size and modification time: a file is read again only once it changes. */
     private final Map<String, ModelFacts> facts = new java.util.concurrent.ConcurrentHashMap<>();
     private final Consumer<String> log;
@@ -90,14 +91,14 @@ final class PooledEngines implements Engines {
             throw new IllegalArgumentException("parallel is for llama.cpp; jitllm answers one request at a time per model");
         if (parallel > 1 && contextSize <= 0)
             throw new IllegalArgumentException("parallel needs each slot's context size: set contextSize (not 0)");
-        this.parallel = parallel;
+        this.chatSlots = new ChatSlots(contextSize, parallel);
         this.hub = hub;
         this.pool = pool;
         this.configured = List.copyOf(configured);
         this.contextSize = contextSize;
         this.log = log;
         this.models = new LocalModels(hub, pool, configured, allowDownloads,
-                Map.of(EMBEDDING, EMBEDDING_WEIGHTS.repo + ":" + EMBEDDING_WEIGHTS.modelFile), pulls, log, WORDING);
+                LocalRuntime.EMBEDDINGS, pulls, log, WORDING);
     }
 
     /** Loads (downloading first if need be) each model the server was started with, for what {@link LocalModels#use} says it is. */
@@ -371,8 +372,7 @@ final class PooledEngines implements Engines {
     @SuppressWarnings("unchecked")
     <M extends AutoCloseable> ModelPool.Lease<M> lease(Found f) {
         int slots = slots(f);
-        long kv = slots > 1
-                ? kvBytes.computeIfAbsent(f.file("gguf").toString(), g -> LlamaModel.kvCacheBytes(g, contextSize * slots)) : 0;
+        long kv = chatSlots.kvBytes(f, slots);
         try { return (ModelPool.Lease<M>) (ModelPool.Lease<?>) models.lease(f, kv, slots, this::load); }
         catch (UncheckedIOException e) { throw apiError(e); }   // an engine's other failures, and load's ApiErrors, as they are
     }
@@ -385,11 +385,11 @@ final class PooledEngines implements Engines {
         return e;
     }
 
-    /** A language model's slots: {@link #parallel}, except for a vision model, whose images a model with slots can't take. */
-    int slots(Found f) {
-        if (jitllm) return 1;
-        return f.use() == Capability.CHAT && !(f.set() != null && f.set().kind() == Kind.VISION) ? parallel : 1;
-    }
+    /**
+     * A language model's slots ({@link ChatSlots#slots}): {@code parallel}, except for a vision model, whose images a
+     * model with slots can't take, and on jitllm, which has none.
+     */
+    int slots(Found f) { return jitllm ? 1 : chatSlots.slots(f); }
 
     private AutoCloseable load(Found f) {
         if (jitllm && (f.use() == Capability.CHAT || f.use() == Capability.EMBEDDING)) {

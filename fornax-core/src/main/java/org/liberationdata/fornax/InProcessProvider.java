@@ -6,20 +6,17 @@ import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.UnsupportedCapabilityException;
 import org.liberationdata.fornax.api.spi.LocalProvider;
-import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelRef;
 import org.liberationdata.fornax.hub.ModelReferences;
-import org.liberationdata.fornax.hub.PullListener;
 
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.BiFunction;
 import java.util.function.Function;
@@ -32,49 +29,30 @@ import java.util.function.Function;
  *
  * <p><b>One pool per {@code Fornax}.</b> The providers of one {@code Fornax} keep their models in one {@link ModelPool},
  * so a chat model and a whisper model loaded side by side count against one budget, and the least recently used of
- * either is unloaded to make room. The pool is state the {@code Fornax} owns ({@link LocalProvider.Shared}): made by
- * the first provider to ask, given to the others, and closed by the {@code Fornax} after every provider, which unloads
- * the models. Another {@code Fornax}, even with the same configuration, has its own. Its budget and idle timeout are
- * the server's defaults ({@link ModelPool#DEFAULT_BUDGET_BYTES}, {@link ModelPool#DEFAULT_IDLE_TIMEOUT}).
+ * either is unloaded to make room. The pool is the {@link LocalRuntime} in the state the {@code Fornax} owns
+ * ({@link LocalProvider.Shared}): made by the first provider to ask, given to the others, and closed by the
+ * {@code Fornax} after every provider, which unloads the models. Another {@code Fornax}, even with the same
+ * configuration, has its own. {@code Fornax.open()}'s has {@link LocalRuntime.Settings#defaults()}: the server's
+ * default budget and idle timeout. A server puts its own runtime in the state first, so its providers find and keep
+ * models with its settings.
  *
  * <p><b>Downloads.</b> A model not downloaded is downloaded on its first call, as an engine's constructor does for a
  * catalogue alias or a reference ({@code new LlamaModel("qwen3-4b")}): {@code Fornax.open} names models the same way,
  * so it fetches them the same way, logging the download to {@code System.Logger} {@code org.liberationdata.fornax.hub}.
- * Opening one fetches nothing.
+ * Opening one fetches nothing. A runtime whose settings allow no downloads refuses such a model instead.
  *
  * <p>Its failures are fornax-api's: a name it doesn't run is {@code open} returning null (for {@code Fornax} to try the
- * next provider), a request about a model that is there an {@link IllegalArgumentException}, the Hub or the disk
- * failing an {@link java.io.UncheckedIOException}, a call after {@code close()}, or one it cut off, an
- * {@link IllegalStateException}, and a model that failed (an engine's or the pool's {@link ModelFailedException}, with
- * the detail) fornax-api's {@link org.liberationdata.fornax.api.ModelFailedException}, with the message a server gives,
- * so the two sides can't differ: the pool loads the model again on the next call, as a server's does.
+ * next provider), a model the lookup refuses for a call (another kind, a file that isn't a GGUF) a
+ * {@link ModelRefusedException}, a name that names nothing here an {@link UnknownModelException}, a fault in the rest
+ * of the request a plain {@link IllegalArgumentException} (all three are one to a caller that wants only "bad input"),
+ * the Hub or the disk failing an {@link java.io.UncheckedIOException}, a call after {@code close()}, or one it cut off,
+ * an {@link IllegalStateException}, and a model that failed (an engine's or the pool's {@link ModelFailedException},
+ * with the detail) fornax-api's {@link org.liberationdata.fornax.api.ModelFailedException}, with the message a server
+ * gives, so the two sides can't differ: the pool loads the model again on the next call, as a server's does.
  */
 public abstract class InProcessProvider implements LocalProvider {
 
-    /** The pool, and the threads async calls wait on, of every provider of one {@code Fornax}: its shared state. */
-    static final class Runtime implements AutoCloseable {
-        final ModelPool pool = new ModelPool(ModelPool.DEFAULT_BUDGET_BYTES, ModelPool.DEFAULT_IDLE_TIMEOUT);
-        /**
-         * Platform threads: one waits for a lease (the model may be loading, or in another call) and then for the
-         * engine, and on JDK 22 and 23 a virtual thread waiting on a monitor pins its carrier.
-         */
-        final ExecutorService executor = Executors.newCachedThreadPool(r -> {
-            Thread t = new Thread(r, "fornax-in-process");
-            t.setDaemon(true);
-            return t;
-        });
-
-        /** Whether its {@code Fornax} has closed it: its pool takes no more leases. */
-        boolean closed() { return executor.isShutdown(); }
-
-        /** Unloads every model, once the calls holding them (which their providers stopped) give them back. */
-        @Override public void close() {
-            executor.shutdownNow();
-            pool.close();
-        }
-    }
-
-    private final Runtime runtime;
+    private final LocalRuntime runtime;
     private final LocalModels models;
     private final Set<Capability> capabilities;
     /** What it finds models for: its traits that are {@link LocalModels#USES}. */
@@ -84,22 +62,23 @@ public abstract class InProcessProvider implements LocalProvider {
     private volatile boolean closed;
 
     /**
-     * @param shared       its {@code Fornax}'s shared state ({@link Factory#create}): its providers share one pool
+     * Registers how it leases its uses' models with the runtime, for {@link LocalRuntime#warm}: a reference to this
+     * provider before its subclass is made, which is safe because the runtime calls it only from {@code warm}, once
+     * the providers are made.
+     *
+     * @param shared       its {@code Fornax}'s shared state ({@link Factory#create}): its providers share one
+     *                     {@link LocalRuntime}, the one put there or else one with the default settings
      * @param capabilities every trait it can run, whatever the model ({@link LocalProvider#capabilities})
-     * @param embeddings   the embedding models it knows by name, each to its {@code org/name:file} reference
-     * @param hub          where models are found and downloaded ({@link FornaxHub#standard()} but in tests)
      */
-    protected InProcessProvider(Shared shared, Set<Capability> capabilities, Map<String, String> embeddings,
-                                FornaxHub hub) {
+    @SuppressWarnings("this-escape")
+    protected InProcessProvider(Shared shared, Set<Capability> capabilities) {
         this.capabilities = Collections.unmodifiableSet(EnumSet.copyOf(capabilities));
         EnumSet<Capability> u = EnumSet.copyOf(capabilities);
         u.retainAll(LocalModels.USES);
         this.uses = Collections.unmodifiableSet(u);
-        Objects.requireNonNull(hub, "hub");
-        this.runtime = shared.get(Runtime.class, Runtime::new);
-        System.Logger log = System.getLogger(getClass().getName());
-        this.models = new LocalModels(hub, runtime.pool, List.of(), true, embeddings, PullListener.logging(),
-                s -> log.log(System.Logger.Level.INFO, s), LocalModels.Wording.IN_PROCESS);
+        this.runtime = LocalRuntime.in(shared);
+        this.models = runtime.models();
+        for (Capability use : uses) runtime.leases(use, this::lease);
     }
 
     // ---- what the engine module provides ----
@@ -113,6 +92,21 @@ public abstract class InProcessProvider implements LocalProvider {
     /** Stops what {@code model} is doing, from another thread: {@link #close} calls it for each call under way. */
     protected abstract void stop(AutoCloseable model);
 
+    /**
+     * The requests a model found for its use takes at once: its lease's slots in the pool, and what {@link #load}
+     * loads it with. 1, one call at a time, unless the engine batches (a language model with slots).
+     */
+    protected int slots(Found found) { return 1; }
+
+    /**
+     * What loading a model takes besides its files, counted in its size in the pool's budget: a language model's KV
+     * cache for its slots, which only the engine module can work out. 0 by default.
+     */
+    protected long extraBytes(Found found) { return 0; }
+
+    /** The runtime its providers share: its settings say how models are loaded (a language model's context, slots). */
+    protected final LocalRuntime runtime() { return runtime; }
+
     // ---- LocalProvider ----
 
     @Override public final Set<Capability> capabilities() { return capabilities; }
@@ -123,6 +117,8 @@ public abstract class InProcessProvider implements LocalProvider {
      * catalogue alias, a reference's form and a path's file (its header, for what it is) are looked at.
      *
      * @throws IllegalArgumentException for a model of its kind that it can't run (Qwen3-ASR for transcription)
+     * @throws UnknownModelException    for a model of its kind its runtime doesn't serve (one not downloaded, when the
+     *                                  runtime allows no downloads), with the runtime's wording of what to do about it
      */
     @Override public final Model open(String id) {
         checkOpen();
@@ -131,8 +127,20 @@ public abstract class InProcessProvider implements LocalProvider {
         if (!uses.contains(use)) return null;
         Found f;
         try { f = models.find(id, use, false); }
-        catch (UnknownModelException e) { return null; }
+        catch (UnknownModelException e) {
+            if (namesNothing(id)) return null;   // for the next provider, and else Fornax's own "no model here"
+            throw e;   // one of its own it won't serve: the refusal says how to serve it, which "no model here" wouldn't
+        }
         return model(id, LocalModels.traits(use, f.set()));
+    }
+
+    /**
+     * Whether a name is nothing {@link LocalModels} could find: not a catalogue alias, a reference, a path or an
+     * embedding model known by name.
+     */
+    private boolean namesNothing(String id) {
+        return !ModelReferences.isPath(id) && ModelCatalog.byName(id).isEmpty() && ModelRef.tryParse(id).isEmpty()
+                && runtime.settings().embeddings().keySet().stream().noneMatch(id::equalsIgnoreCase);
     }
 
     /**
@@ -169,14 +177,21 @@ public abstract class InProcessProvider implements LocalProvider {
      * Fornax is closed", whatever the engine gave back; a model that failed fails it with fornax-api's
      * {@link org.liberationdata.fornax.api.ModelFailedException}, with the engine's as its cause.
      *
+     * @throws ModelRefusedException if the lookup refuses the model for this use (another kind, a file that isn't a
+     *                               GGUF): what {@link LocalModels#find} or the lease throws as an
+     *                               {@link IllegalArgumentException}, but for an {@link UnknownModelException}, which
+     *                               is thrown as it is; an {@code IllegalArgumentException} from {@code work} (the
+     *                               request's fault) is thrown as it is
      * @throws IllegalStateException if this provider is closed, or closes during the call
      */
     protected final <M extends AutoCloseable, R> R call(String id, Capability use, Function<? super M, ? extends R> work) {
         checkOpen();
         ModelPool.Lease<AutoCloseable> leased;
-        try { leased = models.lease(models.find(id, use, true), 0, 1, this::load); }
+        try { leased = lease(models.find(id, use, true)); }
         catch (RuntimeException e) {   // the Fornax closed while it downloaded: its pool refuses the lease
             if (closed || runtime.closed()) throw closed(e);
+            if (e instanceof IllegalArgumentException refused && !(e instanceof UnknownModelException))
+                throw new ModelRefusedException(refused);
             throw told(e);   // the pool refusing a load: a lost device, failed models' kept memory
         }
         try (ModelPool.Lease<AutoCloseable> lease = leased) {
@@ -207,7 +222,7 @@ public abstract class InProcessProvider implements LocalProvider {
         checkOpen();
         CompletableFuture<R> out = new CompletableFuture<>();
         try {
-            runtime.executor.execute(() -> {
+            runtime.executor().execute(() -> {
                 if (out.isDone()) return;   // cancelled before it started
                 try { out.complete(this.<M, R>call(id, use, m -> work.apply(m, out))); }
                 catch (Throwable t) { out.completeExceptionally(t); }
@@ -242,7 +257,15 @@ public abstract class InProcessProvider implements LocalProvider {
     }
 
     /** The pool its models are kept in: shared by the providers of its {@code Fornax}. */
-    final ModelPool pool() { return runtime.pool; }
+    final ModelPool pool() { return runtime.pool(); }
+
+    /**
+     * The model from the pool, loaded with {@link #load} unless it already is: with its {@link #slots} and its
+     * {@link #extraBytes} counted in its size. What calls and {@link LocalRuntime#warm} lease through.
+     */
+    private ModelPool.Lease<AutoCloseable> lease(Found found) {
+        return models.lease(found, extraBytes(found), slots(found), this::load);
+    }
 
     /**
      * A model as a provider's {@link #model} gives it: its name and traits, for the engine's handle to extend with the

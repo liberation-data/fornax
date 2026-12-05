@@ -69,4 +69,28 @@ class SharedStateTest {
         assertNotNull(a);
         assertThrows(NullPointerException.class, () -> s.get(B.class, () -> null));
     }
+
+    /** A server's runtime, put in before the providers are made: they get it, and it closes with the rest. */
+    @Test
+    void stateMadeElsewhereIsGivenToWhoeverAsksAndClosedWithTheRest() {
+        var s = new SharedState();
+        A a = new A();
+        s.put(A.class, a);
+        assertSame(a, s.get(A.class, () -> { throw new AssertionError("made again"); }));
+        s.close();
+        assertEquals(List.of("A"), closed);
+        assertThrows(IllegalStateException.class, () -> s.put(A.class, new A()), "closed");
+    }
+
+    /** Put after a provider made its own, it would be ignored: refused instead, whether made already or being made. */
+    @Test
+    void puttingWhatIsHereAlreadyIsRefused() {
+        var s = new SharedState();
+        A first = s.get(A.class, A::new);
+        var e = assertThrows(IllegalStateException.class, () -> s.put(A.class, new A()));
+        assertTrue(e.getMessage().contains("here already"), e.getMessage());
+        assertSame(first, s.get(A.class, A::new));
+        assertThrows(IllegalStateException.class, () -> s.get(B.class, () -> { s.put(B.class, new B(first)); return new B(first); }),
+                "put while its maker runs");
+    }
 }

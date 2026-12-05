@@ -3,6 +3,7 @@ package org.liberationdata.fornax.llama;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Chat;
 import org.liberationdata.fornax.api.Embedder;
@@ -36,8 +37,10 @@ class LlamaProviderTest {
     void closeShared() { shared.close(); }
 
     LlamaProvider provider() {
-        return new LlamaProvider(shared,
-                FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(true).token(null).build());
+        // the runtime a Fornax's first provider makes, but over a hub of the test's own
+        FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(true).token(null).build();
+        shared.get(LocalRuntime.class, () -> new LocalRuntime(LocalRuntime.Settings.defaults(hub)));
+        return new LlamaProvider(shared);
     }
 
     String gguf(String name, Object... header) throws Exception {
@@ -134,5 +137,72 @@ class LlamaProviderTest {
         var failed = new org.liberationdata.fornax.ModelFailedException("llama embed failed (rc=-3): the GPU stopped answering");
         assertSame(failed, LlamaProvider.embedError(failed));
         assertSame(failed, LlamaProvider.chatError(failed));
+    }
+
+    /** The embedding model every runtime knows by name is fornax-llama's own weights: the two can't drift apart. */
+    @Test
+    void theRuntimesKnownEmbeddingIsLlamasWeights() {
+        var w = LlamaModel.Weights.QWEN3_EMBEDDING_0_6B;
+        assertEquals(java.util.Map.of("qwen3-embedding-0.6b", w.repo + ":" + w.modelFile), LocalRuntime.EMBEDDINGS);
+    }
+
+    /** A runtime with this context and parallel, over the test's hub, put where a server puts its own. */
+    LlamaProvider provider(int contextSize, int parallel, java.util.List<String> kvAsked) {
+        var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(true).token(null).build();
+        var d = LocalRuntime.Settings.defaults(hub);
+        shared.put(LocalRuntime.class, new LocalRuntime(new LocalRuntime.Settings(hub, d.budgetBytes(), d.idleTimeout(),
+                contextSize, parallel, List.of(), true, d.embeddings(), d.wording(), d.pulls(), d.log())));
+        return new LlamaProvider(shared, (gguf, tokens) -> {
+            kvAsked.add(gguf + "@" + tokens);
+            return 1000L * tokens;
+        });
+    }
+
+    /**
+     * With the runtime's parallel, a chat model has that many slots and their KV cache counted (each slot the
+     * runtime's context), as the server counts them; a vision model and an embedding model one slot and nothing extra.
+     */
+    @Test
+    void aChatModelsSlotsAndKvCacheAreTheRuntimes() throws Exception {
+        var asked = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        try (var p = provider(2048, 4, asked)) {
+            var models = LocalRuntime.in(shared).models();
+            String chat = gguf("chat.gguf", "general.architecture", "qwen3");
+            var f = models.find(chat, Capability.CHAT, false);
+            assertEquals(4, p.slots(f));
+            assertEquals(1000L * 2048 * 4, p.extraBytes(f));
+            assertEquals(1000L * 2048 * 4, p.extraBytes(f));
+            assertEquals(List.of(chat + "@" + 2048 * 4), asked, "read from its header once");
+            var vision = models.find("qwen3-vl-4b", Capability.CHAT, false);
+            assertEquals(1, p.slots(vision), "a model with slots takes no images");
+            assertEquals(0, p.extraBytes(vision));
+            String embedding = gguf("e5-embed.gguf", "general.architecture", "bert", "bert.pooling_type", 2L);
+            var e = models.find(embedding, Capability.EMBEDDING, false);
+            assertEquals(1, p.slots(e));
+            assertEquals(0, p.extraBytes(e));
+            assertEquals(1, asked.size());
+        }
+    }
+
+    /** Fornax.open()'s runtime has one slot: nothing extra, and the engine isn't asked. */
+    @Test
+    void byDefaultAChatModelHasOneSlotAndNothingExtra() throws Exception {
+        var asked = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        shared.get(LocalRuntime.class, () -> new LocalRuntime(LocalRuntime.Settings.defaults(
+                FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(true).token(null).build())));
+        try (var p = new LlamaProvider(shared, (gguf, tokens) -> { asked.add(gguf); return 1; })) {
+            var f = LocalRuntime.in(shared).models().find(gguf("chat.gguf", "general.architecture", "qwen3"), Capability.CHAT, false);
+            assertEquals(1, p.slots(f));
+            assertEquals(0, p.extraBytes(f));
+            assertEquals(List.of(), asked);
+        }
+    }
+
+    /** It registers chat and embeddings with its runtime, for warm(): vision is a trait of chat, not a use. */
+    @Test
+    void registersItsUsesForWarming() {
+        try (var p = provider(2048, 1, new java.util.ArrayList<>())) {
+            assertEquals(Set.of(Capability.CHAT, Capability.EMBEDDING), LocalRuntime.in(shared).leasable(), p.toString());
+        }
     }
 }

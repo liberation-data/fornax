@@ -1,0 +1,207 @@
+package org.liberationdata.fornax;
+
+import org.liberationdata.fornax.LocalModels.Found;
+import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.spi.LocalProvider;
+import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.PullListener;
+
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.Collections;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.Consumer;
+import java.util.function.Function;
+
+/**
+ * What the in-process providers ({@link InProcessProvider}) of one {@code Fornax}, or of one Fornax4j Server, share:
+ * one {@link ModelPool} with its budget, the threads their async calls wait on, and one {@link LocalModels}, made from
+ * one {@link Settings}. Kept in the providers' {@link LocalProvider.Shared} state, so it is made once and closed after
+ * every provider.
+ *
+ * <p>{@code Fornax.open()} gives no settings: the first provider to ask makes one with {@link Settings#defaults()}, the
+ * settings every provider had before there was a choice. A server has its own (its hub, budget, {@code -m} models, no
+ * downloads, its wording), so it makes one, puts it in a fresh {@code SharedState} before any provider is made
+ * ({@code SharedState.put}), and makes the providers from their factories over that state: they then find models, and
+ * keep them, as the server's own routes do.
+ *
+ * <p>Internal plumbing for Fornax4j's own modules (the engine providers and the server), public only because they are
+ * other modules; not an API for applications, and it may change in any release.
+ */
+public final class LocalRuntime implements AutoCloseable {
+
+    /**
+     * The embedding models known by name, each to its {@code org/name:file} reference: fornax-llama's
+     * {@code LlamaModel.Weights.QWEN3_EMBEDDING_0_6B}, which a test there pins this to. Here rather than in fornax-llama,
+     * as whichever provider makes the runtime first makes its {@link LocalModels}, and that need not be llama's.
+     */
+    public static final Map<String, String> EMBEDDINGS =
+            Map.of("qwen3-embedding-0.6b", "Qwen/Qwen3-Embedding-0.6B-GGUF:Qwen3-Embedding-0.6B-Q8_0.gguf");
+
+    /**
+     * How models are found and kept: one record, so a server states every choice once and the defaults are in one place.
+     *
+     * @param hub            where models are found and downloaded
+     * @param budgetBytes    the pool's memory budget ({@link ModelPool})
+     * @param idleTimeout    how long an unused model stays loaded; null to keep it until the budget needs the room
+     * @param contextSize    a language model's context in tokens, each slot's when it has several; 0 for the model's own
+     * @param parallel       chat requests a language model takes at once: its slots, each with contextSize tokens
+     * @param models         the models it was started with ({@code -m}), which may be named whether or not they are
+     *                       downloaded, and which {@link #warm} loads
+     * @param allowDownloads whether a name not among them, and not downloaded, may be: it is downloaded on first use
+     * @param embeddings     the embedding models known by name ({@link #EMBEDDINGS})
+     * @param wording        how refusals name what serves the models ({@link LocalModels.Wording})
+     * @param pulls          told each download's progress
+     * @param log            where "downloading ...", "loading ..." and "loaded ..." go
+     */
+    public record Settings(FornaxHub hub, long budgetBytes, Duration idleTimeout, int contextSize, int parallel,
+                           List<String> models, boolean allowDownloads, Map<String, String> embeddings,
+                           LocalModels.Wording wording, PullListener pulls, Consumer<String> log) {
+
+        /** The context a language model gets by default: llama.cpp's chat default, as Fornax4j Server's. */
+        public static final int DEFAULT_CONTEXT = 8192;
+
+        /**
+         * Checked here rather than on a model's first load, where a bad setting would fail a request instead of the
+         * start: as the server's flags are.
+         *
+         * @throws IllegalArgumentException for a budget that isn't positive, a negative context, parallel below 1, or
+         *                                  parallel above 1 with the model's own context (0), which slots can't split
+         */
+        public Settings {
+            Objects.requireNonNull(hub, "hub");
+            Objects.requireNonNull(wording, "wording");
+            Objects.requireNonNull(pulls, "pulls");
+            Objects.requireNonNull(log, "log");
+            if (budgetBytes <= 0) throw new IllegalArgumentException("budgetBytes must be positive: " + budgetBytes);
+            if (contextSize < 0) throw new IllegalArgumentException("contextSize can't be negative: " + contextSize);
+            if (parallel < 1) throw new IllegalArgumentException("parallel must be at least 1: " + parallel);
+            if (parallel > 1 && contextSize == 0)
+                throw new IllegalArgumentException("parallel needs each slot's context size: set contextSize (not 0)");
+            models = List.copyOf(models);
+            embeddings = Collections.unmodifiableMap(new LinkedHashMap<>(embeddings));
+        }
+
+        /** {@link #defaults(FornaxHub)} with the standard hub: what {@code Fornax.open()} runs with. */
+        public static Settings defaults() { return defaults(FornaxHub.standard()); }
+
+        /**
+         * What {@code Fornax.open()}'s providers have always had, over this hub: the server's default budget and idle
+         * timeout, an 8192-token context and one slot, no models of its own, downloads on first use (logged), the
+         * known embedding model, and refusals worded for an application ({@link LocalModels.Wording#IN_PROCESS}).
+         */
+        public static Settings defaults(FornaxHub hub) {
+            System.Logger logger = System.getLogger(LocalRuntime.class.getName());
+            return new Settings(hub, ModelPool.DEFAULT_BUDGET_BYTES, ModelPool.DEFAULT_IDLE_TIMEOUT, DEFAULT_CONTEXT, 1,
+                    List.of(), true, EMBEDDINGS, LocalModels.Wording.IN_PROCESS, PullListener.logging(),
+                    s -> logger.log(System.Logger.Level.INFO, s));
+        }
+    }
+
+    private final Settings settings;
+    private final ModelPool pool;
+    private final LocalModels models;
+    /**
+     * Platform threads: one waits for a lease (the model may be loading, or in another call) and then for the engine,
+     * and on JDK 22 and 23 a virtual thread waiting on a monitor pins its carrier.
+     */
+    private final ExecutorService executor = Executors.newCachedThreadPool(r -> {
+        Thread t = new Thread(r, "fornax-in-process");
+        t.setDaemon(true);
+        return t;
+    });
+    /** For each use, how the provider that runs it leases a model found for it: what {@link #warm} loads with. */
+    private final Map<Capability, Function<Found, ? extends ModelPool.Lease<?>>> leases = new ConcurrentHashMap<>();
+
+    /** Its pool, its threads and its {@link LocalModels}, made now; nothing is loaded or downloaded. */
+    public LocalRuntime(Settings settings) {
+        this.settings = Objects.requireNonNull(settings, "settings");
+        this.pool = new ModelPool(settings.budgetBytes(), settings.idleTimeout());
+        this.models = new LocalModels(settings.hub(), pool, settings.models(), settings.allowDownloads(),
+                settings.embeddings(), settings.pulls(), settings.log(), settings.wording());
+    }
+
+    /**
+     * The runtime in this shared state: the one put there (a server's), else one with {@link Settings#defaults()},
+     * made by the first provider to ask.
+     */
+    public static LocalRuntime in(LocalProvider.Shared shared) {
+        return shared.get(LocalRuntime.class, () -> new LocalRuntime(Settings.defaults()));
+    }
+
+    public Settings settings() { return settings; }
+
+    /** The pool its providers' models are kept in. */
+    public ModelPool pool() { return pool; }
+
+    /** Its providers' models by name: one, so the server's routes and its providers find a name alike, once. */
+    public LocalModels models() { return models; }
+
+    /** The threads async calls run on. */
+    ExecutorService executor() { return executor; }
+
+    /** Whether it is closed: its pool takes no more leases. */
+    public boolean closed() { return executor.isShutdown(); }
+
+    /**
+     * How models found for {@code use} are leased (and so loaded), for {@link #warm}: each provider registers its own
+     * uses when it is made. The first provider made for a use keeps it, as {@code Fornax.open} asks the first that
+     * opens a name.
+     */
+    public void leases(Capability use, Function<Found, ? extends ModelPool.Lease<?>> lease) {
+        Objects.requireNonNull(use, "use");
+        Objects.requireNonNull(lease, "lease");
+        leases.putIfAbsent(use, lease);
+    }
+
+    /** The uses some provider has registered a way to lease models for ({@link #leases}): the ones {@link #warm} loads. */
+    public Set<Capability> leasable() {
+        Set<Capability> out = EnumSet.noneOf(Capability.class);
+        out.addAll(leases.keySet());
+        return Collections.unmodifiableSet(out);
+    }
+
+    /**
+     * Loads, downloading first if need be, each model it was started with ({@link Settings#models}), for what
+     * {@link LocalModels#use} says it is, and leaves it in the pool, so the first request doesn't wait for it: as a
+     * server does before it answers. A reference just downloaded has a header to read, which may say otherwise.
+     *
+     * @throws IllegalStateException for a model whose use no provider here runs
+     * @throws RuntimeException      as {@link LocalModels#find} and the provider's lease throw, for a model that won't
+     *                               download or load
+     */
+    public void warm() {
+        for (String name : settings.models()) {
+            Capability use = models.use(name);
+            Found f = models.find(name, use, true);
+            // read from the file found, as the cache alone can't say which file a branch or tag (@main) names
+            Path gguf = f.set() == null ? f.files().get("gguf") : null;
+            if (gguf != null) {
+                Capability now = models.reread(name, gguf);
+                if (now != use) f = models.find(name, use = now, true);
+            }
+            var lease = leases.get(use);
+            if (lease == null)
+                throw new IllegalStateException(name + " is for " + use.name().toLowerCase(Locale.ROOT)
+                        + ", which no engine module here runs");
+            long t0 = System.nanoTime();
+            lease.apply(f).close();   // loaded, and left in the pool
+            settings.log().accept(String.format(Locale.ROOT, "loaded %s in %.1fs", f.id(), (System.nanoTime() - t0) / 1e9));
+        }
+    }
+
+    /** Unloads every model, once the calls holding them (which their providers stopped) give them back. */
+    @Override public void close() {
+        executor.shutdownNow();
+        pool.close();
+    }
+}
