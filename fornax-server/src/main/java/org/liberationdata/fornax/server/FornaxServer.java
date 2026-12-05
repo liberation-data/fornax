@@ -206,8 +206,11 @@ public final class FornaxServer implements AutoCloseable {
         http.stop(1);
         generating.forEach(Stopper::stop);   // else unloading waits for each to run to its end
         executor.shutdownNow();
-        engines.close();
-        synchronized (stopped) { running = false; stopped.notifyAll(); }
+        try {
+            engines.close();
+        } finally {   // await() returns whatever the engines' close threw, or a caller waiting on it would wait for ever
+            synchronized (stopped) { running = false; stopped.notifyAll(); }
+        }
     }
 
     // ---- routing ----

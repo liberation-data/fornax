@@ -32,6 +32,8 @@ class StubEngines implements Engines {
     /** Counted down when a generation is stopped (a stop sequence, or a client that went away). */
     final CountDownLatch stopped = new CountDownLatch(1);
     volatile boolean closed;
+    /** Thrown by {@link #close}, when set: a provider whose close failed. */
+    volatile RuntimeException closeFails;
     /** Transcriptions running now, the most at once, and how long each takes. */
     final java.util.concurrent.atomic.AtomicInteger transcribing = new java.util.concurrent.atomic.AtomicInteger(), mostTranscribing = new java.util.concurrent.atomic.AtomicInteger();
     volatile long transcribeMillis;
@@ -127,5 +129,8 @@ class StubEngines implements Engines {
         };
     }
 
-    @Override public void close() { closed = true; }
+    @Override public void close() {
+        closed = true;
+        if (closeFails != null) throw closeFails;
+    }
 }
