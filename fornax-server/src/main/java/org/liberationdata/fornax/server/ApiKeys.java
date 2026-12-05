@@ -7,16 +7,21 @@ import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.DirectoryStream;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.SecureDirectoryStream;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFileAttributes;
+import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.nio.file.attribute.UserPrincipal;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
@@ -24,6 +29,7 @@ import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
@@ -56,7 +62,8 @@ import java.util.regex.Pattern;
  * server, which re-reads it while it runs, sees the old file or the new one, never half of one; and they hold a lock
  * ({@code FILE.lock}, next to it) while they read and write, so two at once can't lose each other's line. A file they
  * create is readable by its owner alone (0600, and a directory {@code add} makes for it 0700) on POSIX systems; one they
- * rewrite keeps its permissions, and its owner and group where the writer may set them.
+ * rewrite keeps its permissions, and its group where the writer may set it; a file someone else owns is refused
+ * ({@link #sameOwner}).
  */
 public final class ApiKeys {
     private ApiKeys() {}
@@ -103,7 +110,7 @@ public final class ApiKeys {
      *
      * @return the key, which isn't kept anywhere: the caller shows it once
      * @throws IllegalArgumentException for a name that isn't {@link #validName valid}, one the file already has, or a
-     *                                  file that is malformed (its reason)
+     *                                  file that is malformed (its reason) or someone else's ({@link #sameOwner})
      * @throws IOException              when the file can't be read or written
      */
     public static String add(Path file, String name) throws IOException {
@@ -128,7 +135,8 @@ public final class ApiKeys {
      * Removes the key named {@code name}, leaving every other line as it was. A server reading the file refuses the key
      * from its next look at the file, within a second, though a request already under way runs to its end.
      *
-     * @throws IllegalArgumentException when the file has no key of that name, or is malformed
+     * @throws IllegalArgumentException when the file has no key of that name, is malformed, or is someone else's
+     *                                  ({@link #sameOwner})
      * @throws IOException              when the file can't be read or written (a missing one: {@link NoSuchFileException})
      */
     public static void revoke(Path file, String name) throws IOException {
@@ -272,6 +280,7 @@ public final class ApiKeys {
         PosixFileAttributes keep = posix() && Files.exists(file) ? Files.readAttributes(file, PosixFileAttributes.class) : null;
         Path tmp = Files.createTempFile(dir, "." + file.getFileName() + ".", ".tmp", ownerOnly(false));
         try {
+            if (keep != null) sameOwner(Files.getOwner(tmp, LinkOption.NOFOLLOW_LINKS), keep.owner());
             try (FileChannel ch = FileChannel.open(tmp, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
                 ByteBuffer b = ByteBuffer.wrap(content.getBytes(StandardCharsets.UTF_8));
                 while (b.hasRemaining()) ch.write(b);
@@ -289,19 +298,43 @@ public final class ApiKeys {
     }
 
     /**
-     * Gives a rewrite the old file's owner, group and permissions: a server that reads the file as its owner or through
-     * its group (a service user's {@code 0640}) must still read it after a {@code keys revoke} run as root, or with
-     * another group, or it would answer 503 to everyone. Owner and group are kept where this user may set them (root
-     * may; anyone may pick a group they are in); where not, the rename goes ahead, as revoking must not wait on it.
+     * Refuses to rewrite a keys file someone else owns. A rewrite is a new file, owned by whoever writes it; run as
+     * another user (root, say, through {@code sudo}), it would take the file from a server reading it as its owner, and
+     * every request would be a 503. Giving it back with chown would mean root changing ownership in a directory
+     * others may write, where a swapped link turns that into a chown of any file on the machine. So the owner runs it.
      */
-    private static void keepAccess(Path tmp, PosixFileAttributes old) throws IOException {
-        PosixFileAttributeView view = Files.getFileAttributeView(tmp, PosixFileAttributeView.class);
-        PosixFileAttributes now = view.readAttributes();
-        try { if (!now.owner().equals(old.owner())) view.setOwner(old.owner()); }
-        catch (IOException e) { /* not permitted: the writer's own */ }
-        try { if (!now.group().equals(old.group())) view.setGroup(old.group()); }
-        catch (IOException e) { /* not permitted: the writer's own */ }
-        view.setPermissions(old.permissions());   // after chown, which may clear bits
+    static void sameOwner(UserPrincipal writer, UserPrincipal owner) {
+        if (!writer.equals(owner))   // an IAE, as a bad name is: the caller's to fix, said in words
+            throw new IllegalArgumentException("the keys file belongs to " + owner.getName() + ": run this as that user (sudo -u "
+                    + owner.getName() + " fornax server keys ...)");
+    }
+
+    /**
+     * Gives a rewrite the old file's group and permissions: a server that reads the file through its group (a
+     * {@code 0640} shared with a service) must still read it after a rewrite. The group is kept where this user may set
+     * it (one they are in); where not, the rename goes ahead, as revoking must not wait on it, but without the group's
+     * permissions, which would otherwise go to the writer's group, one the old file never let in. The owner is the
+     * writer's, who is the old owner ({@link #sameOwner}).
+     *
+     * <p>Through the directory ({@link SecureDirectoryStream}, where the platform has one) and never following a link:
+     * whoever may write the directory could swap the temporary file for a link to another file, and a path's chgrp and
+     * chmod would follow it. A link is then refused, and the write with it.
+     */
+    static void keepAccess(Path tmp, PosixFileAttributes old) throws IOException {
+        try (DirectoryStream<Path> dir = Files.newDirectoryStream(tmp.toAbsolutePath().getParent())) {
+            PosixFileAttributeView view = dir instanceof SecureDirectoryStream<Path> secure
+                    ? secure.getFileAttributeView(tmp.getFileName(), PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS)
+                    : Files.getFileAttributeView(tmp, PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
+            PosixFileAttributes now = view.readAttributes();
+            boolean group = now.group().equals(old.group());
+            try { if (!group) { view.setGroup(old.group()); group = true; } }
+            catch (IOException e) { /* not permitted: the writer's own, which gets no access */ }
+            Set<PosixFilePermission> mode = EnumSet.noneOf(PosixFilePermission.class);
+            mode.addAll(old.permissions());
+            if (!group) mode.removeAll(EnumSet.of(PosixFilePermission.GROUP_READ, PosixFilePermission.GROUP_WRITE,
+                    PosixFilePermission.GROUP_EXECUTE));
+            view.setPermissions(mode);   // last: until now the file is 0600
+        }
     }
 
     static boolean posix() { return FileSystems.getDefault().supportedFileAttributeViews().contains("posix"); }

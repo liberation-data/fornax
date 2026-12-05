@@ -163,6 +163,67 @@ class ApiKeysTest {
     }
 
     /**
+     * A writer who can't give the rewrite the old file's group (not in it) gives the group no access, rather than the
+     * old group's read to the writer's own group.
+     */
+    @Test void aGroupThatCantBeKeptGetsNoAccess() throws Exception {
+        assumeTrue(ApiKeys.posix(), "POSIX only");
+        Process id = new ProcessBuilder("id", "-Gn").start();
+        List<String> mine = List.of(new String(id.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip().split("\\s+"));
+        assumeTrue(!mine.contains("root"), "needs a group the writer isn't in");
+        Path tmp = Files.writeString(dir.resolve("tmp"), "content");
+        Files.setPosixFilePermissions(tmp, PosixFilePermissions.fromString("rw-------"));
+        var root = dir.getFileSystem().getUserPrincipalLookupService().lookupPrincipalByGroupName("root");
+        ApiKeys.keepAccess(tmp, old(tmp, root, "rw-r-----"));
+        assertNotEquals(root, Files.readAttributes(tmp, PosixFileAttributes.class).group());
+        assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(tmp)));
+    }
+
+    /**
+     * Whoever may write the directory could swap the temporary file for a link before its chown and chmod: they act on
+     * the link, refusing it, never on what it points to.
+     */
+    @Test void keepingAccessNeverFollowsALink() throws Exception {
+        assumeTrue(ApiKeys.posix(), "POSIX links");
+        Path victim = Files.writeString(dir.resolve("victim"), "x");
+        Files.setPosixFilePermissions(victim, PosixFilePermissions.fromString("rw-------"));
+        Path link = Files.createSymbolicLink(dir.resolve("tmp"), victim);
+        var group = Files.readAttributes(victim, PosixFileAttributes.class).group();
+        assertThrows(java.io.IOException.class, () -> ApiKeys.keepAccess(link, old(victim, group, "rw-rw-rw-")));
+        assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(victim)));
+    }
+
+    @Test void aFileSomeoneElseOwnsIsntRewritten() throws Exception {
+        assumeTrue(ApiKeys.posix(), "POSIX owners");
+        var users = dir.getFileSystem().getUserPrincipalLookupService();
+        var me = Files.getOwner(dir);
+        var root = users.lookupPrincipalByName("root");
+        assumeTrue(!me.equals(root), "not run as root");
+        ApiKeys.sameOwner(me, me);
+        var e = assertThrows(IllegalArgumentException.class, () -> ApiKeys.sameOwner(me, root));
+        assertTrue(e.getMessage().contains("belongs to root") && e.getMessage().contains("sudo -u root"), e.getMessage());
+    }
+
+    /** A file's attributes as {@code keepAccess} reads the old file's: these group and permissions, the rest its own. */
+    static PosixFileAttributes old(Path file, java.nio.file.attribute.GroupPrincipal group, String mode) throws Exception {
+        PosixFileAttributes a = Files.readAttributes(file, PosixFileAttributes.class);
+        return new PosixFileAttributes() {
+            public java.nio.file.attribute.UserPrincipal owner() { return a.owner(); }
+            public java.nio.file.attribute.GroupPrincipal group() { return group; }
+            public java.util.Set<java.nio.file.attribute.PosixFilePermission> permissions() { return PosixFilePermissions.fromString(mode); }
+            public java.nio.file.attribute.FileTime lastModifiedTime() { return a.lastModifiedTime(); }
+            public java.nio.file.attribute.FileTime lastAccessTime() { return a.lastAccessTime(); }
+            public java.nio.file.attribute.FileTime creationTime() { return a.creationTime(); }
+            public boolean isRegularFile() { return a.isRegularFile(); }
+            public boolean isDirectory() { return a.isDirectory(); }
+            public boolean isSymbolicLink() { return a.isSymbolicLink(); }
+            public boolean isOther() { return a.isOther(); }
+            public long size() { return a.size(); }
+            public Object fileKey() { return a.fileKey(); }
+        };
+    }
+
+    /**
      * The file is replaced by a rename, not written in place: a reader that opened the old file still reads it whole
      * (on POSIX, the old inode), and no temporary file is left behind.
      */

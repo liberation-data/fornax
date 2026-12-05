@@ -304,8 +304,10 @@ key as `Authorization: Bearer <key>`, which an OpenAI client does with `api_key=
   key of 256 random bits, where a slow one, as a password needs, would protect nothing and cost every request.
   `add` and `revoke` write it through a temporary file and a rename, so a server never reads half of one, under a
   lock file (`FILE.lock`) so that two at once keep both their changes. A file they make is readable by its owner
-  alone (0600, and a directory `add` makes for it 0700, on POSIX); one they rewrite keeps its permissions, and its owner and group where the user running them may set those (root
-  may), so a server reading it as a service user still can after `sudo fornax server keys revoke`.
+  alone (0600, and a directory `add` makes for it 0700, on POSIX); one they rewrite keeps its permissions and, where the user running them may set it, its group. A group they can't
+  keep gets no access, rather than the old group's going to theirs. Run them as the file's owner (for a service
+  user's file, `sudo -u fornax fornax server keys revoke …`): they refuse a file someone else owns, as the rewrite
+  would become theirs and the server could no longer read it.
 - **Names are labels, not permissions.** Every key may do everything. A name says in the log who called, and is what
   `revoke` takes.
 - **Revoking** takes effect without a restart: the server looks at the file again at most once a second (comparing
