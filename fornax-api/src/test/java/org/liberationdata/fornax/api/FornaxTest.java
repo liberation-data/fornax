@@ -350,12 +350,21 @@ class FornaxTest {
                 "FORNAX_MODEL_X_API_KEY", "k")::get);
         var pm = assertThrows(IllegalArgumentException.class, () -> m.serverFor("x"));
         assertTrue(pm.getMessage().startsWith("fornax.model.x.server (https://a) and FORNAX_MODEL_X_SERVER (https://b)"), pm.getMessage());
+        // the environment's local differs too: its key was set for no server, not for the property's
+        assertThrows(IllegalArgumentException.class, () -> FornaxConfig.fromSettings(Map.of("fornax.server", "https://a",
+                "FORNAX_SERVER", "local", "FORNAX_API_KEY", "k")::get));
+        // a property's local runs in-process, and the environment's key goes nowhere
+        var local = FornaxConfig.fromSettings(Map.of("fornax.server", "local", "FORNAX_SERVER", "https://b", "FORNAX_API_KEY", "k")::get);
+        assertNull(local.server());
+        assertNull(local.fallback().key());
         // allowed: a property server and an environment key with no environment server (the usual setup)
         var usual = FornaxConfig.fromSettings(Map.of("fornax.server", "https://a", "FORNAX_API_KEY", "k")::get);
         assertEquals("k", usual.fallback().key());
         // allowed: both name the same server
         var same = FornaxConfig.fromSettings(Map.of("fornax.server", "https://a/", "FORNAX_SERVER", "https://a", "FORNAX_API_KEY", "k")::get);
         assertEquals("k", same.fallback().key());
+        var sameCase = FornaxConfig.fromSettings(Map.of("fornax.server", "https://A", "FORNAX_SERVER", "https://a/", "FORNAX_API_KEY", "k")::get);
+        assertEquals("k", sameCase.fallback().key());
         // allowed: the key from the same source as the server
         var both = FornaxConfig.fromSettings(Map.of("fornax.server", "https://a", "FORNAX_SERVER", "https://b", "fornax.api.key", "k")::get);
         assertEquals(URI.create("https://a"), both.server());

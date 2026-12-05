@@ -190,7 +190,7 @@ Package `org.liberationdata.fornax.api`, JDK only: ask for a capability rather t
 | Type | |
 |---|---|
 | `Fornax` | `Fornax.open()` (settings below) or `open(FornaxConfig)`; `open(id)` gives a `Model`, `chat(id)`, `embedder(id)` and `transcriber(id)` its interfaces, `models(traits...)` lists; `close()` unloads and cuts off calls under way |
-| `FornaxConfig` | where each model runs: `local()`, `fromEnvironment()`, `fromSettings(lookup)` or `builder()` (`server`, `model(id, server)`, `local(id)`, `apiKey`) |
+| `FornaxConfig` | where each model runs: `local()`, `fromEnvironment()`, `fromSettings(lookup)` or `builder()` (`server(uri[, key])`, `model(id, server[, key])`, `local(id)`) |
 | `Model`, `Capability` | a model's `id()` and traits (`capabilities()`); `as(Chat.class)` or `is(...)`, checked before any call; `UnsupportedCapabilityException` for a trait it lacks |
 | `Chat`, `Embedder`, `Transcriber` | `chat(messages)` and `chatAsync` (a `Reply`), `embed(texts)` (`Embeddings`), `transcribe(samples, sampleRate[, language])` (a `Transcription`) |
 | `Message`, `ModelInfo` | a chat's turn (`system`, `user`, `assistant`), and a model `models(...)` lists with its traits |
