@@ -43,7 +43,8 @@ import java.util.function.Supplier;
  *
  * <p>What can't be served is an exception the caller turns into its own error: {@link UnknownModelException} for a
  * name that names nothing here, {@link IllegalArgumentException} for a request about a model that is there but
- * can't be used so, and {@link UncheckedIOException} or {@link IllegalStateException} for the Hub or the disk failing.
+ * can't be used so, {@link UncheckedIOException} for the Hub or the disk failing, and {@link IllegalStateException}
+ * from {@link Found#file} for a broken catalogue entry.
  * Loading the model is the caller's ({@link #lease}), as only the engine module knows how.
  */
 public final class LocalModels {
