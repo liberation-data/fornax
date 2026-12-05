@@ -89,7 +89,8 @@ Stems s = demucs.separate(audio, DemucsModel.Options.DEFAULT,
 ```
 
 `cancel()`, from another thread or from the callback, stops a separation within the segment being computed on the CPU
-and Metal (before the next segment on Vulkan and HIP), and the call throws `CancellationException`. An exception thrown by the callback stops the
+and Metal (before the next segment on Vulkan and HIP), and the call throws `CancellationException`.
+An exception thrown by the callback stops the
 call too, and is rethrown. `separateAsync` runs on the model's own thread and returns a `CompletableFuture`;
 cancelling the future stops the separation. See
 [Threading](/docs/guides/threading/).

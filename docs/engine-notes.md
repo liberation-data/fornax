@@ -244,7 +244,8 @@ class on `SingleModelEngine`. Its bindings test is `SingleModelEngine.bind("forn
   callback before each 7.8 s segment, under a second apart on the 8060S, about 3 s on an M2 Max and about 2 s on a
   16-core CPU. A Fornax patch (0014) also hands it to the backend as ggml's abort callback, where the backend offers one:
   the CPU asks it between nodes, and Metal (patch 0015) between chunks of 256 nodes. Upstream ggml-metal commits only
-  the first two command buffers when a callback is set, outside a capture, so a graph in more hangs; 0015 commits it in
+  the first two command buffers when a callback is set, outside a capture, so a graph split into more than two
+  command buffers hangs; 0015 commits it in
   chunks instead, at most two ahead of the GPU, at no measurable cost (#314). The progress callback comes between
   segments.
 

@@ -9,6 +9,9 @@ its registry, as the CPU backend does, so HTDemucs (0014) gives it should_cancel
 On an M2 Max, a 60 s song takes 29.5-30.2 s against 29.7-30.7 s before, and close() during a separation takes at most
 568 ms instead of up to 2.8 s.
 
+This also changes the default n_cb 1 path without a callback: it backports upstream's chunked commit (llama.cpp#32947),
+which the pinned ggml lacks. Drop this once stems.cpp's ggml has #32947 and honours the callback in it.
+
 diff --git a/ggml/src/ggml-metal/ggml-metal-context.m b/ggml/src/ggml-metal/ggml-metal-context.m
 index e12c55a3..e8d208d8 100644
 --- a/ggml/src/ggml-metal/ggml-metal-context.m

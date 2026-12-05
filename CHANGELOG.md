@@ -5,7 +5,7 @@
 - `DemucsModel.cancel()` and `close()` stop a separation within the segment being computed on the CPU and on Metal,
   through ggml's abort callback, instead of after it: a segment takes seconds (#314). On Vulkan and HIP it still stops
   between segments. On Metal this needs a ggml fix (patch 0015): with an abort callback set, ggml-metal committed only
-  the first two command buffers of a graph, so a graph in more never finished.
+  the first two command buffers of a graph, so a graph split into more than two command buffers never finished.
 - The OpenAI server's `GET /v1/models` says what each model does (`capabilities`: none for one every request would be
   refused for), and, from the GGUF's header without loading it, a language or embedding model's trained context
   (`context_length`) and an embedding model's width (`dimensions`), so a client can pick a model and size a vector
