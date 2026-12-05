@@ -364,6 +364,14 @@ class ApiKeysTest {
                 .contains(real.toRealPath() + " can be written by group"));
     }
 
+    /** A file system's root has no directory to hold a keys file: refused in words, before anything is made. */
+    @Test void theRootIsRefusedAsADirectory() {
+        Path root = dir.toAbsolutePath().getRoot();
+        String why = "the keys file " + root + " is a directory";
+        assertEquals(why, assertThrows(IllegalArgumentException.class, () -> ApiKeys.add(root, "a")).getMessage());
+        assertEquals(why, assertThrows(IllegalArgumentException.class, () -> ApiKeys.revoke(root, "a")).getMessage());
+    }
+
     /** A record's own toString would print the line and its digest: a key's hash into any log that prints one. */
     @Test void aLineShowsItsNameAndDateNeverItsHash() {
         var lines = ApiKeys.parse((line("laptop", "k") + "\n# note\n").getBytes(StandardCharsets.UTF_8));

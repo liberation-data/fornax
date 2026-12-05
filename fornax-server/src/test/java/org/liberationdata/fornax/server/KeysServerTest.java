@@ -44,8 +44,18 @@ class KeysServerTest {
     /** Past the reload window, so the next request looks at the file again. */
     void waitForALook() { now.addAndGet(KeysFile.INTERVAL_NANOS); }
 
-    /** The request lines logged for the chat route. */
-    List<String> chatLines() { return logged.stream().filter(l -> l.startsWith("POST /v1/chat/completions ")).toList(); }
+    /**
+     * The request lines logged for the chat route, once there are {@code n}: a request's line is logged after its
+     * response is sent, so the client can have the answer before the line is there.
+     */
+    List<String> chatLines(int n) throws InterruptedException {
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        while (true) {
+            var lines = logged.stream().filter(l -> l.startsWith("POST /v1/chat/completions ")).toList();
+            if (lines.size() >= n || System.nanoTime() > deadline) return lines;
+            Thread.sleep(10);
+        }
+    }
 
     @Test void twoKeysWorkAndARevokedOneIsRefusedAfterTheNextLook() throws Exception {
         Path f = dir.resolve("keys");
@@ -55,7 +65,7 @@ class KeysServerTest {
         assertEquals(200, chat("Bearer " + laptop).statusCode());
         assertEquals(200, chat("Bearer " + phone).statusCode());
         assertEquals(401, chat("Bearer " + laptop + "x").statusCode());
-        var lines = chatLines();
+        var lines = chatLines(3);
         assertTrue(lines.get(0).matches("POST /v1/chat/completions 200 \\d+\\.\\d\\ds key=laptop"), lines.get(0));
         assertTrue(lines.get(1).endsWith(" key=phone"), lines.get(1));
         assertTrue(lines.get(2).startsWith("POST /v1/chat/completions 401 ") && !lines.get(2).contains("key="), lines.get(2));
@@ -68,19 +78,19 @@ class KeysServerTest {
         assertTrue(refused.body().contains("\"invalid_api_key\""), refused.body());
         assertEquals(200, chat("Bearer " + phone).statusCode());
         assertTrue(logged.contains("API keys: 1 (phone)"), logged.toString());
-        assertTrue(chatLines().getLast().endsWith(" key=phone"));
+        assertTrue(chatLines(5).getLast().endsWith(" key=phone"));
         assertNeverLogged(logged, laptop, phone);
     }
 
     @Test void noKeysLogsAsBeforeAndTheApiKeyIsDefault() throws Exception {
         start(FornaxServer.builder());
         assertEquals(200, chat(null).statusCode());
-        assertTrue(chatLines().getFirst().matches("POST /v1/chat/completions 200 \\d+\\.\\d\\ds"), chatLines().toString());
+        assertTrue(chatLines(1).getFirst().matches("POST /v1/chat/completions 200 \\d+\\.\\d\\ds"), chatLines(1).toString());
         server.close();
         logged.clear();
         start(FornaxServer.builder().apiKey("sk-chosen"));
         assertEquals(200, chat("Bearer sk-chosen").statusCode());
-        assertTrue(chatLines().getFirst().endsWith(" key=default"), chatLines().toString());
+        assertTrue(chatLines(1).getFirst().endsWith(" key=default"), chatLines(1).toString());
         assertEquals(401, chat(null).statusCode());
         assertNeverLogged(logged, "sk-chosen");
     }
@@ -93,7 +103,7 @@ class KeysServerTest {
         assertEquals(200, chat("Bearer sk-chosen").statusCode());
         assertEquals(200, chat("Bearer " + laptop).statusCode());
         assertEquals(401, chat("Bearer other").statusCode());
-        assertEquals(List.of("default", "laptop"), chatLines().stream().limit(2).map(l -> l.substring(l.indexOf("key=") + 4)).toList());
+        assertEquals(List.of("default", "laptop"), chatLines(3).stream().limit(2).map(l -> l.substring(l.indexOf("key=") + 4)).toList());
     }
 
     @Test void anEmptyOrCommentsOnlyFileRefusesEveryRequest() throws Exception {
