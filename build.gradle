@@ -330,6 +330,7 @@ project(':fornax-examples') {
 }
 
 project(':fornax-core') {
+    dependencies { api project(':fornax-api') }   // the capability types its pooling and the providers implement; the one Json
     // ./gradlew :fornax-core:workerBench: per-call overhead of an isolated worker vs in-process, with a trivial service
     tasks.register('workerBench', JavaExec) {
         group = 'fornax examples'

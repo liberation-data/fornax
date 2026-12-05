@@ -1,6 +1,5 @@
 package org.liberationdata.fornax.server;
 
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -33,63 +32,12 @@ final class Json {
     /** Whether s nests arrays and objects deeper than {@link #MAX_DEPTH} (brackets in strings aside). */
     static boolean tooDeep(String s) { return org.liberationdata.fornax.llama.Schemas.depth(s) > MAX_DEPTH; }
 
-    static String write(Object v) {
-        var b = new StringBuilder();
-        write(b, v);
-        return b.toString();
-    }
+    static String write(Object v) { return org.liberationdata.fornax.api.internal.Json.write(v); }
 
     /** An ordered map from alternating keys and values, for writing replies: {@code Json.obj("a", 1, "b", "x")}. */
-    static Map<String, Object> obj(Object... kv) {
-        Map<String, Object> m = new LinkedHashMap<>();
-        for (int i = 0; i + 1 < kv.length; i += 2) m.put((String) kv[i], kv[i + 1]);
-        return m;
-    }
+    static Map<String, Object> obj(Object... kv) { return org.liberationdata.fornax.api.internal.Json.obj(kv); }
 
-    @SuppressWarnings("unchecked")
-    static Map<String, Object> map(Object v) { return v instanceof Map<?, ?> m ? (Map<String, Object>) m : null; }
+    static Map<String, Object> map(Object v) { return org.liberationdata.fornax.api.internal.Json.map(v); }
 
-    @SuppressWarnings("unchecked")
-    static List<Object> list(Object v) { return v instanceof List<?> l ? (List<Object>) l : null; }
-
-    private static void write(StringBuilder b, Object v) {
-        switch (v) {
-            case null -> b.append("null");
-            case String s -> b.append(org.liberationdata.fornax.Json.quote(s));
-            case Boolean x -> b.append(x);
-            case Double d when d.isNaN() || d.isInfinite() -> b.append("null");
-            case Float f when f.isNaN() || f.isInfinite() -> b.append("null");
-            case Number n -> b.append(n);
-            case float[] fs -> {
-                b.append('[');
-                for (int i = 0; i < fs.length; i++) {
-                    if (i > 0) b.append(',');
-                    if (Float.isFinite(fs[i])) b.append(fs[i]); else b.append("null");
-                }
-                b.append(']');
-            }
-            case Map<?, ?> m -> {
-                b.append('{');
-                boolean first = true;
-                for (var e : m.entrySet()) {
-                    if (!first) b.append(',');
-                    first = false;
-                    b.append(org.liberationdata.fornax.Json.quote(String.valueOf(e.getKey()))).append(':');
-                    write(b, e.getValue());
-                }
-                b.append('}');
-            }
-            case Iterable<?> it -> {
-                b.append('[');
-                boolean first = true;
-                for (Object o : it) {
-                    if (!first) b.append(',');
-                    first = false;
-                    write(b, o);
-                }
-                b.append(']');
-            }
-            default -> b.append(org.liberationdata.fornax.Json.quote(v.toString()));
-        }
-    }
+    static List<Object> list(Object v) { return org.liberationdata.fornax.api.internal.Json.list(v); }
 }

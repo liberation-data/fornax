@@ -1,14 +1,15 @@
 package org.liberationdata.fornax.server;
 
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.LocalModels;
+import org.liberationdata.fornax.LocalModels.Found;
 import org.liberationdata.fornax.ModelFailedException;
 import org.liberationdata.fornax.ModelPool;
+import org.liberationdata.fornax.UnknownModelException;
+import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelFacts;
-import org.liberationdata.fornax.hub.GgufHeader;
-import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.hub.ModelCatalog;
-import org.liberationdata.fornax.hub.ModelRef;
 import org.liberationdata.fornax.hub.ModelReferences;
 import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
@@ -36,17 +37,16 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.Flow;
 import java.util.function.Consumer;
 import java.util.function.Function;
-import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * The server's engines: a model named by a request is found with {@link FornaxHub} (downloaded the first time, when
+ * The server's engines: a model named by a request is found with {@link LocalModels} (downloaded the first time, when
  * downloads are allowed; otherwise it must be one the server was started with, or a catalogue model already
  * downloaded), and kept loaded in a {@link ModelPool}, which unloads the least recently used to stay within its budget, and idle
  * ones after its timeout. A model has one request at a time; others wait for it. With {@code parallel} above 1, a language
  * model is loaded with that many slots and has that many requests at once ({@link #chatInSlot}), its KV cache counted
- * in its size.
+ * in its size. What LocalModels refuses becomes an HTTP error here, in one place ({@link #apiError}).
  *
  * <p>A name is a catalogue alias ({@code qwen3-4b}, {@code flux2-klein}, {@code kokoro}, {@code whisper-base.en}), an
  * {@code org/name[:TAG]} reference to one GGUF (or whisper.cpp) file, or a path to one. Embeddings take
@@ -70,22 +70,14 @@ final class PooledEngines implements Engines {
     private final Map<String, Long> kvBytes = new java.util.concurrent.ConcurrentHashMap<>();
     /** Each listed model's facts, by use, GGUF, size and modification time: a file is read again only once it changes. */
     private final Map<String, ModelFacts> facts = new java.util.concurrent.ConcurrentHashMap<>();
-    private final PullListener pulls;
     private final Consumer<String> log;
-    private final boolean allowDownloads;
-    private final Map<String, Found> found = new java.util.concurrent.ConcurrentHashMap<>();
-    /** The use a model's own file gave, by name, once the file is here: it doesn't change after. */
-    private final Map<String, Use> read = new java.util.concurrent.ConcurrentHashMap<>();
+    /** How the server's refusals read: its operator serves another model by restarting it with -m or --allow-downloads. */
+    static final LocalModels.Wording WORDING = new LocalModels.Wording("this server",
+            name -> "Start it with -m " + name + ", or with --allow-downloads to let requests name any model (downloaded on "
+                    + "first use)",
+            "GET /v1/models lists what is here");
+    private final LocalModels models;
     private final boolean jitllm;   // language and embedding models run on jitllm, not llama.cpp
-
-    /** A model name, found: its key in the pool, its files by role, and its catalogue set (null for a file or reference). */
-    record Found(String key, String id, Use use, Map<String, Path> files, ModelSet set) {
-        Path file(String role) {
-            Path p = files.get(role);
-            if (p == null) throw ApiError.server(id + " has no " + role + " among " + files.keySet());
-            return p;
-        }
-    }
 
     /** allowDownloads: whether a request may name a model the server wasn't started with that isn't downloaded. */
     PooledEngines(FornaxHub hub, ModelPool pool, List<String> configured, int contextSize, int parallel, PullListener pulls,
@@ -101,28 +93,27 @@ final class PooledEngines implements Engines {
         if (parallel > 1 && contextSize <= 0)
             throw new IllegalArgumentException("parallel needs each slot's context size: set contextSize (not 0)");
         this.parallel = parallel;
-        this.allowDownloads = allowDownloads;
         this.hub = hub;
         this.pool = pool;
         this.configured = List.copyOf(configured);
         this.contextSize = contextSize;
-        this.pulls = pulls;
         this.log = log;
+        this.models = new LocalModels(hub, pool, configured, allowDownloads,
+                Map.of(EMBEDDING, EMBEDDING_WEIGHTS.repo + ":" + EMBEDDING_WEIGHTS.modelFile), pulls, log, WORDING);
     }
 
-    /** Loads (downloading first if need be) each model the server was started with, for what {@link #use} says it is. */
+    /** Loads (downloading first if need be) each model the server was started with, for what {@link LocalModels#use} says it is. */
     void warm() {
         for (String name : configured) {
-            Use use = use(name);
+            Capability use = models.use(name);
             // a model this server's engine can't run fails now, before it is downloaded, not on every request
-            if (use == Use.CHAT) check(find(name, use, false), false);
+            if (use == Capability.CHAT) check(find(name, use, false), false);
             Found f = find(name, use, true);
             // a reference downloaded just now has a header to read, which may say otherwise; read from the file found,
             // as the cache alone can't say which file a branch or tag (@main) names
             Path gguf = f.set() == null ? f.files().get("gguf") : null;
             if (gguf != null) {
-                Use now = use(name, Optional.of(gguf));
-                read.put(name, now);
+                Capability now = models.reread(name, gguf);
                 if (now != use) f = find(name, use = now, true);
             }
             long t0 = System.nanoTime();
@@ -131,43 +122,12 @@ final class PooledEngines implements Engines {
         }
     }
 
-    /**
-     * What a model the server is started with is for, as {@link #use(String, Optional)} says with the GGUF it names
-     * when that is here to read: a path, or a reference already in the cache.
-     */
-    Use use(String name) {
-        Use known = read.get(name);
-        if (known != null) return known;
-        Optional<Path> gguf = ModelCatalog.byName(name).isPresent() ? Optional.empty() : onDisk(name);
-        Use use = use(name, gguf);
-        if (gguf.isPresent()) read.put(name, use);   // until it is downloaded, the name decides, and may be wrong
-        return use;
-    }
-
-    /**
-     * What a model is for: its catalogue kind; else, for a GGUF, embeddings or chat as its header's pooling type says
-     * ({@link GgufHeader#embedding}); else, when there's no header to read or it doesn't say, embeddings for a name
-     * that says so, else chat.
-     */
-    static Use use(String name, Optional<Path> gguf) {
-        var set = ModelCatalog.byName(name);
-        if (set.isPresent()) return switch (set.get().kind()) {
-            case IMAGE -> Use.IMAGE;
-            case SPEECH -> Use.SPEECH;
-            case TRANSCRIPTION -> Use.TRANSCRIPTION;
-            default -> Use.CHAT;
-        };
-        var embedding = gguf.flatMap(GgufHeader::embedding);
-        if (embedding.isPresent()) return embedding.get() ? Use.EMBED : Use.CHAT;
-        String lower = name.toLowerCase(Locale.ROOT);
-        if (lower.contains("embed")) return Use.EMBED;
-        if (lower.contains("whisper") && !lower.endsWith(".gguf")) return Use.TRANSCRIPTION;
-        return Use.CHAT;
-    }
+    /** What a model is for: {@link LocalModels#use(String)}. */
+    Capability use(String name) { return models.use(name); }
 
     // ---- chat ----
 
-    @Override public void checkChat(String model, boolean images) { check(find(model, Use.CHAT, false), images); }
+    @Override public void checkChat(String model, boolean images) { check(find(model, Capability.CHAT, false), images); }
 
     private void check(Found f, boolean images) {
         if (jitllm && f.set() != null && f.set().kind() == Kind.VISION)
@@ -175,11 +135,11 @@ final class PooledEngines implements Engines {
         if (jitllm && images)
             throw ApiError.badRequest("this server's language engine (jitllm) takes no images", "messages");
         if (images && (f.set() == null || f.set().kind() != Kind.VISION))
-            throw ApiError.badRequest(f.id() + " takes no images; use a vision model (" + ids(Kind.VISION) + ")", "messages");
+            throw ApiError.badRequest(f.id() + " takes no images; use a vision model (" + LocalModels.ids(Kind.VISION) + ")", "messages");
     }
 
     @Override public String chat(String model, String requestJson, boolean images, Consumer<String> onContent, Stopper stop) {
-        Found f = find(model, Use.CHAT, true);
+        Found f = find(model, Capability.CHAT, true);
         check(f, images);
         try (ModelPool.Lease<AutoCloseable> lease = lease(f)) {
             if (lease.model() instanceof JitLlmModel j) {
@@ -259,7 +219,7 @@ final class PooledEngines implements Engines {
     // ---- embeddings ----
 
     @Override public LlamaModel.Embeddings embed(String model, List<String> texts) {
-        Found f = find(model, Use.EMBED, true);
+        Found f = find(model, Capability.EMBEDDING, true);
         try (ModelPool.Lease<AutoCloseable> lease = lease(f)) {
             if (lease.model() instanceof JitLlmModel j) {
                 // only a text longer than the context is the request's fault; running out of GPU memory isn't
@@ -278,7 +238,7 @@ final class PooledEngines implements Engines {
     // ---- images ----
 
     @Override public List<BufferedImage> images(String model, ImageJob job) {
-        Found f = find(model, Use.IMAGE, true);
+        Found f = find(model, Capability.IMAGE, true);
         if (ModelCatalog.needsRefImage(f.set()))
             throw ApiError.badRequest(f.set().id() + " edits an image, which /v1/images/generations doesn't take; use "
                     + String.join(", ", ModelCatalog.of(Kind.IMAGE).stream().filter(m -> !ModelCatalog.needsRefImage(m)).map(ModelSet::id).toList()), "model");
@@ -300,7 +260,7 @@ final class PooledEngines implements Engines {
 
     @Override public Audio speak(String model, String text, String voice, float speed) {
         noFile(voice);   // before anything is looked up, downloaded or loaded
-        Found f = find(model, Use.SPEECH, true);
+        Found f = find(model, Capability.SPEECH, true);
         try (ModelPool.Lease<TtsModel> lease = lease(f)) {
             TtsModel tts = lease.model();
             String v = voice(f.id(), tts.voices(), voice);
@@ -333,7 +293,7 @@ final class PooledEngines implements Engines {
     // ---- transcription ----
 
     @Override public Transcript transcribe(String model, Audio audio, String language, String prompt) {
-        Found f = find(model, Use.TRANSCRIPTION, true);
+        Found f = find(model, Capability.TRANSCRIPTION, true);
         var o = WhisperModel.Options.DEFAULT.withLanguage(language);
         if (prompt != null) o = o.withInitialPrompt(prompt);
         try (ModelPool.Lease<WhisperModel> lease = lease(f)) {
@@ -348,25 +308,25 @@ final class PooledEngines implements Engines {
         Set<String> loaded = new java.util.HashSet<>();
         for (var e : pool.entries()) if (e.loaded()) loaded.add(e.key());
         for (String name : configured) {
-            Use use = use(name);
-            String id = canonical(name, use);
-            out.putIfAbsent(id, listed(id, use, loaded.contains(key(use, id))));
+            Capability use = models.use(name);
+            String id = models.canonical(name, use);
+            out.putIfAbsent(id, listed(id, use, loaded.contains(LocalModels.key(use, id))));
         }
         for (String key : loaded) {
             int colon = key.indexOf(':');
             String id = key.substring(colon + 1);
-            out.putIfAbsent(id, listed(id, Use.valueOf(key.substring(0, colon)), true));
+            out.putIfAbsent(id, listed(id, Capability.valueOf(key.substring(0, colon)), true));
         }
         for (ModelSet m : ModelCatalog.all()) {
-            if (!ModelCatalog.hasServerEndpoint(m.kind()) || !served(m) || out.containsKey(m.id())) continue;
-            if (hub.status(m).available()) out.put(m.id(), listed(m.id(), use(m.id()), false));
+            if (!ModelCatalog.hasServerEndpoint(m.kind()) || !LocalModels.served(m) || out.containsKey(m.id())) continue;
+            if (hub.status(m).available()) out.put(m.id(), listed(m.id(), models.use(m.id()), false));
         }
         if (!out.containsKey(EMBEDDING) && hub.find(EMBEDDING_WEIGHTS.repo, EMBEDDING_WEIGHTS.modelFile).isPresent())
-            out.put(EMBEDDING, listed(EMBEDDING, Use.EMBED, false));
+            out.put(EMBEDDING, listed(EMBEDDING, Capability.EMBEDDING, false));
         return List.copyOf(out.values());
     }
 
-    private Listed listed(String id, Use use, boolean loaded) {
+    private Listed listed(String id, Capability use, boolean loaded) {
         String kind = kind(id, use);
         return new Listed(id, kind, loaded, facts(id, use), capabilities(id, kind));
     }
@@ -382,9 +342,9 @@ final class PooledEngines implements Engines {
     }
 
     /** A language or embedding model's facts, from its GGUF if it is here (nothing is fetched). Each file is read once. */
-    private ModelFacts facts(String id, Use use) {
-        if (use != Use.CHAT && use != Use.EMBED) return ModelFacts.NONE;
-        return gguf(id, use).map(p -> facts.computeIfAbsent(use + ":" + p + ":" + stamp(p), k -> ModelFacts.of(p, use == Use.EMBED)))
+    private ModelFacts facts(String id, Capability use) {
+        if (use != Capability.CHAT && use != Capability.EMBEDDING) return ModelFacts.NONE;
+        return gguf(id, use).map(p -> facts.computeIfAbsent(use + ":" + p + ":" + stamp(p), k -> ModelFacts.of(p, use == Capability.EMBEDDING)))
                 .orElse(ModelFacts.NONE);
     }
 
@@ -395,34 +355,28 @@ final class PooledEngines implements Engines {
     }
 
     /** The model's GGUF, if it is on disk: a path, a model found for a request, or a cached catalogue or Hub file. */
-    private Optional<Path> gguf(String id, Use use) {
-        if (ModelReferences.isPath(id)) return onDisk(id);
-        Found f = found.get(key(use, id));
+    private Optional<Path> gguf(String id, Capability use) {
+        if (ModelReferences.isPath(id)) return models.onDisk(id);
+        Found f = models.found(use, id).orElse(null);
         if (f != null && f.files().containsKey("gguf")) return Optional.of(f.file("gguf"));
-        if (use == Use.EMBED && id.equals(EMBEDDING)) return hub.find(EMBEDDING_WEIGHTS.repo, EMBEDDING_WEIGHTS.modelFile);
+        if (use == Capability.EMBEDDING && id.equals(EMBEDDING)) return hub.find(EMBEDDING_WEIGHTS.repo, EMBEDDING_WEIGHTS.modelFile);
         var set = ModelCatalog.byName(id);
         if (set.isPresent()) return set.get().parts().stream().filter(p -> p.role().equals("gguf")).findFirst().flatMap(hub::find);
-        return onDisk(id);
-    }
-
-    /** The GGUF a path or reference names, if it is on disk: the path's file, or the reference's in the cache. Never fetched. */
-    private Optional<Path> onDisk(String name) {
-        return ModelReferences.isPath(name) ? Optional.of(Path.of(name)).filter(java.nio.file.Files::isRegularFile)
-                : ModelRef.tryParse(name).flatMap(hub::cached);
+        return models.onDisk(id);
     }
 
     /** The first model the server was started with for that use, else Fornax's usual one (none for chat or images). */
-    @Override public String defaultModel(Use use) {
-        return configured.stream().filter(n -> use(n) == use).findFirst().orElse(switch (use) {
-            case EMBED -> EMBEDDING;
+    @Override public String defaultModel(Capability use) {
+        return configured.stream().filter(n -> models.use(n) == use).findFirst().orElse(switch (use) {
+            case EMBEDDING -> EMBEDDING;
             case SPEECH -> "kokoro";
             case TRANSCRIPTION -> "whisper-base.en";
             default -> null;
         });
     }
 
-    private static String kind(String name, Use use) {
-        if (use == Use.EMBED) return "embedding";
+    private static String kind(String name, Capability use) {
+        if (use == Capability.EMBEDDING) return "embedding";
         var set = ModelCatalog.byName(name);
         return set.map(s -> s.kind().name().toLowerCase(Locale.ROOT)).orElse(use.name().toLowerCase(Locale.ROOT));
     }
@@ -431,127 +385,43 @@ final class PooledEngines implements Engines {
 
     // ---- finding and loading ----
 
-    private static String canonical(String name) {
-        return ModelCatalog.byName(name).map(ModelSet::id).orElse(name.strip());
-    }
-
     /**
-     * The name a model is kept by: a catalogue alias as its id, and the embedding model's name as {@link #EMBEDDING},
-     * in whatever case they were given (else {@code QWEN3-4B} and {@code qwen3-4b} would be loaded twice); a reference
-     * or a path as given, as the Hub and the filesystem may care about its case.
+     * The model a request names, for use ({@link LocalModels#find}), its refusals as the HTTP errors they are: a name
+     * that names nothing here a 404, a request about a model that is there a 400, the Hub or the disk failing a 500.
      */
-    static String canonical(String name, Use use) {
-        if (ModelReferences.isPath(name)) return name;
-        if (use == Use.EMBED) return name.equalsIgnoreCase(EMBEDDING) ? EMBEDDING : name;   // aliases aren't embeddings
-        return canonical(name);
+    Found find(String model, Capability use, boolean fetch) {
+        try { return models.find(model, use, fetch); }
+        catch (RuntimeException e) { throw apiError(e); }
     }
 
-    private static String key(Use use, String id) { return use + ":" + id; }
-
-    /**
-     * The model a request names, for use. With {@code fetch}, its files too, downloaded the first time; without, only
-     * checked (no network, nothing loaded), so a stream can still get an error status.
-     */
-    Found find(String model, Use use, boolean fetch) {
-        String name = canonical(model, use);
-        Found known = found.get(key(use, name));   // a name found once needs no hub (nor its progress line) again
-        if (known != null) return known;
-        Found f = locate(name, use, fetch);
-        if (fetch) found.put(key(use, name), f);
-        return f;
-    }
-
-    private Found locate(String name, Use use, boolean fetch) {
-        String transcriptionRole = "model";
-        if (ModelReferences.isPath(name)) {
-            if (use == Use.IMAGE || use == Use.SPEECH)
-                throw ApiError.badRequest(name + ": " + what(use) + " needs several files; name one by its alias: " + ids(kindOf(use)), "model");
-            if (!servable(name)) throw notServed(name, "isn't one this server was started with");
-            return new Found(key(use, name), name, use, Map.of(use == Use.TRANSCRIPTION ? transcriptionRole : "gguf", Path.of(name)), null);
-        }
-        String ref = name;
-        boolean embeddingByName = use == Use.EMBED && name.equalsIgnoreCase(EMBEDDING);
-        if (embeddingByName) ref = EMBEDDING_WEIGHTS.repo + ":" + EMBEDDING_WEIGHTS.modelFile;
-        var alias = ModelCatalog.byName(name);
-        if (alias.isPresent() && use != Use.EMBED) {
-            ModelSet m = alias.get();
-            if (!fits(m.kind(), use))
-                throw ApiError.badRequest(m.id() + " is " + m.kind().aNoun() + "; " + what(use) + " takes " + ids(kindOf(use)), "model");
-            if (!served(m))
-                throw ApiError.badRequest(m.id() + " transcribes through llama.cpp, as text without word times, which this server "
-                        + "doesn't offer; transcription takes " + ids(kindOf(use)) + " (fornax transcribe --model " + m.id() + " runs it)", "model");
-            if (!servable(name) && !hub.status(m).available()) throw notServed(m.id(), "isn't downloaded");
-            return new Found(key(use, m.id()), m.id(), use, fetch ? pull(m) : Map.of(), m);
-        }
-        if (alias.isPresent())
-            throw ApiError.badRequest(alias.get().id() + " is " + alias.get().kind().aNoun() + "; embeddings take " + EMBEDDING
-                    + ", or an embedding GGUF by org/name:TAG or path", "model");
-        if (ModelRef.tryParse(ref).isEmpty())
-            throw ApiError.noSuchModel("no model " + name + ": name a catalogue alias, an org/name:TAG reference or a path (GET /v1/models lists what is here)");
-        if (use == Use.IMAGE || use == Use.SPEECH)
-            throw ApiError.badRequest(name + ": " + what(use) + " loads a model set from the catalogue (" + ids(kindOf(use)) + "), not a reference", "model");
-        if (!servable(name) && !(embeddingByName && hub.find(EMBEDDING_WEIGHTS.repo, EMBEDDING_WEIGHTS.modelFile).isPresent()))
-            throw notServed(name, embeddingByName ? "isn't downloaded" : "isn't one this server was started with");
-        if (!fetch) return new Found(key(use, name), name, use, Map.of(), null);
-        Map<String, Path> files;
-        try { files = hub.fetch(ref, pulls); }
-        catch (HubException e) {
-            if (e.reason() == HubException.Reason.NOT_FOUND) throw ApiError.noSuchModel(name + ": " + e.getMessage());
-            throw ApiError.server(name + ": " + e.getMessage());
-        } catch (IllegalArgumentException e) { throw ApiError.badRequest(e.getMessage(), "model"); }
-        catch (IOException e) { throw ApiError.server(name + ": " + e); }
-        String role = use == Use.TRANSCRIPTION ? (files.containsKey("gguf") ? "gguf" : transcriptionRole) : "gguf";
-        if (!files.containsKey(role)) throw ApiError.badRequest(name + " isn't a GGUF model (it names " + files.keySet() + ")", "model");
-        return new Found(key(use, name), name, use, Map.of(use == Use.TRANSCRIPTION ? transcriptionRole : "gguf", files.get(role)), null);
-    }
-
-    /** Whether a request may name this model whether or not it is downloaded: downloads are allowed, or it was started with it. */
-    private boolean servable(String name) {
-        if (allowDownloads) return true;
-        String c = canonical(name);
-        for (String n : configured) if (canonical(n).equalsIgnoreCase(c)) return true;
-        return false;
-    }
-
-    private static ApiError notServed(String name, String why) {
-        return ApiError.noSuchModel("no model " + name + " here: it " + why + ", and this server only serves the models it was started "
-                + "with and catalogue models already downloaded. Start it with -m " + name + ", or with --allow-downloads to let "
-                + "requests name any model (downloaded on first use). GET /v1/models lists what is here");
-    }
-
-    private Map<String, Path> pull(ModelSet m) {
-        try {
-            var status = hub.status(m);
-            if (status.available()) return status.paths();
-            log.accept("downloading " + m.id() + ": " + m.title());
-            return hub.pull(m, pulls);
-        } catch (IOException e) { throw ApiError.server(m.id() + ": " + e.getMessage()); }
-    }
-
-    /** The model, from the pool: loaded now unless it already is. */
+    /** The model, from the pool, loaded now unless it already is: its KV cache counted in its size when it has slots. */
     @SuppressWarnings("unchecked")
     <M extends AutoCloseable> ModelPool.Lease<M> lease(Found f) {
-        long size = ModelPool.sizeOf(f.files().values().toArray(Path[]::new));
         int slots = slots(f);
-        if (slots > 1) size += kvBytes.computeIfAbsent(f.file("gguf").toString(), g -> LlamaModel.kvCacheBytes(g, contextSize * slots));
-        Supplier<AutoCloseable> loader = () -> {
-            log.accept("loading " + f.id() + " for " + what(f.use()));
-            return load(f);
-        };
-        try { return (ModelPool.Lease<M>) (ModelPool.Lease<?>) pool.acquire(f.key(), size, slots, loader); }
-        catch (UncheckedIOException e) { throw ApiError.server(f.id() + ": " + e.getMessage()); }
+        long kv = slots > 1
+                ? kvBytes.computeIfAbsent(f.file("gguf").toString(), g -> LlamaModel.kvCacheBytes(g, contextSize * slots)) : 0;
+        try { return (ModelPool.Lease<M>) (ModelPool.Lease<?>) models.lease(f, kv, slots, this::load); }
+        catch (UncheckedIOException e) { throw apiError(e); }   // an engine's other failures, and load's ApiErrors, as they are
+    }
+
+    /** What {@link LocalModels} throws, as the server's error: the one place its exceptions become HTTP statuses. */
+    static RuntimeException apiError(RuntimeException e) {
+        if (e instanceof UnknownModelException) return ApiError.noSuchModel(e.getMessage());
+        if (e instanceof IllegalArgumentException) return ApiError.badRequest(e.getMessage(), "model");
+        if (e instanceof UncheckedIOException || e instanceof IllegalStateException) return ApiError.server(e);
+        return e;
     }
 
     /** A language model's slots: {@link #parallel}, except for a vision model, whose images a model with slots can't take. */
     int slots(Found f) {
         if (jitllm) return 1;
-        return f.use() == Use.CHAT && !(f.set() != null && f.set().kind() == Kind.VISION) ? parallel : 1;
+        return f.use() == Capability.CHAT && !(f.set() != null && f.set().kind() == Kind.VISION) ? parallel : 1;
     }
 
     private AutoCloseable load(Found f) {
-        if (jitllm && (f.use() == Use.CHAT || f.use() == Use.EMBED)) {
+        if (jitllm && (f.use() == Capability.CHAT || f.use() == Capability.EMBEDDING)) {
             try {
-                return f.use() == Use.EMBED
+                return f.use() == Capability.EMBEDDING
                         ? new JitLlmModel(f.file("gguf").toString(), jitllmEmbeddingContext(contextSize),
                                 JitLlmModel.Mode.EMBED)
                         : new JitLlmModel(f.file("gguf").toString(), contextSize, JitLlmModel.Mode.CHAT);
@@ -566,11 +436,12 @@ final class PooledEngines implements Engines {
         return switch (f.use()) {
             case CHAT -> new LlamaModel(f.file("gguf").toString(),
                     f.set() != null && f.set().kind() == Kind.VISION ? f.file("mmproj").toString() : null, -1, contextSize);
-            case EMBED -> new LlamaModel(f.file("gguf").toString(), -1, contextSize, LlamaModel.Mode.EMBED);
+            case EMBEDDING -> new LlamaModel(f.file("gguf").toString(), -1, contextSize, LlamaModel.Mode.EMBED);
             case IMAGE -> new DiffusionModel(DiffusionModel.Config.builder().diffusionModel(f.file("diffusion_model").toString())
                     .vae(f.file("vae").toString()).llm(f.file("llm").toString()).build());
             case SPEECH -> new TtsModel(f.file("gguf").toString(), f.file("mmproj").toString());
             case TRANSCRIPTION -> new WhisperModel(f.file("model").toString(), alignment(f.file("model")), true);
+            default -> throw new IllegalStateException(f.id() + ": the server loads no model for " + f.use());
         };
     }
 
@@ -592,45 +463,4 @@ final class PooledEngines implements Engines {
         for (WhisperModel.Weights w : WhisperModel.Weights.values()) if (w.file.equals(name)) return w.alignment;
         return WhisperModel.Alignment.NONE;
     }
-
-    private static boolean fits(Kind kind, Use use) {
-        return switch (use) {
-            case CHAT -> kind == Kind.CHAT || kind == Kind.VISION;
-            case IMAGE -> kind == Kind.IMAGE;
-            case SPEECH -> kind == Kind.SPEECH;
-            case TRANSCRIPTION -> kind == Kind.TRANSCRIPTION;
-            case EMBED -> false;
-        };
-    }
-
-    private static Kind kindOf(Use use) {
-        return switch (use) {
-            case CHAT, EMBED -> Kind.CHAT;
-            case IMAGE -> Kind.IMAGE;
-            case SPEECH -> Kind.SPEECH;
-            case TRANSCRIPTION -> Kind.TRANSCRIPTION;
-        };
-    }
-
-    private static String what(Use use) {
-        return switch (use) {
-            case CHAT -> "chat";
-            case EMBED -> "embeddings";
-            case IMAGE -> "image generation";
-            case SPEECH -> "speech";
-            case TRANSCRIPTION -> "transcription";
-        };
-    }
-
-    /** The catalogue's ids of a kind (chat's with vision's): "flux2-klein, qwen-image, qwen-image-edit". */
-    private static String ids(Kind kind) {
-        return String.join(", ", ModelCatalog.all().stream().filter(PooledEngines::served)
-                .filter(m -> m.kind() == kind || kind == Kind.CHAT && m.kind() == Kind.VISION).map(ModelSet::id).toList());
-    }
-
-    /**
-     * Whether the server runs a set: all but the speech-to-text ones through llama.cpp (Qwen3-ASR), whose text without
-     * word times can't answer verbose_json, srt or vtt; transcriptions are Whisper's.
-     */
-    static boolean served(ModelSet m) { return m.kind() != Kind.TRANSCRIPTION || m.engine().equals("whisper.cpp"); }
 }

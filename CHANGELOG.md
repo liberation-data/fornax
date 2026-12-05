@@ -8,6 +8,12 @@
   `fornax.model.<id>.server` (or `FORNAX_SERVER`, ...). A key (`fornax.api.key`, `fornax.model.<id>.api.key`) goes only to
   its own server, as a bearer token, and never in the clear: https, or http on this machine. It needs only the
   JDK. This first part talks to a Fornax4j Server; in-process models come as the engine modules provide them.
+- New in fornax-core: `LocalModels`, which finds a model by name (catalogue alias, reference or path), says what it is
+  for, downloads it when allowed and leases it from a `ModelPool`, and `UnknownModelException`, for a name that names
+  nothing here. They were the server's own; the engine modules' local providers for `fornax-api` (#324) will use them
+  too. The server's behaviour is unchanged.
+- Fornax's modules share one JSON reader and writer (fornax-api's, internal), so they all parse alike: Studio's own
+  parser, which also took a few invalid forms (`01`, `1.`, unknown escapes), is gone.
 
 ## 0.3.5 (2026-12-05)
 

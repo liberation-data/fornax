@@ -29,7 +29,7 @@ The Java modules, each with sources and javadoc jars:
 | `fornax-onnx` | ONNX models through ONNX Runtime, on the CPU for now ([below](#onnx-models)) |
 | `fornax-server` | an OpenAI-compatible HTTP server over the engines (JDK only) |
 | `fornax-jitllm` | language and embedding models in Java on the GPU, through TornadoVM ([jitllm](/docs/guides/jitllm/)) |
-| `fornax-core` | what they share; each engine module brings it in |
+| `fornax-core` | what they share; each engine module brings it in, and it brings in `fornax-api` |
 | `fornax-api` | ask for a capability (`Fornax.open()`, `Chat`, `Embedder`, `Transcriber`), JDK only. A preview ([#324](https://github.com/liberation-data/fornax4j/issues/324)): it talks to a Fornax4j Server today, and runs models in-process once the engine modules provide it |
 | `fornax-cli` | the [`fornax` command](/docs/guides/cli/), with `Main-Class` set, for `jbang org.fornax4j:fornax-cli:0.3.4`. Its POM takes the natives through `fornax-natives` (below), so Maven and JBang pick the host's jar; a Gradle build adds one itself |
 | `fornax-bom` | the versions of all of these and the natives below, to import once |

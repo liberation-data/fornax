@@ -524,7 +524,7 @@ public final class StudioServer {
                 if (r.score() != null) Files.writeString(studio.outputs().resolve(name + ".abc"), r.score());
                 sse.send("done", Json.obj("url", "/api/outputs/" + name + ".wav", "file", studio.outputs().resolve(name + ".wav").toString(),
                         "seconds", seconds, "audioSeconds", r.audio().seconds(), "realtime", r.audio().seconds() / Math.max(1e-9, seconds),
-                        "request", new Json.Raw(r.resolvedRequestJson() != null ? r.resolvedRequestJson() : requestJson),
+                        "request", Json.raw(r.resolvedRequestJson() != null ? r.resolvedRequestJson() : requestJson),
                         "score", r.score(), "license", m.license(), "stub", studio.stubbed(Catalog.Kind.song)));
             } catch (RuntimeException | LinkageError e) {
                 sse.send("error", Json.obj("message", message(e)));

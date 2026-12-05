@@ -1,0 +1,356 @@
+package org.liberationdata.fornax;
+
+import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.GgufHeader;
+import org.liberationdata.fornax.hub.HubException;
+import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelRef;
+import org.liberationdata.fornax.hub.ModelReferences;
+import org.liberationdata.fornax.hub.ModelSet;
+import org.liberationdata.fornax.hub.ModelSet.Kind;
+import org.liberationdata.fornax.hub.PullListener;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Collections;
+import java.util.EnumMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Supplier;
+
+/**
+ * Models by name, found with {@link FornaxHub} and leased from a {@link ModelPool}: the part of serving models that
+ * doesn't depend on any engine. The OpenAI server and the engine modules' in-process providers (fornax-api's
+ * {@code spi.LocalProvider}, #324) both take a name from a caller, need to know what it is for, whether they may
+ * serve it, where its files are (downloading them the first time, when allowed), and then a loaded model shared
+ * within a memory budget; this is that, once, so neither depends on the other and they say the same things.
+ *
+ * <p>A name is a catalogue alias ({@code qwen3-4b}, {@code flux2-klein}, {@code kokoro}, {@code whisper-base.en}), an
+ * {@code org/name[:TAG]} reference to one GGUF (or whisper.cpp) file, a path to one, or, for embeddings, one of the
+ * embedding models the caller knows by name. Each is found for a use, one of {@link #USES}: one GGUF may be loaded
+ * for chat and for embeddings, so the use is part of the model's key in the pool.
+ *
+ * <p>What can't be served is an exception the caller turns into its own error: {@link UnknownModelException} for a
+ * name that names nothing here, {@link IllegalArgumentException} for a request about a model that is there but
+ * can't be used so, {@link UncheckedIOException} for the Hub or the disk failing, and {@link IllegalStateException}
+ * from {@link Found#file} for a broken catalogue entry.
+ * Loading the model is the caller's ({@link #lease}), as only the engine module knows how.
+ */
+public final class LocalModels {
+    /** What each use is called in a message: also the uses this finds models for. */
+    private static final Map<Capability, String> WHAT = new EnumMap<>(Map.of(
+            Capability.CHAT, "chat",
+            Capability.EMBEDDING, "embeddings",
+            Capability.IMAGE, "image generation",
+            Capability.SPEECH, "speech",
+            Capability.TRANSCRIPTION, "transcription"));
+    /** The catalogue kind whose models each use takes (chat's with vision's); embeddings name theirs by file. */
+    private static final Map<Capability, Kind> KIND = new EnumMap<>(Map.of(
+            Capability.CHAT, Kind.CHAT,
+            Capability.EMBEDDING, Kind.CHAT,
+            Capability.IMAGE, Kind.IMAGE,
+            Capability.SPEECH, Kind.SPEECH,
+            Capability.TRANSCRIPTION, Kind.TRANSCRIPTION));
+    /** The uses a model is found for: {@link #find} refuses the other capabilities, which are traits, not uses. */
+    public static final Set<Capability> USES = Collections.unmodifiableSet(WHAT.keySet());
+
+    /**
+     * How a refusal names what serves the models and what to do about one that isn't served, which differs by caller:
+     * a server's operator restarts it with other flags, an application changes its configuration.
+     *
+     * @param serves     what serves the models, as a message's subject: "this server", "this application"
+     * @param howToServe what to do to serve the model named, a sentence: "Start it with -m qwen3-4b, ..."
+     * @param whereListed where the models here are listed, a sentence: "GET /v1/models lists what is here"
+     */
+    public record Wording(String serves, Function<String, String> howToServe, String whereListed) {
+        /** Each is required: a null would surface only in a refusal, as a NullPointerException in its place. */
+        public Wording {
+            Objects.requireNonNull(serves, "serves");
+            Objects.requireNonNull(howToServe, "howToServe");
+            Objects.requireNonNull(whereListed, "whereListed");
+        }
+
+        /** For a model loaded in this process, which loads what is downloaded: fornax pull downloads one. */
+        public static final Wording IN_PROCESS = new Wording("this application",
+                name -> "Download it first: fornax pull " + name,
+                "Fornax.models() lists what is here");
+    }
+
+    private final FornaxHub hub;
+    private final Wording wording;
+    private final ModelPool pool;
+    private final List<String> configured;
+    private final boolean allowDownloads;
+    /** The embedding models known by name, to their {@code org/name:file} references, in the caller's order. */
+    private final Map<String, String> embeddings;
+    private final PullListener pulls;
+    private final Consumer<String> log;
+    private final Map<String, Found> found = new ConcurrentHashMap<>();
+    /** The use a model's own file gave, by name, once the file is here: it doesn't change after. */
+    private final Map<String, Capability> read = new ConcurrentHashMap<>();
+
+    /** A model name, found: its key in the pool, its files by role, and its catalogue set (null for a file or reference). */
+    public record Found(String key, String id, Capability use, Map<String, Path> files, ModelSet set) {
+        /** The file in this role, which the loader needs: a set without it is a broken catalogue entry, not a bad request. */
+        public Path file(String role) {
+            Path p = files.get(role);
+            if (p == null) throw new IllegalStateException(id + " has no " + role + " among " + files.keySet());
+            return p;
+        }
+    }
+
+    /**
+     * @param configured     the models this was started with, which may be named whether or not they are downloaded
+     * @param allowDownloads whether a name not among them, and not downloaded, may be: it is downloaded on first use
+     * @param embeddings     the embedding models known by name, each to its {@code org/name:file} reference
+     *                       ({@code qwen3-embedding-0.6b}); the caller's, as only the engine module knows its weights
+     * @param log            where "downloading ..." and "loading ..." go
+     * @param wording        how its refusals name the caller ({@link Wording#IN_PROCESS} for one in this process)
+     * @throws IllegalArgumentException for an embedding reference that doesn't name its file
+     * @throws NullPointerException     for a null argument: each is used only later, in a download, a load or a refusal
+     */
+    public LocalModels(FornaxHub hub, ModelPool pool, List<String> configured, boolean allowDownloads,
+                       Map<String, String> embeddings, PullListener pulls, Consumer<String> log, Wording wording) {
+        for (var e : embeddings.entrySet())
+            if (ModelRef.tryParse(e.getValue()).filter(r -> r.tag() != null).isEmpty())
+                throw new IllegalArgumentException(e.getKey() + ": " + e.getValue() + " isn't an org/name:file reference");
+        this.hub = Objects.requireNonNull(hub, "hub");
+        this.pool = Objects.requireNonNull(pool, "pool");
+        this.configured = List.copyOf(configured);
+        this.allowDownloads = allowDownloads;
+        this.embeddings = Collections.unmodifiableMap(new LinkedHashMap<>(embeddings));
+        this.pulls = Objects.requireNonNull(pulls, "pulls");
+        this.log = Objects.requireNonNull(log, "log");
+        this.wording = Objects.requireNonNull(wording, "wording");
+    }
+
+    // ---- what a model is for ----
+
+    /**
+     * What a model is for, as {@link #use(String, Optional)} says with the GGUF it names when that is here to read: a
+     * path, or a reference already in the cache.
+     */
+    public Capability use(String name) {
+        Capability known = read.get(name);
+        if (known != null) return known;
+        Optional<Path> gguf = ModelCatalog.byName(name).isPresent() ? Optional.empty() : onDisk(name);
+        Capability use = use(name, gguf);
+        if (gguf.isPresent()) read.put(name, use);   // until it is downloaded, the name decides, and may be wrong
+        return use;
+    }
+
+    /**
+     * What the GGUF a name was fetched to says it is for, remembered as {@link #use(String)}'s answer: a reference on
+     * a branch or tag ({@code @main}) has a file the cache alone can't name, so only whoever fetched it can read it.
+     */
+    public Capability reread(String name, Path gguf) {
+        Capability use = use(name, Optional.of(gguf));
+        read.put(name, use);
+        return use;
+    }
+
+    /**
+     * What a model is for: its catalogue kind; else, for a GGUF, embeddings or chat as its header's pooling type says
+     * ({@link GgufHeader#embedding}); else, when there's no header to read or it doesn't say, embeddings for a name
+     * that says so, else chat.
+     */
+    public static Capability use(String name, Optional<Path> gguf) {
+        var set = ModelCatalog.byName(name);
+        if (set.isPresent()) return switch (set.get().kind()) {
+            case IMAGE -> Capability.IMAGE;
+            case SPEECH -> Capability.SPEECH;
+            case TRANSCRIPTION -> Capability.TRANSCRIPTION;
+            default -> Capability.CHAT;
+        };
+        var embedding = gguf.flatMap(GgufHeader::embedding);
+        if (embedding.isPresent()) return embedding.get() ? Capability.EMBEDDING : Capability.CHAT;
+        String lower = name.toLowerCase(Locale.ROOT);
+        if (lower.contains("embed")) return Capability.EMBEDDING;
+        if (lower.contains("whisper") && !lower.endsWith(".gguf")) return Capability.TRANSCRIPTION;
+        return Capability.CHAT;
+    }
+
+    /** The GGUF a path or reference names, if it is on disk: the path's file, or the reference's in the cache. Never fetched. */
+    public Optional<Path> onDisk(String name) {
+        return ModelReferences.isPath(name) ? Optional.of(Path.of(name)).filter(Files::isRegularFile)
+                : ModelRef.tryParse(name).flatMap(hub::cached);
+    }
+
+    // ---- names ----
+
+    private static String canonical(String name) {
+        return ModelCatalog.byName(name).map(ModelSet::id).orElse(name.strip());
+    }
+
+    /**
+     * The name a model is kept by: a catalogue alias as its id, and an embedding model known by name as that name,
+     * in whatever case they were given (else {@code QWEN3-4B} and {@code qwen3-4b} would be loaded twice); a reference
+     * or a path as given, as the Hub and the filesystem may care about its case.
+     */
+    public String canonical(String name, Capability use) {
+        if (ModelReferences.isPath(name)) return name;
+        if (use == Capability.EMBEDDING)   // aliases aren't embeddings
+            return embeddings.keySet().stream().filter(name::equalsIgnoreCase).findFirst().orElse(name);
+        return canonical(name);
+    }
+
+    /** A model's key in the pool: {@code EMBEDDING:qwen3-embedding-0.6b}. */
+    public static String key(Capability use, String id) { return use + ":" + id; }
+
+    /** The model found for use by this id (as {@link #canonical} gives it) with its files, if one has been. */
+    public Optional<Found> found(Capability use, String id) { return Optional.ofNullable(found.get(key(use, id))); }
+
+    // ---- finding ----
+
+    /**
+     * The model a name names, for use. With {@code fetch}, its files too, downloaded the first time; without, only
+     * checked (no network, nothing loaded), so a caller can refuse a request before it starts answering.
+     *
+     * @throws UnknownModelException    for a name that names nothing here, or that this doesn't serve
+     * @throws IllegalArgumentException for a model that can't be used so (another kind, a set named by path, a file
+     *                                  that isn't a GGUF), or a use not among {@link #USES}
+     * @throws UncheckedIOException     when the Hub or the disk fails
+     */
+    public Found find(String model, Capability use, boolean fetch) {
+        if (!USES.contains(use))
+            throw new IllegalArgumentException(use + " isn't a use a model is found for; those are " + USES);
+        String name = canonical(model, use);
+        Found known = found.get(key(use, name));   // a name found once needs no hub (nor its progress line) again
+        if (known != null) return known;
+        Found f = locate(name, use, fetch);
+        if (fetch) found.put(key(use, name), f);
+        return f;
+    }
+
+    private Found locate(String name, Capability use, boolean fetch) {
+        String transcriptionRole = "model";
+        boolean needsSet = use == Capability.IMAGE || use == Capability.SPEECH;   // needs a catalogue set, not one file
+        if (ModelReferences.isPath(name)) {
+            if (needsSet)
+                throw new IllegalArgumentException(name + ": " + what(use) + " needs several files; name one by its alias: "
+                        + ids(KIND.get(use)));
+            if (!servable(name)) throw notServed(name, "isn't one " + wording.serves() + " was started with");
+            return new Found(key(use, name), name, use,
+                    Map.of(use == Capability.TRANSCRIPTION ? transcriptionRole : "gguf", Path.of(name)), null);
+        }
+        String ref = name;
+        boolean embeddingByName = use == Capability.EMBEDDING && embeddings.containsKey(name);
+        if (embeddingByName) ref = embeddings.get(name);
+        var alias = ModelCatalog.byName(name);
+        if (alias.isPresent() && use != Capability.EMBEDDING) {
+            ModelSet m = alias.get();
+            if (!fits(m.kind(), use))
+                throw new IllegalArgumentException(m.id() + " is " + m.kind().aNoun() + "; " + what(use) + " takes "
+                        + ids(KIND.get(use)));
+            if (!served(m))
+                throw new IllegalArgumentException(m.id() + " transcribes through llama.cpp, as text without word times, which " + wording.serves()
+                        + " doesn't offer; transcription takes " + ids(KIND.get(use)) + " (fornax transcribe --model " + m.id() + " runs it)");
+            if (!servable(name) && !hub.status(m).available()) throw notServed(m.id(), "isn't downloaded");
+            return new Found(key(use, m.id()), m.id(), use, fetch ? pull(m) : Map.of(), m);
+        }
+        if (alias.isPresent())
+            throw new IllegalArgumentException(alias.get().id() + " is " + alias.get().kind().aNoun() + "; embeddings take "
+                    + (embeddings.isEmpty() ? "" : String.join(", ", embeddings.keySet()) + ", or ")
+                    + "an embedding GGUF by org/name:TAG or path");
+        if (ModelRef.tryParse(ref).isEmpty())
+            throw new UnknownModelException("no model " + name + ": name a catalogue alias, an org/name:TAG reference or a path "
+                    + "(" + wording.whereListed() + ")");
+        if (needsSet)
+            throw new IllegalArgumentException(name + ": " + what(use) + " loads a model set from the catalogue ("
+                    + ids(KIND.get(use)) + "), not a reference");
+        if (!servable(name) && !(embeddingByName && embeddingFile(name).isPresent()))
+            throw notServed(name, embeddingByName ? "isn't downloaded" : "isn't one " + wording.serves() + " was started with");
+        if (!fetch) return new Found(key(use, name), name, use, Map.of(), null);
+        Map<String, Path> files;
+        try { files = hub.fetch(ref, pulls); }   // its IllegalArgumentException (a URL, a tag of several files) is the name's
+        catch (HubException e) {
+            if (e.reason() == HubException.Reason.NOT_FOUND) throw new UnknownModelException(name + ": " + e.getMessage(), e);
+            throw new UncheckedIOException(name + ": " + e.getMessage(), e);
+        } catch (IOException e) { throw new UncheckedIOException(name + ": " + e, e); }
+        String role = use == Capability.TRANSCRIPTION ? (files.containsKey("gguf") ? "gguf" : transcriptionRole) : "gguf";
+        if (!files.containsKey(role)) throw new IllegalArgumentException(name + " isn't a GGUF model (it names " + files.keySet() + ")");
+        return new Found(key(use, name), name, use,
+                Map.of(use == Capability.TRANSCRIPTION ? transcriptionRole : "gguf", files.get(role)), null);
+    }
+
+    /** An embedding model known by name's file, if it is downloaded. */
+    private Optional<Path> embeddingFile(String name) {
+        ModelRef r = ModelRef.parse(embeddings.get(name));
+        return hub.find(r.repo(), r.tag());
+    }
+
+    /** Whether a name may be served whether or not it is downloaded: downloads are allowed, or this was started with it. */
+    private boolean servable(String name) {
+        if (allowDownloads) return true;
+        String c = canonical(name);
+        for (String n : configured) if (canonical(n).equalsIgnoreCase(c)) return true;
+        return false;
+    }
+
+    private UnknownModelException notServed(String name, String why) {
+        return new UnknownModelException("no model " + name + " here: it " + why + ", and " + wording.serves() + " only serves the "
+                + "models it was started with and catalogue models already downloaded. " + wording.howToServe().apply(name) + ". "
+                + wording.whereListed());
+    }
+
+    private Map<String, Path> pull(ModelSet m) {
+        try {
+            var status = hub.status(m);
+            if (status.available()) return status.paths();
+            log.accept("downloading " + m.id() + ": " + m.title());
+            return hub.pull(m, pulls);
+        } catch (IOException e) { throw new UncheckedIOException(m.id() + ": " + e.getMessage(), e); }
+    }
+
+    // ---- leasing ----
+
+    /**
+     * The model, from the pool: loaded with {@code loader} now unless it already is, logging "loading ...". Its size in
+     * the pool's budget is its files' ({@link ModelPool#sizeOf}) and {@code extraBytes}, what loading it takes besides
+     * (a language model's KV cache for its slots), which only the engine module can work out.
+     *
+     * @param slots requests it takes at once ({@link ModelPool#acquire(String, long, int, Supplier)})
+     * @throws UncheckedIOException when the files can't be sized or the loader fails reading them; the latter's message
+     *                              starts with the model's id
+     */
+    public <M extends AutoCloseable> ModelPool.Lease<M> lease(Found f, long extraBytes, int slots, Function<Found, M> loader) {
+        long size = ModelPool.sizeOf(f.files().values().toArray(Path[]::new)) + extraBytes;
+        Supplier<M> load = () -> {
+            log.accept("loading " + f.id() + " for " + what(f.use()));
+            return loader.apply(f);
+        };
+        try { return pool.acquire(f.key(), size, slots, load); }
+        catch (UncheckedIOException e) { throw new UncheckedIOException(f.id() + ": " + e.getMessage(), e.getCause()); }
+    }
+
+    // ---- uses and kinds ----
+
+    private static boolean fits(Kind kind, Capability use) {
+        return use != Capability.EMBEDDING && (kind == KIND.get(use) || use == Capability.CHAT && kind == Kind.VISION);
+    }
+
+    private static String what(Capability use) { return WHAT.get(use); }
+
+    /** The catalogue's ids of a kind that are served (chat's with vision's): "flux2-klein, qwen-image, qwen-image-edit". */
+    public static String ids(Kind kind) {
+        return String.join(", ", ModelCatalog.all().stream().filter(LocalModels::served)
+                .filter(m -> m.kind() == kind || kind == Kind.CHAT && m.kind() == Kind.VISION).map(ModelSet::id).toList());
+    }
+
+    /**
+     * Whether a set is served: all but the speech-to-text ones through llama.cpp (Qwen3-ASR), whose text without word
+     * times can't answer verbose_json, srt or vtt; transcriptions are Whisper's.
+     */
+    public static boolean served(ModelSet m) { return m.kind() != Kind.TRANSCRIPTION || m.engine().equals("whisper.cpp"); }
+}

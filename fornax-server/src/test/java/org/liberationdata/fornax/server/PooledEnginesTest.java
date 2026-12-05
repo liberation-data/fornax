@@ -3,14 +3,16 @@ package org.liberationdata.fornax.server;
 import org.liberationdata.fornax.hub.ModelFacts;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.ModelPool;
+import org.liberationdata.fornax.UnknownModelException;
+import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.GgufHeaderTest;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelFolders;
 import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.PullListener;
-import org.liberationdata.fornax.server.Engines.Use;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -43,28 +45,26 @@ class PooledEnginesTest {
         return e.models().stream().filter(m -> m.id().equals(id)).findFirst().orElseThrow(() -> new AssertionError(id)).kind();
     }
 
-    /** An embedding GGUF by its header's pooling type, whatever its name; the name decides only when the header doesn't. */
+    /** Listed and picked by default as an embedding model by its header (LocalModelsTest has the rules). */
     @Test void aModelsHeaderSaysWhetherItIsForEmbeddings() throws Exception {
         String bge = gguf("bge-m3-Q8_0.gguf", "general.architecture", "bert", "bert.pooling_type", 2L).toString();
         String reranker = gguf("embed-reranker.gguf", "general.architecture", "qwen3", "qwen3.pooling_type", 4L).toString();
         String chat = gguf("qwen3-0.6b.gguf", "general.architecture", "qwen3").toString();
         String silent = gguf("old-embed.gguf", "general.architecture", "nomic-bert").toString();
         try (var e = engines(false, chat, bge, reranker, silent)) {
-            assertEquals(Use.EMBED, e.use(bge), "no \"embed\" in its name");
             assertEquals("embedding", listedKind(e, bge));
-            assertEquals(bge, e.defaultModel(Use.EMBED));
-            assertEquals(Use.CHAT, e.use(reranker), "a reranker isn't an embedding model, whatever its name");
-            assertEquals("chat", listedKind(e, reranker));
-            assertEquals(Use.CHAT, e.use(chat));
-            assertEquals(Use.EMBED, e.use(silent), "no pooling type: the name decides, as before");
+            assertEquals(bge, e.defaultModel(Capability.EMBEDDING));
+            assertEquals("chat", listedKind(e, reranker), "a reranker isn't an embedding model, whatever its name");
+            assertEquals("chat", listedKind(e, chat));
+            assertEquals("embedding", listedKind(e, silent), "no pooling type: the name decides, as before");
         }
     }
 
-    /** A reference's header once it is in the cache; until then its name, as there's nothing to read. */
+    /** Listed by a reference's header once it is in the cache; until then by its name, as there's nothing to read. */
     @Test void aReferenceIsReadOnceItIsDownloaded() throws Exception {
         String ref = "someone/bge-m3-GGUF:Q8_0";
         try (var e = engines(false, ref)) {
-            assertEquals(Use.CHAT, e.use(ref), "not downloaded: its name says chat");
+            assertEquals("chat", listedKind(e, ref), "not downloaded: its name says chat");
         }
         String commit = "c".repeat(40);
         Path repo = dir.resolve("hf/models--someone--bge-m3-GGUF");
@@ -74,18 +74,7 @@ class PooledEnginesTest {
         Files.write(repo.resolve("snapshots/" + commit + "/bge-m3-Q8_0.gguf"),
                 GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L));
         try (var e = engines(false, ref)) {
-            assertEquals(Use.EMBED, e.use(ref));
             assertEquals("embedding", listedKind(e, ref));
-        }
-    }
-
-    /** A path whose file isn't there yet goes by its name until it is, as a reference does until it's downloaded. */
-    @Test void aPathIsReadOnceItsFileIsThere() throws Exception {
-        String path = dir.resolve("bge-m3-Q8_0.gguf").toString();
-        try (var e = engines(false, path)) {
-            assertEquals(Use.CHAT, e.use(path), "no file: its name says chat");
-            gguf("bge-m3-Q8_0.gguf", "general.architecture", "bert", "bert.pooling_type", 2L);
-            assertEquals(Use.EMBED, e.use(path));
         }
     }
 
@@ -113,10 +102,10 @@ class PooledEnginesTest {
                 .endpoint(java.net.URI.create("http://127.0.0.1:" + api.getAddress().getPort())).build();
         List<String> logged = new java.util.concurrent.CopyOnWriteArrayList<>();
         try (var e = new PooledEngines(hub, new ModelPool(1L << 30, null), List.of(ref), 0, 1, PullListener.NONE, logged::add, false)) {
-            assertEquals(Use.CHAT, e.use(ref), "before: its name says chat");
+            assertEquals(Capability.CHAT, e.use(ref), "before: its name says chat");
             try { e.warm(); } catch (RuntimeException | LinkageError notAModel) { /* a header alone doesn't load */ }
             assertTrue(logged.contains("loading " + ref + " for embeddings"), logged.toString());
-            assertEquals(Use.EMBED, e.use(ref));
+            assertEquals(Capability.EMBEDDING, e.use(ref));
             assertEquals("embedding", listedKind(e, ref));
         } finally { api.stop(0); }
     }
@@ -155,10 +144,10 @@ class PooledEnginesTest {
             notServed(() -> e.chat("qwen3-4b", "{}", false, null, new Engines.Stopper()));
             notServed(() -> e.checkChat(REF, false));
             notServed(() -> e.checkChat(gguf.toString(), false));
-            notServed(() -> e.embed(e.defaultModel(Use.EMBED), List.of("a")));
+            notServed(() -> e.embed(e.defaultModel(Capability.EMBEDDING), List.of("a")));
             notServed(() -> e.embed(REF, List.of("a")));
             notServed(() -> e.images("flux2-klein", new Engines.ImageJob("p", 64, 64, 1, null, 0, 1)));
-            notServed(() -> e.speak(e.defaultModel(Use.SPEECH), "Hi", null, 0));
+            notServed(() -> e.speak(e.defaultModel(Capability.SPEECH), "Hi", null, 0));
             assertThrows(ApiError.class, () -> e.checkChat("flux2-klein", false), "the wrong kind is still a 400");
             assertEquals(400, assertThrows(ApiError.class, () -> e.checkChat("flux2-klein", false)).status);
         }
@@ -167,7 +156,7 @@ class PooledEnginesTest {
     /** A 400 whatever the model, one that isn't served included: nothing is looked up or loaded for it. */
     @Test void aVoiceThatIsAFileIsRefusedBeforeAnyModelIsLookedUp() {
         try (var e = engines(false)) {
-            for (String model : new String[] {e.defaultModel(Use.SPEECH), "voxcpm2", "no-such-model"})
+            for (String model : new String[] {e.defaultModel(Capability.SPEECH), "voxcpm2", "no-such-model"})
                 for (String voice : new String[] {"@/some/clip.wav", "@clip.wav", "@"}) {
                     ApiError x = assertThrows(ApiError.class, () -> e.speak(model, "Hi", voice, 0), model + " " + voice);
                     assertEquals(400, x.status, x.getMessage());
@@ -317,12 +306,12 @@ class PooledEnginesTest {
 
     @Test void qwen3AsrIsRefusedForTranscriptionsWithTheWhisperModelsAndNotListed() throws Exception {
         try (var e = engines(true, "qwen3-4b")) {
-            var refused = assertThrows(ApiError.class, () -> e.find("qwen3-asr-0.6b", Use.TRANSCRIPTION, false));
+            var refused = assertThrows(ApiError.class, () -> e.find("qwen3-asr-0.6b", Capability.TRANSCRIPTION, false));
             assertEquals(400, refused.status);
             assertTrue(refused.getMessage().contains("qwen3-asr-0.6b transcribes through llama.cpp, as text without word times"),
                     refused.getMessage());
             assertTrue(refused.getMessage().contains("transcription takes whisper-large-v3-turbo, whisper-base.en ("), refused.getMessage());
-            var wrongKind = assertThrows(ApiError.class, () -> e.find("kokoro", Use.TRANSCRIPTION, false));
+            var wrongKind = assertThrows(ApiError.class, () -> e.find("kokoro", Capability.TRANSCRIPTION, false));
             assertFalse(wrongKind.getMessage().contains("qwen3-asr"), wrongKind.getMessage());   // not offered where it's refused
         }
         // downloaded, it still isn't listed: the server can't run it
@@ -358,24 +347,23 @@ class PooledEnginesTest {
     /** A catalogue alias or the embedding model's name in another case is the same model, not a second one loaded. */
     @Test void aNameInAnotherCaseIsTheSameModel() {
         try (var e = engines(true, "QWEN3-EMBEDDING-0.6B", "Qwen3-4B")) {
-            assertEquals("EMBED:qwen3-embedding-0.6b", e.find("QWEN3-EMBEDDING-0.6B", Use.EMBED, false).key());
-            assertEquals("EMBED:qwen3-embedding-0.6b", e.find("qwen3-embedding-0.6b", Use.EMBED, false).key());
-            assertEquals("CHAT:qwen3-4b", e.find("QWEN3-4B", Use.CHAT, false).key());
-            assertEquals("CHAT:" + REF.toUpperCase(java.util.Locale.ROOT), e.find(REF.toUpperCase(java.util.Locale.ROOT), Use.CHAT, false).key(),
+            assertEquals("EMBEDDING:qwen3-embedding-0.6b", e.find("QWEN3-EMBEDDING-0.6B", Capability.EMBEDDING, false).key());
+            assertEquals("EMBEDDING:qwen3-embedding-0.6b", e.find("qwen3-embedding-0.6b", Capability.EMBEDDING, false).key());
+            assertEquals("CHAT:qwen3-4b", e.find("QWEN3-4B", Capability.CHAT, false).key());
+            assertEquals("CHAT:" + REF.toUpperCase(java.util.Locale.ROOT), e.find(REF.toUpperCase(java.util.Locale.ROOT), Capability.CHAT, false).key(),
                     "a reference keeps its case");
             assertEquals(List.of("qwen3-embedding-0.6b", "qwen3-4b"), e.models().stream().map(Engines.Listed::id).limit(2).toList(),
                     "listed by their ids");
         }
-        assertEquals("/Models/My-Embed.gguf", PooledEngines.canonical("/Models/My-Embed.gguf", Use.EMBED));
     }
 
     @Test void withParallelAChatModelHasSlotsButAVisionModelAndEmbeddingsHaveOne() {
         try (var e = new PooledEngines(hub(), new ModelPool(1L << 30, null), List.of("qwen3-4b", "qwen3-vl-4b", REF), 2048, 4,
                 PullListener.NONE, s -> {}, false)) {
-            assertEquals(4, e.slots(e.find("qwen3-4b", Use.CHAT, false)));
-            assertEquals(4, e.slots(e.find(REF, Use.CHAT, false)));
-            assertEquals(1, e.slots(e.find("qwen3-vl-4b", Use.CHAT, false)), "a model with slots takes no images");
-            assertEquals(1, e.slots(e.find(REF, Use.EMBED, false)));
+            assertEquals(4, e.slots(e.find("qwen3-4b", Capability.CHAT, false)));
+            assertEquals(4, e.slots(e.find(REF, Capability.CHAT, false)));
+            assertEquals(1, e.slots(e.find("qwen3-vl-4b", Capability.CHAT, false)), "a model with slots takes no images");
+            assertEquals(1, e.slots(e.find(REF, Capability.EMBEDDING, false)));
         }
         assertThrows(IllegalArgumentException.class, () -> new PooledEngines(hub(), new ModelPool(1L << 30, null), List.of(), 0, 4,
                 PullListener.NONE, s -> {}, false), "slots need a context size each");
@@ -422,7 +410,7 @@ class PooledEnginesTest {
             ApiError images = assertThrows(ApiError.class, () -> e.checkChat("qwen3-4b", true));
             assertEquals(400, images.status);
             assertTrue(images.getMessage().contains("jitllm"), images.getMessage());
-            assertEquals(1, e.slots(e.find("qwen3-4b", Use.CHAT, false)));
+            assertEquals(1, e.slots(e.find("qwen3-4b", Capability.CHAT, false)));
         }
         try (var e = jitllm(false, "qwen3-vl-4b")) {   // offline: a download would fail differently
             ApiError startup = assertThrows(ApiError.class, e::warm);
@@ -556,10 +544,41 @@ class PooledEnginesTest {
         String ref = "someone/some-embed-GGUF:Q4_K_M";
         try (var e = engines(false, ref)) {
             assertEquals(new ModelFacts(384, 32768), factsOf(e, ref));
-            e.find(ref, Use.EMBED, true);
+            e.find(ref, Capability.EMBEDDING, true);
             assertEquals(new ModelFacts(384, 32768), factsOf(e, ref));
             Files.delete(gguf);
             assertEquals(ModelFacts.NONE, factsOf(e, ref), "deleted while the server runs");
+        }
+    }
+
+    /** What LocalModels throws, as the HTTP error a request gets: the one place the server maps them. */
+    @Test void localModelsRefusalsAreTheirHttpErrors() {
+        var unknown = (ApiError) PooledEngines.apiError(new UnknownModelException("no model x"));
+        assertEquals(404, unknown.status);
+        assertEquals("model_not_found", unknown.code);
+        assertEquals("model", unknown.param);
+        assertEquals("no model x", unknown.getMessage());
+        var bad = (ApiError) PooledEngines.apiError(new IllegalArgumentException("x is a text-to-image model"));
+        assertEquals(400, bad.status);
+        assertEquals("model", bad.param);
+        assertNull(bad.code);
+        assertEquals("x is a text-to-image model", bad.getMessage());
+        var io = (ApiError) PooledEngines.apiError(new java.io.UncheckedIOException("x: disk gone", new java.io.IOException("disk gone")));
+        assertEquals(500, io.status);
+        assertEquals("x: disk gone", io.getMessage());
+        var state = (ApiError) PooledEngines.apiError(new IllegalStateException("x has no gguf among []"));
+        assertEquals(500, state.status);
+        assertEquals("x has no gguf among []", state.getMessage());
+        var other = new UnsupportedOperationException("other");
+        assertSame(other, PooledEngines.apiError(other));
+    }
+
+    /** A use the server has no engine for fails as the server's own fault, not the request's, once it gets that far. */
+    @Test void aUseTheServerLoadsNothingForIsItsOwnFault() {
+        try (var e = engines(true)) {
+            var f = new LocalModels.Found("VISION:x", "x", Capability.VISION, java.util.Map.of(), null);
+            var x = assertThrows(IllegalStateException.class, () -> e.lease(f));
+            assertEquals("x: the server loads no model for VISION", x.getMessage());
         }
     }
 }
