@@ -52,6 +52,15 @@ class WavTest {
         assertArrayEquals(want, Wav.speech(Wav.write(24000, side)).samples(), "mono as it is");
     }
 
+    /** As Speech.wav() says: read by 32768 and written by 32767, a sample past half scale moves a step nearer zero. */
+    @Test
+    void speechWrittenBackMovesPastHalfScaleByAStep() {
+        Speech s = new Speech(new float[] {Wav.sample16((short) 16384), Wav.sample16((short) 32767)}, 24000);
+        var b = ByteBuffer.wrap(s.wav()).order(ByteOrder.LITTLE_ENDIAN);
+        assertEquals(16384, b.getShort(44));
+        assertEquals(32766, b.getShort(46));
+    }
+
     @Test
     void readsPastChunksItDoesntKnow() {
         byte[] plain = Wav.write(16000, new float[] {0.5f});

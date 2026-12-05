@@ -19,6 +19,10 @@ public record Speech(float[] samples, int sampleRate) {
     /** How long it lasts. */
     public double seconds() { return samples.length / (double) sampleRate; }
 
-    /** A WAV file's bytes: mono 16-bit PCM at its own rate, which loses nothing of it. Write them to a file as they are. */
+    /**
+     * A WAV file's bytes: mono 16-bit PCM at its own rate. Write them to a file as they are. Written as every Fornax WAV
+     * is ({@link Wav#write}, by 32767), so a sample past half scale may come out a step nearer zero than the server's WAV
+     * it was read from.
+     */
     public byte[] wav() { return Wav.write(sampleRate, samples); }
 }
