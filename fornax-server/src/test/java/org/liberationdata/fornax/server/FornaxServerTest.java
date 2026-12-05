@@ -41,6 +41,20 @@ class FornaxServerTest {
 
     @AfterEach void stop() { server.close(); }
 
+    /** A close that fails still releases await(), or {@code fornax server} would wait for ever; the failure is thrown. */
+    @Test void aCloseThatFailsStillReleasesAwait() throws Exception {
+        var failing = new StubEngines();
+        failing.closeFails = new IllegalStateException("a provider's close failed");
+        var other = FornaxServer.builder().port(0).engines(failing).log(s -> {}).build().start();
+        var awaited = new java.util.concurrent.CountDownLatch(1);
+        Thread waiter = Thread.ofVirtual().start(() -> {
+            try { other.await(); awaited.countDown(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        });
+        assertSame(failing.closeFails, assertThrows(IllegalStateException.class, other::close));
+        assertTrue(awaited.await(5, java.util.concurrent.TimeUnit.SECONDS), "await() returned");
+        waiter.join();
+    }
+
     HttpResponse<String> post(String path, String body) throws Exception {
         return http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + path))
                 .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body)).build(),
