@@ -11,7 +11,8 @@
   hash are never logged. It fails closed: an empty file refuses every request, a bad one stops the server at start
   with the reason, and one that turns bad while it runs makes every request a 503 until it is fixed. On POSIX, the
   server warns when others may read the file. `--api-key` still works, alone or with `--keys`, as a key named
-  `default`, now held only as its SHA-256. New public type: `ApiKeys`.
+  `default`, now held only as its SHA-256. New public type: `ApiKeys`. Not yet: expiry, scopes, throttling of wrong
+  keys, and cutting off a request under way when its key is revoked.
 
 - Fornax4j Server runs chat and embeddings on the in-process providers too: fornax-llama's `LlamaProvider`, or, when
   its language engine is jitllm, fornax-jitllm's new `JitLlmProvider` (which only the server makes: jitllm has no

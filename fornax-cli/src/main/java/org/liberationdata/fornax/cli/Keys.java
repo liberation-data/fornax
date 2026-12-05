@@ -57,6 +57,10 @@ final class Keys {
                 String key = ApiKeys.add(file, name);
                 out.println(key);
                 out.flush();
+                if (out.checkError()) {   // nobody saw it: a key no one has would stay usable, so take it out again
+                    ApiKeys.revoke(file, name);
+                    throw new Main.Failure("couldn't print the key (is stdout closed?), so it wasn't added");
+                }
                 err.println("Shown once: store it now.");
                 return 0;
             }
@@ -81,7 +85,7 @@ final class Keys {
                     out.println(String.format(java.util.Locale.ROOT, "%-" + width + "s  created %s", k.name(), k.created()));
                 return 0;
             }
-            default -> throw new UsageException("add, revoke or list, not " + Fmt.name(command));
+            default -> throw new UsageException("add, revoke or list");   // what was given isn't echoed: it could be a pasted key
         }
     }
 

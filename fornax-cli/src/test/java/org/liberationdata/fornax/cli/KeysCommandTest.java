@@ -80,8 +80,9 @@ class KeysCommandTest {
         String f = dir.resolve("keys").toString();
         assertEquals(2, run("server", "keys"));
         assertTrue(err().contains("add, revoke or list?") && err().contains("usage: fornax server keys add"), err());
-        assertEquals(2, run("server", "keys", "frob", "--file", f));
-        assertTrue(err().startsWith("fornax server keys: add, revoke or list, not frob"), err());
+        assertEquals(2, run("server", "keys", "fxk_pasted", "--file", f));   // a key pasted in its place isn't echoed
+        assertTrue(err().startsWith("fornax server keys: add, revoke or list"), err());
+        assertFalse(err().contains("pasted"), err());
         assertEquals(2, run("server", "keys", "add", "--file", f));
         assertTrue(err().contains("add takes one NAME"), err());
         assertEquals(2, run("server", "keys", "add", "a", "b", "--file", f));
@@ -110,6 +111,21 @@ class KeysCommandTest {
         Files.writeString(Path.of(f), "garbage\n");
         assertEquals(1, run("server", "keys", "list", "--file", f));
         assertEquals("fornax server keys: line 1: expected NAME sha256:HASH created=DATE", err().strip());
+    }
+
+    /** A key that couldn't be printed (stdout closed) is a key nobody has: it isn't left in the file. */
+    @Test void aKeyThatCantBePrintedIsntAdded() throws Exception {
+        Path f = dir.resolve("keys");
+        ApiKeys.add(f, "laptop");
+        var closed = new PrintStream(new java.io.OutputStream() {
+            @Override public void write(int b) throws java.io.IOException { throw new java.io.IOException("Broken pipe"); }
+        }, true, StandardCharsets.UTF_8);
+        err.reset();
+        int code = Main.run(new String[]{"server", "keys", "add", "phone", "--file", f.toString()}, closed,
+                new PrintStream(err, true, StandardCharsets.UTF_8));
+        assertEquals(1, code);
+        assertEquals("fornax server keys: couldn't print the key (is stdout closed?), so it wasn't added", err().strip());
+        assertEquals(List.of("laptop"), ApiKeys.list(f).stream().map(ApiKeys.Entry::name).toList());
     }
 
     @Test void theFileComesFromFileOrTheEnvironmentAndIsNeverGuessed() throws Exception {

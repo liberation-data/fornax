@@ -297,7 +297,7 @@ key as `Authorization: Bearer <key>`, which an OpenAI client does with `api_key=
 
 - **Making one.** `add NAME` makes a key, `fxk_` and 32 random bytes (base64url), adds its line to the file (making
   the file if it's missing), and prints the key to stdout, once, with "Shown once: store it now." on stderr. Nothing
-  keeps the key: lost, revoke it and add another. A name is 1 to 64 of `a-z 0-9 . _ -`, starting with a letter or
+  keeps the key: lost, revoke it and add another. A key that can't be printed (stdout closed) isn't added. A name is 1 to 64 of `a-z 0-9 . _ -`, starting with a letter or
   digit, and is unique in the file; `default` is `--api-key`'s.
 - **The file** holds one line per key, `NAME sha256:<hash> created=<date>`, with blank lines and `#` comments
   allowed. It holds the key's SHA-256, never the key, so reading it gives no key away. A fast hash is right for a
@@ -331,4 +331,7 @@ It fails closed:
   request. Once the file is good again, the server takes its keys at the next look.
 
 On POSIX systems (Linux, macOS), the server warns at start when the file is readable by its group or others. The
-check is POSIX only: on Windows it is skipped.
+check is POSIX only: on Windows it is skipped, and a file `add` makes there gets the directory's usual permissions.
+
+Not yet: keys that expire, keys limited to some endpoints or models (scopes), throttling a caller that keeps sending
+wrong keys, and cutting off a request under way when its key is revoked.

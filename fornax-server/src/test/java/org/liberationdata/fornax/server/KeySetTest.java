@@ -85,6 +85,14 @@ class KeySetTest {
             assertEquals("invalid_api_key", v.refusal().code);
             assertTrue(v.badKey());
         }
+        // header variants that must not get in: a tab for the space, a comma-joined pair, a NUL, a space inside
+        for (String bad : new String[]{"Bearer\tfxk_one", "Bearer fxk_one, Bearer sk-mine", "Bearer fxk_one\u0000",
+                "Bearer fxk _one", "Bearer fxk_one"})
+            assertEquals(401, g.check(auth(bad), 0, false).refusal().status, bad);
+        // two Authorization headers: the first is the one checked, so a wrong first refuses even with a right second
+        Headers two = auth("Bearer wrong");
+        two.add("Authorization", "Bearer fxk_one");
+        assertEquals(401, g.check(two, 0, false).refusal().status);
         assertEquals(Guard.Verdict.IN, g.check(auth(null), 0, true), "a preflight carries no key");
         assertEquals(Guard.Verdict.IN, new Guard(false, Set.of(), null).check(auth(null), 0, false), "no keys: anyone");
         assertEquals(Guard.Verdict.IN, new Guard(false, Set.of(), null).check(auth("Bearer anything"), 0, false));
