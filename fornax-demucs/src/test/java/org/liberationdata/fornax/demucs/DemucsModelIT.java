@@ -13,7 +13,6 @@ import java.util.Random;
 import java.util.concurrent.CancellationException;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
@@ -301,9 +300,6 @@ class DemucsModelIT {
     @Test
     void closeDuringAnAsyncCallCancelsItAndQueuedCalls() throws Exception {
         var m = new DemucsModel(DemucsModel.Weights.HTDEMUCS);
-        // Known failure on Metal (#314): a chunk takes about 3 s there and Metal can't be stopped within one yet, so
-        // close waits it out, just past the bound. The bound stays.
-        if (m.backend().startsWith("MTL")) { m.close(); assumeFalse(true, "known failure on Metal, #314"); }
         var started = new java.util.concurrent.CountDownLatch(1);
         var running = m.separateAsync(syntheticMix(44100, 60), DemucsModel.Options.DEFAULT, (done, total) -> started.countDown());
         var queued = m.separateAsync(slice(mix, 0, 1));
