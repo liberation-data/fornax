@@ -215,13 +215,7 @@ public final class ApiKeys {
     }
 
     /** SHA-256 of the token's UTF-8 bytes: what the file holds, and what the server compares. */
-    static byte[] digest(String token) {
-        try {
-            return MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.UTF_8));
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("every JDK has SHA-256", e);
-        }
-    }
+    static byte[] digest(String token) { return digest(token.getBytes(StandardCharsets.UTF_8)); }
 
     /** SHA-256 of bytes, for the server's look at whether the file changed. */
     static byte[] digest(byte[] content) {

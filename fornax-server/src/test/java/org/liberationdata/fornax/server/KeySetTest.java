@@ -110,6 +110,23 @@ class KeySetTest {
         assertEquals(Guard.Verdict.IN, g.check(auth(null), 0, true), "a preflight still needs no key");
     }
 
+    /** A wrong Host or Origin is refused before its key is looked at, even a valid one, and isn't logged as a bad key. */
+    @Test void aHostOrOriginRefusalComesFirstAndIsntABadKey() {
+        var set = KeySet.of(null, file("laptop", "fxk_one"));
+        Guard g = new Guard(true, Set.of(), () -> set);
+        Headers host = auth("Bearer fxk_one");
+        host.add("Host", "evil.example:8080");
+        Headers origin = auth("Bearer fxk_one");
+        origin.add("Host", "127.0.0.1:8080");
+        origin.add("Origin", "https://evil.example");
+        for (Headers h : List.of(host, origin)) {
+            var v = g.check(h, 8080, false);
+            assertEquals(403, v.refusal().status, h.toString());
+            assertNull(v.key());
+            assertFalse(v.badKey(), "not logged as an invalid API key");
+        }
+    }
+
     @Test void anEmptyKeySetRefusesEverything() {
         Guard g = new Guard(false, Set.of(), () -> KeySet.of(null, List.of()));
         for (String a : new String[]{null, "", "Bearer ", "Bearer x", "Bearer fxk_" + "A".repeat(43)})
