@@ -1,11 +1,6 @@
 package org.liberationdata.fornax;
 
 import java.io.IOException;
-import java.lang.foreign.Arena;
-import java.lang.foreign.FunctionDescriptor;
-import java.lang.foreign.Linker;
-import java.lang.foreign.MemorySegment;
-import java.lang.invoke.MethodHandle;
 import java.lang.reflect.InvocationTargetException;
 import java.net.UnixDomainSocketAddress;
 import java.nio.channels.SocketChannel;
@@ -15,10 +10,6 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
-
-import static java.lang.foreign.ValueLayout.ADDRESS;
-import static java.lang.foreign.ValueLayout.JAVA_INT;
-import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
 /**
  * The worker process's main class, which {@link Worker} launches: it connects back to the parent's socket and hosts
@@ -51,7 +42,7 @@ public final class WorkerMain {
 
     /** args: the parent's socket, the shared-memory directory, the shared-memory threshold in bytes. */
     public static void main(String[] args) throws IOException {
-        noCoreFiles();
+        CoreDumps.off("this worker");   // always: FORNAX_CORE_DUMPS is for servers, and a worker isn't given it
         dirs = new Path[]{Path.of(args[0]).getParent(), Path.of(args[1])};
         Thread.ofPlatform().name("fornax-worker-watchdog").daemon(true).start(() -> {
             try { while (System.in.read() >= 0) { /* the parent writes nothing; EOF means it closed us or died */ } }
@@ -62,51 +53,50 @@ public final class WorkerMain {
         new WorkerMain(ch, Path.of(args[1]), Integer.parseInt(args[2])).serve();
     }
 
-    /**
-     * Turns this process's core dumps off, before it loads any library: an engine's abort() goes past the JVM's crash
-     * handler to the kernel, and the core would hold the model, the prompts and the environment.
-     *
-     * <p>On Linux the limit is 1 byte, and mustn't be made 0: a core piped to a program, as systemd has it, ignores the limit
-     * (core(5)), so with 0 that program still runs. 1 is the one value that stops it (the kernel's fs/coredump.c: "RLIMIT_CORE is
-     * set to 1, aborting core"), and is too little for a file too. A limit of 0 that is there already can't be raised.
-     */
-    private static void noCoreFiles() {
-        String os = System.getProperty("os.name");
-        if (!os.equals("Linux") && !os.startsWith("Mac")) return;
-        try (Arena arena = Arena.ofConfined()) {
-            Linker linker = Linker.nativeLinker();
-            FunctionDescriptor f = FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS);
-            MethodHandle get = linker.downcallHandle(linker.defaultLookup().find("getrlimit").orElseThrow(), f);
-            MethodHandle set = linker.downcallHandle(linker.defaultLookup().find("setrlimit").orElseThrow(), f);
-            MemorySegment limit = arena.allocate(JAVA_LONG, 2);   // struct rlimit: rlim_cur, rlim_max
-            final int core = 4;                                   // RLIMIT_CORE, on both
-            if ((int) get.invokeExact(core, limit) != 0) throw new IllegalStateException("getrlimit failed");
-            long most = os.equals("Linux") && limit.getAtIndex(JAVA_LONG, 1) != 0 ? 1 : 0;
-            limit.setAtIndex(JAVA_LONG, 0, most);
-            limit.setAtIndex(JAVA_LONG, 1, most);
-            if ((int) set.invokeExact(core, limit) != 0) throw new IllegalStateException("setrlimit failed");
-        } catch (Throwable t) {
-            System.err.println("fornax: this worker couldn't turn its core dumps off: " + t);
-        }
-    }
+    /** For tests: how long to wait before each copy of a payload out of shared memory, a copy that takes long. */
+    private static final long COPY_IN_DELAY_MS = Long.getLong("fornax.worker.copyInDelayMs", 0);
 
+    /**
+     * Reads the parent's frames, answering pings here and handing the rest to one thread, in the order they came: it
+     * copies each payload out of shared memory and acts on the frame. So a ping is answered however long a big call's
+     * copy takes, and a call's cancel still comes after the call.
+     */
     private void serve() {
+        java.util.concurrent.LinkedBlockingQueue<Frames.Head> in = new java.util.concurrent.LinkedBlockingQueue<>();
         try {
             Frames.Reader reader = new Frames.Reader(channel, sharedDir);
+            Thread.ofPlatform().name("fornax-worker-in").daemon(true).start(() -> handle(reader, in));
             while (true) {
-                Frames.Frame f = reader.read();
-                switch (f.type()) {
-                    case Frames.PING -> out.send(Frames.PONG, f.id(), 0, null, null);
-                    case Frames.OPEN -> open(f);
-                    case Frames.CALL -> call(f);
-                    case Frames.CANCEL -> cancel(f.id());
-                    case Frames.FREE -> free(f);
-                    default -> throw new IOException("unknown frame type " + f.type());
+                Frames.Head h = reader.readHead();
+                switch (h.type()) {
+                    case Frames.PING -> out.send(Frames.PONG, h.id(), 0, null, null);
+                    case Frames.OPEN, Frames.CALL, Frames.CANCEL, Frames.FREE -> in.add(h);
+                    default -> throw new IOException("unknown frame type " + h.type());
                 }
             }
         } catch (Throwable e) {
             // the parent is gone (EOF), sent something we can't read, or a pong couldn't be written: either way the
             // parent must see this worker go, not a worker that has stopped reading
+        }
+        exit();
+    }
+
+    /** Acts on the frames serve() hands over, one at a time, in order. */
+    private void handle(Frames.Reader reader, java.util.concurrent.BlockingQueue<Frames.Head> in) {
+        try {
+            while (true) {
+                Frames.Head h = in.take();
+                if (h.shared() && COPY_IN_DELAY_MS > 0) Thread.sleep(COPY_IN_DELAY_MS);
+                Frames.Frame f = new Frames.Frame(h.type(), h.id(), h.ref(), h.name(), reader.payload(h));
+                switch (f.type()) {
+                    case Frames.OPEN -> open(f);
+                    case Frames.CALL -> call(f);
+                    case Frames.CANCEL -> cancel(f.id());
+                    default -> free(f);
+                }
+            }
+        } catch (Throwable e) {
+            // a payload that can't be read: the connection is unusable, as it is when serve() can't read
         }
         exit();
     }

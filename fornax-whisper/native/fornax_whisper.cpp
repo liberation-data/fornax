@@ -1,6 +1,8 @@
 // Follows whisper.cpp's examples/cli/cli.cpp (the reference): whisper_full on the whole clip, token timestamps on.
 #include "fornax_whisper.h"
+#include "fornax_failed.h"
 #include "whisper.h"
+#include "fornax_log.h"
 
 #include <algorithm>
 #include <atomic>
@@ -13,14 +15,19 @@
 
 namespace {
 thread_local std::string g_err;
+int fail(const std::string & e, int rc) { g_err = e; return rc; }
 
-bool verbose() { return getenv("FORNAX_VERBOSE") != nullptr; }
+// A transcription whose computation failed part-way, and every later one: fornax_failed.h.
+const int DEAD = -104;
+// A transcription that threw for any other reason: it fails alone.
+const int THREW = -105;
 }  // namespace
 
 struct fornax_whisper {
     whisper_context * ctx = nullptr;
     bool dtw = false;
     std::atomic<bool> cancelled{false};
+    fornax_failed::breaker failed;  // open once a call failed part-way: every later one is refused (fornax_failed.h)
     // streaming: segments already handed to the segment callback
     fornax_whisper_progress_cb progress = nullptr;
     fornax_whisper_segment_cb segment = nullptr;
@@ -48,14 +55,16 @@ const char * fornax_whisper_last_error(void) { return g_err.c_str(); }
 
 fornax_whisper * fornax_whisper_create(const char * model_path, int32_t use_gpu, int32_t gpu_device, int32_t flash_attn,
                                    int32_t dtw_preset) {
+    if (const char * why = fornax_failed::load_scope::refusal()) { g_err = why; return nullptr; }
+    fornax_failed::load_scope loading;
     static bool inited = false;
     if (!inited) {
-        // Quiet by default: only errors, unless FORNAX_VERBOSE is set.
-        if (!verbose()) {
-            whisper_log_set([](ggml_log_level level, const char * text, void *) {
-                if (level >= GGML_LOG_LEVEL_ERROR) fputs(text, stderr);
-            }, nullptr);
-        }
+        // Quiet by default: only errors, unless FORNAX_VERBOSE is set (then all but debug lines, as whisper.cpp's own
+        // logger); made printable either way (fornax_log.h).
+        whisper_log_set([](ggml_log_level level, const char * text, void *) {
+            bool shown = level >= GGML_LOG_LEVEL_ERROR || (fornax_log::verbose() && level != GGML_LOG_LEVEL_DEBUG);
+            if (shown) fornax_log::print(text);
+        }, nullptr);
         inited = true;
     }
     whisper_context_params cp = whisper_context_default_params();
@@ -99,6 +108,10 @@ int32_t fornax_whisper_params_layout(int64_t * size, int64_t * offsets, int32_t 
 
 int32_t fornax_whisper_transcribe(fornax_whisper * h, const float * pcm, int32_t n_samples, const fornax_whisper_params * kp,
                                 fornax_whisper_progress_cb progress, fornax_whisper_segment_cb segment, void * user) {
+    // Every graph of whisper_full's is waited for as it is computed (ggml_backend_sched_graph_compute, and
+    // ggml_backend_graph_compute for DTW), so its last one has been when it returns. Segments that the segment callback
+    // already had are the caller's to drop. No exception leaves it: whisper_full catches none of its own.
+    const int32_t result = fornax_failed::guarded_compute(h->failed, DEAD, THREW, fail, [&]() -> int32_t {
     // whisper_full leaves the last call's spectrogram when there is no audio, and would transcribe it again
     if (!pcm || n_samples <= 0) { g_err = "no audio"; return -103; }
     // Samples that aren't numbers, or whose powers aren't, become token probabilities that aren't: the DTW timestamps sort
@@ -195,10 +208,12 @@ int32_t fornax_whisper_transcribe(fornax_whisper * h, const float * pcm, int32_t
         report(h);
         if (progress) progress(100, user);
     }
+    return rc;
+    });
     h->progress = nullptr;
     h->segment = nullptr;
     h->user = nullptr;
-    return rc;
+    return result;
 }
 
 void fornax_whisper_cancel(fornax_whisper * h) { h->cancelled = true; }
@@ -226,10 +241,13 @@ const char * fornax_whisper_token(fornax_whisper * h, int32_t s, int32_t t, int3
     return whisper_full_get_token_text(h->ctx, s, t);
 }
 
-void fornax_whisper_destroy(fornax_whisper * h) {
-    if (!h) return;
-    if (h->ctx) whisper_free(h->ctx);
+int32_t fornax_whisper_destroy(fornax_whisper * h) {
+    if (!h) return 0;
+    // A failed model is freed too, unless its free fails part-way (fornax_failed.h's guarded_close): what is left is kept
+    // then, until the process ends.
+    if (!fornax_failed::guarded_close(h->failed, [&] { if (h->ctx) whisper_free(h->ctx); })) return fail(fornax_failed::KEPT, DEAD);
     delete h;
+    return 0;
 }
 
 }  // extern "C"

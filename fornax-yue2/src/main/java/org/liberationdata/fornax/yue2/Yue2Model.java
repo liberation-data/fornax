@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.yue2;
 
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.FailableModel;
 import org.liberationdata.fornax.Json;
 import org.liberationdata.fornax.SingleModelEngine;
 import org.liberationdata.fornax.hub.ModelReferences;
@@ -19,7 +20,7 @@ import java.util.concurrent.CompletableFuture;
  * YuE2 weights are CC BY-NC 4.0 (no commercial use). Calls run one at a time, from any thread; see
  * {@link #generateAsync} for virtual threads.
  */
-public final class Yue2Model implements AutoCloseable {
+public final class Yue2Model implements FailableModel {
     /** abcScore is the ABC-notation score YuE2 writes before rendering audio, when present. */
     public record Result(Audio audio, String resolvedRequestJson, String abcScore) {}
 
@@ -76,6 +77,13 @@ public final class Yue2Model implements AutoCloseable {
         Object request = Json.get(json, "request"), score = Json.get(json, "score");
         return new Result(out.audio(), request instanceof String r ? r : null, score instanceof String s ? s : null);
     }
+
+    /** Whether a computation in this model failed part-way, so that every call throws ModelFailedException. */
+    @Override public boolean failed() { return engine.failed(); }
+
+    @Override public String failure() { return engine.failure(); }
+
+    @Override public boolean keepsMemory() { return engine.keepsMemory(); }
 
     /**
      * Frees the model. Idempotent, and safe while a call is in flight on another thread: it cancels that call, fails

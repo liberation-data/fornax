@@ -25,6 +25,17 @@ class SingleModelEngineTest {
     @Test void theCodesAreTheHeadersOwn() {
         assertEquals(1000, SingleModelEngine.CANCELLED);   // FORNAX_ENGINE_CANCELLED
         assertEquals(1001, SingleModelEngine.INVALID);     // FORNAX_ENGINE_INVALID
+        assertEquals(1002, SingleModelEngine.DEAD);        // FORNAX_ENGINE_DEAD
+    }
+
+    @Test void aModelThatFailedSaysSo() {
+        String dead = SingleModelEngine.failure("fornax_demucs", 1002, "a computation in this model failed part-way").getMessage();
+        assertTrue(dead.startsWith("the model failed (rc=1002): "), dead);
+        assertInstanceOf(ModelFailedException.class, SingleModelEngine.failure("fornax_demucs", 1002, "x"), "which a pool knows");
+        String other = SingleModelEngine.failure("fornax_demucs", 7, "internal").getMessage();
+        assertEquals("fornax_demucs_run failed (rc=7): internal", other);
+        // the engines' own codes below 1000 aren't taken for it: 8 was demucs' own GPU code once
+        assertEquals("fornax_x_run failed (rc=8): e", SingleModelEngine.failure("fornax_x", 8, "e").getMessage());
     }
 
     @Test void anOutputsPlanesBecomeStereoAudio() {

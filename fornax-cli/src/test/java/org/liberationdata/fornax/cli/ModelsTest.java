@@ -239,6 +239,32 @@ class ModelsTest {
         assertTrue(s.contains("Not downloaded (fornax pull <alias>): ") && s.contains("flux2-klein"), s);
     }
 
+    @Test
+    void aNameInTheCacheStaysOnItsLineInAnError() throws Exception {
+        var hub = hub();
+        var ps = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
+        put(hub.cacheRoot(), "odd/Names-GGUF", "a\nfornax: b.gguf");
+        put(hub.cacheRoot(), "odd/Names-GGUF", "c.gguf");
+        put(hub.cacheRoot(), "odd/Names-GGUF", "d\nfornax: e/w.bin");
+        var several = assertThrows(IllegalArgumentException.class, () -> Models.fetch("odd/Names-GGUF", CHAT, "chat", true, hub, ps, false));
+        assertTrue(several.getMessage().contains("odd/Names-GGUF:a?fornax: b.gguf\n"), several.getMessage());
+        var other = assertThrows(Main.Failure.class, () -> Models.fetch("odd/Names-GGUF:w.bin", CHAT, "chat", true, hub, ps, false));
+        assertTrue(other.getMessage().contains(" names d?fornax: e/w.bin, not a GGUF model"), other.getMessage());
+        var role = assertThrows(IllegalStateException.class, () -> new Models.Fetched("m", null, java.util.Map.of("f\ng.gguf", root)).file("gguf"));
+        assertEquals("m has no gguf among [f?g.gguf]", role.getMessage());
+    }
+
+    @Test
+    void theListingPrintsNoCachedNameThatATerminalActsOn() throws Exception {
+        var hub = hub();
+        put(hub.cacheRoot(), "odd/Names-GGUF", "a\u001b[2J\nb.gguf");
+        var out = new ByteArrayOutputStream();
+        Listing.run(hub, new PrintStream(out, true, StandardCharsets.UTF_8));
+        String s = out.toString(StandardCharsets.UTF_8);
+        assertTrue(s.contains("odd/Names-GGUF:a?[2J?b.gguf"), s);
+        assertFalse(s.contains("\u001b"), s);
+    }
+
     /** A detection or segmentation model has no command to run it: listed under its kind, as one run from Java. */
     @Test
     void listShowsDetectionAndSegmentationModelsAsRunFromJava() throws Exception {

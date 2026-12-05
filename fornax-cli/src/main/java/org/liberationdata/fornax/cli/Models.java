@@ -39,7 +39,7 @@ final class Models {
     record Fetched(String name, ModelSet set, Map<String, Path> files) {
         Path file(String role) {
             Path p = files.get(role);
-            if (p == null) throw new IllegalStateException(name + " has no " + role + " among " + files.keySet());
+            if (p == null) throw new IllegalStateException(name + " has no " + role + " among " + Fmt.name(files.keySet().toString()));
             return p;
         }
     }
@@ -79,7 +79,7 @@ final class Models {
                 }
                 throw noHub;
             }
-            if (m.part(role).isEmpty()) throw new Main.Failure(spec + " names " + m.parts().get(0).primary().file() + ", not "
+            if (m.part(role).isEmpty()) throw new Main.Failure(spec + " names " + Fmt.name(m.parts().get(0).primary().file()) + ", not "
                     + (role.equals("model") ? "a whisper.cpp model" : "a GGUF model"));   // checked before the download
             return new Fetched(spec, null, pulled(m, spec, hub, err, terminal));
         }
@@ -121,7 +121,7 @@ final class Models {
     private static Map<String, Path> pulled(ModelSet m, String header, FornaxHub hub, PrintStream err, boolean terminal) throws IOException {
         ModelStatus status = hub.status(m);
         if (status.available()) return status.paths();
-        err.println("[fornax] downloading " + header);
+        err.println("[fornax] downloading " + Fmt.name(header));
         Pull.notes(m, err);
         return hub.pull(m, new PullLine(err, terminal));
     }

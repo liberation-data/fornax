@@ -13,6 +13,14 @@ typedef int (*fornax_llama_token_cb)(const char * piece, void * user);
 
 const char * fornax_llama_last_error(void);
 
+// The int calls return 0, or an error code with fornax_llama_last_error saying why. Most codes are described with the
+// calls that return them; one applies to every call that computes:
+// 17: a computation in this call failed part-way (an exception left a compute, a copy or a wait, a compute failed, or a
+//     Metal command buffer did: native/fornax_failed.h), whatever else went wrong. What it computed isn't used, and
+//     every later call of the model fails with 17 too, at once, until it is loaded again. The Metal count is the
+//     library's, so with two models in one process a failure in one may fail a call of the other made at the same time
+//     (towards refusing). fornax_llama_batch_step fails every busy request with it.
+
 // n_gpu_layers: -1 = all. n_ctx: 0 = model default.
 fornax_llama * fornax_llama_create(const char * model_path, int n_gpu_layers, int n_ctx);
 
@@ -144,15 +152,23 @@ int fornax_llama_batch_add_raw(fornax_llama * h, const char * prompt, int max_to
 // Ends a request at the next step, with what it has generated.
 void fornax_llama_batch_cancel(fornax_llama * h, int seq);
 // One step for every busy slot. Returns how many are still busy, or minus an error code when the decode failed
-// (the requests in that batch have each had on_done with the error).
+// (the requests in that batch have each had on_done with the error), -17 when a computation failed part-way in the step
+// (every busy request has had on_done with 17), as in every step after that one, or -7 when the step threw for another
+// reason (every busy request has had on_done with 7, and the model goes on).
 int fornax_llama_batch_step(fornax_llama * h, fornax_llama_piece_cb on_piece, fornax_llama_done_cb on_done, void * user);
 
 // An estimate of the KV cache n_ctx tokens of context take (F16 keys and values, every layer), from the GGUF's header
 // alone: no weights are loaded. -1 when the file can't be read.
 int64_t fornax_llama_kv_bytes(const char * model_path, int n_ctx);
 
+// Whether a computation in this handle failed part-way, when the GPU may still be at work on its memory. From then on every
+// call on it fails with 17, before anything else. destroy frees it still, unless that free fails part-way too.
+int fornax_llama_failed(fornax_llama * h);
+
 void fornax_llama_free(void * p);
-void fornax_llama_destroy(fornax_llama * h);
+// Frees the handle: 0. If it failed, earlier or in this (a wait of its own may fail, another model having lost the device),
+// returns 17, and what it holds is kept until the process ends.
+int fornax_llama_destroy(fornax_llama * h);
 
 #ifdef __cplusplus
 }

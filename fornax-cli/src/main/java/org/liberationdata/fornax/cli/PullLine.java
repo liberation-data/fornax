@@ -63,7 +63,7 @@ final class PullLine implements PullListener {
     }
 
     private static String label(PullProgress p) {
-        String name = p.part().primary().fileName();
+        String name = Fmt.name(p.part().primary().fileName());
         if (name.length() > 48) name = "..." + name.substring(name.length() - 45);
         return (p.count() > 1 ? "[" + (p.index() + 1) + "/" + p.count() + "] " : "") + name;
     }

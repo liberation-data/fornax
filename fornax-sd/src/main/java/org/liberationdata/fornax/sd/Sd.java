@@ -19,6 +19,9 @@ public final class Sd {
 
     private static MethodHandle fn(String name, FunctionDescriptor fd) { return LIB.function(name, fd); }
 
+    /** Whether the library's GPU device was lost: checked before each load and after each generation. */
+    static final LostDevice LOST = LostDevice.bind(LIB);
+
     // status/diagnostics
     static final MethodHandle get_last_error = fn("sd_get_last_error", FunctionDescriptor.of(ADDRESS));
     // options
@@ -100,14 +103,7 @@ public final class Sd {
     public interface LogSink { void log(int level, String text); }
     public interface ProgressSink { void progress(int step, int steps, float seconds); }
 
-    // sd log levels: 0 debug, 1 info, 2 warn, 3 error. Quiet unless FORNAX_VERBOSE is set.
-    private static LogSink logSink = (l, t) -> { if (l >= logThreshold()) System.err.print(t); };
-
-    /** FORNAX_VERBOSE unset: errors only; set: info and up; "debug": everything, including the compiled DGL program. */
-    private static int logThreshold() {
-        String v = System.getenv("FORNAX_VERBOSE");
-        return v == null ? 3 : "debug".equalsIgnoreCase(v) ? 0 : 1;
-    }
+    private static LogSink logSink = EngineLog::print;
     private static ProgressSink progressSink = (s, n, t) -> {};
 
     /** The DiffusionModel or Upscaler call running on this thread, if any: where a sink's exception goes. */

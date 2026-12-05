@@ -73,6 +73,70 @@ class FramesTest {
         }
     }
 
+    /**
+     * Memory that runs out once a big payload is in shared memory, before its frame is made, sends nothing: so the slot
+     * it took is free again, and a one-off file is deleted. Otherwise the slot stays busy for good (nobody will read it
+     * to free it), and a one-off file is left in the shared folder.
+     */
+    @Test
+    void aFrameThatCantBeMadeGivesItsSharedMemoryBack() throws IOException {
+        byte[] big = new byte[64 << 10];
+        try (var w = new Frames.Writer(sender, dir, 1 << 10, "p"); var r = new Frames.Reader(receiver, dir)) {
+            w.afterShared = () -> { throw new OutOfMemoryError("test"); };
+            assertThrows(OutOfMemoryError.class, () -> w.prepare(Frames.CALL, 1, 2, "m", big));
+            w.afterShared = () -> {};
+            for (int i = 0; i < Frames.MAX_SLOTS; i++) w.send(Frames.CALL, 10 + i, 2, "m", big);   // nobody reads: each keeps its slot
+            try (Stream<Path> files = Files.list(dir)) {   // all in slots: the failed frame's slot is free again
+                assertEquals(0, files.filter(p -> p.getFileName().toString().startsWith("px")).count(), "a frame went to a one-off file");
+            }
+            w.afterShared = () -> { throw new OutOfMemoryError("test"); };   // every slot busy: a one-off file
+            assertThrows(OutOfMemoryError.class, () -> w.prepare(Frames.CALL, 20, 2, "m", big));
+            try (Stream<Path> files = Files.list(dir)) {
+                assertEquals(0, files.filter(p -> p.getFileName().toString().startsWith("px")).count(), "the one-off file is gone");
+            }
+            w.afterShared = () -> {};
+            for (int i = 0; i < Frames.MAX_SLOTS; i++) assertArrayEquals(big, r.read().payload());
+        }
+    }
+
+    /** A slot whose file can't be mapped (an interrupt closes the channel as it maps) leaves no file behind. */
+    @Test
+    void aSlotThatCantBeMappedLeavesNoFile() throws IOException {
+        try (var w = new Frames.Writer(sender, dir, 1 << 10, "p")) {
+            Thread.currentThread().interrupt();
+            try { assertThrows(IOException.class, () -> w.prepare(Frames.CALL, 1, 2, "m", new byte[64 << 10])); }
+            finally { Thread.interrupted(); }
+            try (Stream<Path> files = Files.list(dir)) {
+                assertEquals(0, files.filter(p -> p.getFileName().toString().startsWith("p")).count());
+            }
+        }
+    }
+
+    /**
+     * A one-off file being written as the writer closes isn't sent, and is deleted, and close() waits for it: so the
+     * shared folder, deleted after close(), has no file appear in it.
+     */
+    @Test
+    void aOneOffFileBeingWrittenAsTheWriterClosesIsDeleted() throws Exception {
+        byte[] big = new byte[64 << 10];
+        var w = new Frames.Writer(sender, dir, 1 << 10, "p");
+        for (int i = 0; i < Frames.MAX_SLOTS; i++) w.send(Frames.CALL, 10 + i, 2, "m", big);   // nobody reads: each keeps its slot
+        var closer = new Thread(w::close);
+        var closed = new java.util.concurrent.atomic.AtomicLong();
+        w.afterShared = () -> {
+            closer.start();
+            long end = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(4);   // close() waits for this file (5 s at most)
+            while (closer.getState() != Thread.State.TIMED_WAITING && System.nanoTime() < end) Thread.onSpinWait();
+            assertEquals(Thread.State.TIMED_WAITING, closer.getState(), "close() waits for the file being written");
+        };
+        assertThrows(IOException.class, () -> w.prepare(Frames.CALL, 20, 2, "m", big));
+        closer.join(10_000);
+        assertFalse(closer.isAlive());
+        try (Stream<Path> files = Files.list(dir)) {
+            assertEquals(0, files.filter(p -> p.getFileName().toString().startsWith("p")).count(), "no slot or one-off file is left");
+        }
+    }
+
     @Test
     void aTruncatedHeader() throws IOException {
         send(new byte[]{0, 0, 0});
@@ -105,5 +169,12 @@ class FramesTest {
         assertThrows(UncheckedIOException.class, () -> new Wire.In(b).bytes());
         assertThrows(UncheckedIOException.class, () -> new Wire.In(new byte[]{0, 0, 0, 5, 'a'}).string());
         assertNull(new Wire.In(new Wire.Out().bytes(null).toBytes()).bytes());
+    }
+
+    /** A pool must know it for what it is when the model is in a worker. */
+    @Test void aFailedModelsExceptionCrossesAsItself() {
+        RuntimeException e = Frames.decodeError(Frames.encodeError(new ModelFailedException("gone")));
+        assertInstanceOf(ModelFailedException.class, e);
+        assertEquals("gone", e.getMessage());
     }
 }

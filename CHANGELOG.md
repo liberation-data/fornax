@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.5 (2026-12-05)
 
 - `DemucsModel.cancel()` and `close()` stop a separation within the segment being computed on the CPU and on Metal,
   through ggml's abort callback, instead of after it: a segment takes seconds (#314). On Vulkan and HIP it still stops
@@ -48,6 +48,68 @@
   fornax-core, with a reader per OS (Linux, macOS) and per kind of GPU (amdgpu's counters, or a GPU that has the
   system's memory), each saying how far its free figure can be trusted. Fornax Studio's GPU meter and fornax-bench's
   peak GPU memory and machine description read through it, in place of their own copies; what they report is the same.
+- An `HF_ENDPOINT` that can't be used is refused with what is wrong with it: no host, or an `@` after the host (percent-encode
+  a `/`, `?` or `#` in the password). The message still doesn't repeat the value.
+- A worker answers pings while it copies a big call in, so a copy that takes longer than the heartbeat's timeout no longer
+  gets the worker killed. What it copies in, it acts on in the order it was sent.
+- A call to a worker is copied on its caller's thread, so a worker's pings, and cancels of other calls, go out however
+  long a big call's copy takes, and a worker that has stopped is killed meanwhile. A cancel that comes while its call is
+  still being copied goes after it.
+- `Worker.Options` refuses a heartbeat that isn't shorter than its timeout, or isn't longer than 0: with one, a worker
+  could be killed between two pings. A timeout too long to count in nanoseconds is taken as never; it used to stop the
+  heartbeat. A cancel that can't be sent to a worker (for want of memory) is logged as a warning: its call runs to its end.
+- A big call or answer between Fornax and a worker that fails before it is sent (the memory runs out, say) gives back the
+  shared memory it took. A shared-memory slot used to stay taken for good, and a temporary file be left behind.
+- The error a failed model gives is a `ModelFailedException`, an `IllegalStateException` as before. `LlamaModel`, `TtsModel`,
+  `WhisperModel`, `DemucsModel`, `AceStepModel` and `Yue2Model` are `FailableModel`s: `failed()` says whether one has
+  failed, `failure()` with what, and `keepsMemory()` whether its close kept its memory (only when the close itself failed
+  part-way, as on a lost device; otherwise close frees a failed model as any other). `ModelPool`, and so `fornax server`,
+  closes a failed model and loads it anew on the next `acquire`. Memory a close kept counts against the budget until the
+  process ends, and a key that kept it twice, or too much kept in all, is refused. Once a failure says the device was
+  lost, the pool loads nothing more: each `acquire` that would load says so, with the backend's message. The server
+  answers these 503 `model_failed`, with `x-should-retry: false`. An isolated model's worker is ended, and the next call
+  loads the model in a new one; a device lost in a worker, on a call or a load, is the worker's, and doesn't stop loads in
+  yours. A worker whose other models are still busy is retired: every new call, the failed model's too, goes to a new
+  worker at once, and the old one ends when its calls have returned, so models whose calls never pause can't keep a
+  failed one refused.
+- `NativeLibrary.optionalFunction(symbol, descriptor)` binds a function as `function` does, but gives an empty
+  `Optional` when the library hasn't the symbol, instead of throwing `UnsatisfiedLinkError`: for a symbol only some builds
+  or versions of a library export. fornax-sd uses it to read `fornax_compute_lost` from a libstable-diffusion that has it.
+
+### Security
+
+These close the findings in the advisories published with this release. Each line names its advisory. Published with
+them, late: GHSA-x7hg-9j8m-hgxq, for a fix already in 0.3.3 (after running out of GPU memory for a computation, the next
+call could end the process).
+
+- A model whose computation failed part-way refuses every later call with an error until it is loaded again, so none of
+  the failed call's work goes into a later call of its own. A Vulkan device that fails is waited for and its unfinished
+  work dropped; one that is lost refuses every model on it until the application restarts. Image and video models
+  (`DiffusionModel`) return no image or video from a lost device, and refuse every later run and load until a restart.
+  On a Mac, a language, speech, transcription, stem-separation or music model's GPU failure fails the call it happened
+  in. Image and video models on a Mac don't do this yet: a GPU failure there isn't yet reported as a failed call.
+  (GHSA-pr8x-4mqq-4v2p)
+- A model file whose tensor sizes can't be represented is refused with an error when it's opened. A language model file
+  refused at load no longer leaves memory behind. (GHSA-hjw7-xw7v-975x)
+- Chatterbox speech refuses a backbone with no start-of-speech token, at load, with an error; and multilingual speech
+  whose backbone and mmproj don't match fails each request with an error. (GHSA-hjw7-xw7v-975x)
+- ACE-Step and YuE2: a graph, a cache or a model's weights that don't fit in memory fail that call with an error; the
+  process goes on. A load that fails frees what it made, so a retry doesn't add to it. (GHSA-8364-2vxf-8hjp)
+- The engines' log lines, and what ACE-Step and YuE2's loggers print, show a character that isn't printable text as `?`,
+  with `FORNAX_VERBOSE` set too; a line's later lines are indented. (GHSA-rc8m-8hrp-wghr)
+- What ACE-Step, YuE2 and the stems engine print on stderr themselves, file paths among it, is shown as their log lines
+  are: a character that isn't printable text is shown as `?`. (GHSA-rc8m-8hrp-wghr)
+- The `fornax` commands print names and messages that come from a Hub, a model file or a server with what a terminal or a
+  shell would act on replaced, in the commands they suggest too. A Hub listing leaves out a file whose name has a
+  control character, and a Hub answer whose commit isn't one is refused. (GHSA-rc8m-8hrp-wghr)
+- `fornax server` and Fornax Studio's server turn their core dumps off as they start, on Linux and macOS, as isolation
+  workers do. `FORNAX_CORE_DUMPS=on` leaves the limit as it is, for debugging an engine. (GHSA-86w6-cj23-f228)
+- `Json.parse` refuses JSON nested more than 128 deep (`Json.MAX_DEPTH`, the limit `fornax server` already had for a
+  request body) with an `IllegalArgumentException`, instead of running the thread out of stack; so does Fornax
+  Studio's server, which answers such a request 400 and shows such an answer to a JSON schema as text. A `LlamaModel`
+  chat request it parses to check the schema (one that names `properties` or a `pattern`, or has a `\u` escape) is held
+  to the same 128, with an `IllegalArgumentException` before the engine; llama.cpp refuses a schema nested deeper with
+  an error itself. (GHSA-mc85-gjvh-crm5)
 
 ## 0.3.4 (2026-12-04)
 

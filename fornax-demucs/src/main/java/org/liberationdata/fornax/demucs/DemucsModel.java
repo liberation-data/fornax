@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.demucs;
 
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.FailableModel;
 import org.liberationdata.fornax.HfCache;
 import org.liberationdata.fornax.Json;
 import org.liberationdata.fornax.SingleModelEngine;
@@ -35,7 +36,7 @@ import java.util.concurrent.CompletableFuture;
  * {@link CompletableFuture}, so a virtual thread awaiting it doesn't pin its carrier. {@link #cancel()} and
  * {@link #close()} are safe from any thread.
  */
-public final class DemucsModel implements AutoCloseable {
+public final class DemucsModel implements FailableModel {
     /**
      * Stem separation weights on Hugging Face that Fornax knows by name: stems.cpp's conversions of Meta's demucs
      * checkpoints (MIT, code and weights). Fetch one with the {@code hf download} command that {@link #path()} prints
@@ -172,6 +173,13 @@ public final class DemucsModel implements AutoCloseable {
      * A call that hasn't started isn't affected: cancel its future instead.
      */
     public void cancel() { engine.cancel(); }
+
+    /** Whether a computation in this model failed part-way, so that every call throws ModelFailedException. */
+    @Override public boolean failed() { return engine.failed(); }
+
+    @Override public String failure() { return engine.failure(); }
+
+    @Override public boolean keepsMemory() { return engine.keepsMemory(); }
 
     /**
      * fornax_demucs_run's request, once the audio is known to have samples. Any negative overlap is the model's own, as

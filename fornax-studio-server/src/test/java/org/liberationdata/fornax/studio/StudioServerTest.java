@@ -390,6 +390,23 @@ class StudioServerTest {
         assertEquals(0xffffff, out.getRGB(16 + 51 + 8 + 25, 189 + 25) & 0xffffff);
     }
 
+    /** A body nested a million deep is a 400 that says why, on every route that reads one, not a StackOverflowError. */
+    @Test void aDeeplyNestedBodyIsA400() throws Exception {
+        for (String path : List.of("/api/chat", "/api/chat/tools", "/api/inspect", "/api/image", "/api/song", "/api/models/load")) {
+            var r = call("POST", path, "{\"model\": " + "[".repeat(1_000_000));
+            assertEquals(400, r.statusCode(), path + ": " + r.body());
+            assertTrue(r.body().contains("nested more than 128 levels deep"), path + ": " + r.body());
+        }
+    }
+
+    /** A model's answer to a schema nested past the parser's limit is shown as text, unparsed, as a cut-off one is. */
+    @Test void aDeeplyNestedAnswerToASchemaIsNotJson() {
+        assertEquals(Map.of("a", 1L), StudioServer.jsonOrNull("{\"a\": 1}"));
+        assertNull(StudioServer.jsonOrNull("{\"a\": [1, 2"));
+        assertNull(StudioServer.jsonOrNull("[".repeat(129) + "]".repeat(129)));
+        assertNull(StudioServer.jsonOrNull("{\"a\":".repeat(1_000_000)));
+    }
+
     @Test void aReferenceThatIsNoImageOrTooLargeIsRefusedAndABlankOneIsNone() throws Exception {
         var text = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"image\": \"data:text/plain;base64,"
                 + Base64.getEncoder().encodeToString("hello".getBytes()) + "\"}");
@@ -940,6 +957,11 @@ class StudioServerTest {
                 + "\"image\": \"" + pngDataUrl(8, 8) + "\"}");
         assertEquals(400, array.statusCode());
         assertTrue(array.body().contains("JSON object"), array.body());
+        // Nor is text nested past the parser's limit, in a body that isn't.
+        var deep = call("POST", "/api/inspect", "{\"model\": \"vision:qwen3-vl-4b\", \"prompt\": \"x\", \"schema\": \""
+                + "[".repeat(1_000_000) + "\", \"image\": \"" + pngDataUrl(8, 8) + "\"}");
+        assertEquals(400, deep.statusCode(), deep.body());
+        assertTrue(deep.body().contains("nested more than 128 levels deep"), deep.body());
     }
 
     @Test void anOcrModelReadsThenAnotherFillsTheSchema() throws Exception {

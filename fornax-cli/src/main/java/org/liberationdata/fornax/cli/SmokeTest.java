@@ -61,7 +61,7 @@ final class SmokeTest {
     private static int llm(Path gguf, Args a, PrintStream out) {
         String prompt = a.option("prompt", "List three colours of a kiln's fire, one per line.");
         Options o = new Options(a.intOption("max-tokens", 512), 0f, 1f, 0f, 1);
-        out.printf("Model     %s (%s)%n", gguf, Fmt.bytes(gguf.toFile().length()));
+        out.printf("Model     %s (%s)%n", Fmt.name(gguf.toString()), Fmt.bytes(gguf.toFile().length()));
         long t0 = System.nanoTime();
         try (var model = new LlamaModel(gguf.toString(), a.intOption("gpu-layers", -1), a.intOption("ctx", 4096))) {
             double load = secs(t0);

@@ -822,9 +822,10 @@ public final class FornaxHub {
 
         /**
          * The Hub (default {@code HF_ENDPOINT}, else https://huggingface.co): a mirror, or a test server. Its user name
-         * and password are dropped ({@link RepoIndex#endpoint(URI)}). One that isn't usable (no host) doesn't stop the
-         * hub being built, or serving what is on disk: each use of the Hub (a listing, a HEAD or a download) throws
-         * {@link IllegalArgumentException} with a message that doesn't repeat it, as for an unusable HF_ENDPOINT.
+         * and password are dropped ({@link RepoIndex#endpoint(URI)}). One that isn't usable (no host, or an {@code @}
+         * after it) doesn't stop the hub being built, or serving what is on disk: each use of the Hub (a listing, a HEAD
+         * or a download) throws {@link IllegalArgumentException} with a message that doesn't repeat it, as for an
+         * unusable HF_ENDPOINT.
          */
         public Builder endpoint(URI endpoint) { this.endpoint = endpoint; return this; }
 

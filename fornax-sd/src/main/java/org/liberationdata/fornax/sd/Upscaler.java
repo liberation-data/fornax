@@ -48,6 +48,7 @@ public final class Upscaler implements AutoCloseable {
     public Upscaler(Path model, int tileSize) {
         if (tileSize < 1) throw new IllegalArgumentException("tileSize must be at least 1, was " + tileSize);
         try (Arena tmp = Arena.ofConfined()) {
+            Sd.LOST.check();   // a library whose device was lost loads nothing more
             MemorySegment opt = (MemorySegment) Sd.upscaler_opt_create.invokeExact();
             try {
                 DiffusionModel.applyAll(opt, Map.of("model_path", model.toAbsolutePath().toString(), "tile_size", tileSize), tmp);
@@ -75,6 +76,9 @@ public final class Upscaler implements AutoCloseable {
     /**
      * Enlarges {@code image} by {@code factor}, which must be a power of the model's scale (4 or 16 for a 4x model):
      * the model runs once per power. The engine refuses results over 16384 pixels a side or 64 megapixels.
+     *
+     * @throws IllegalStateException when the GPU device was lost, before or during the run: no image is returned, and
+     *         every later run and load fails the same way until the process restarts
      */
     public BufferedImage upscale(BufferedImage image, int factor) {
         int repeats = repeats(scale, factor);
@@ -93,6 +97,7 @@ public final class Upscaler implements AutoCloseable {
     private BufferedImage upscaleOn(Call call, BufferedImage image, int repeats) {
         Sd.CALL.set(call);  // so a log sink that throws fails this call rather than printing
         try (Arena tmp = Arena.ofConfined()) {
+            Sd.LOST.check();
             MemorySegment tensor = DiffusionModel.toTensor(image, tmp);  // first: if it fails there is no opt to leak
             MemorySegment opt = (MemorySegment) Sd.upscale_opt_create.invokeExact();
             try {
@@ -103,6 +108,7 @@ public final class Upscaler implements AutoCloseable {
                 int status = (int) Sd.upscale.invokeExact(upscaler, opt, out);
                 MemorySegment result = out.get(ADDRESS, 0);
                 try {
+                    Sd.LOST.check();   // the run may have returned 0 with an image of zeros
                     call.rethrow();
                     Sd.check(status, "sd_upscale");
                     return DiffusionModel.fromTensor((MemorySegment) Sd.result_get_image.invokeExact(result, 0L));

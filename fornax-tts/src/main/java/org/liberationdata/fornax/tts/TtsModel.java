@@ -2,7 +2,9 @@ package org.liberationdata.fornax.tts;
 
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.Call;
+import org.liberationdata.fornax.FailableModel;
 import org.liberationdata.fornax.HfCache;
+import org.liberationdata.fornax.ModelFailedException;
 import org.liberationdata.fornax.ModelThread;
 import org.liberationdata.fornax.NativeLibrary;
 import org.liberationdata.fornax.hub.ModelCatalog;
@@ -44,7 +46,7 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
  * {@link CompletableFuture}, so a virtual thread awaiting it doesn't pin its carrier. {@link #cancel()} and
  * {@link #close()} are safe from any thread.
  */
-public final class TtsModel implements AutoCloseable {
+public final class TtsModel implements FailableModel {
     private static final NativeLibrary LIB = NativeLibrary.load("fornax_tts");
     private static final MethodHandle LAST_ERROR = LIB.function("fornax_tts_last_error", FunctionDescriptor.of(ADDRESS));
     private static final MethodHandle CREATE = LIB.function("fornax_tts_create",
@@ -57,7 +59,14 @@ public final class TtsModel implements AutoCloseable {
             ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_FLOAT, JAVA_INT, JAVA_FLOAT, JAVA_INT,
             ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
     private static final MethodHandle FREE = LIB.function("fornax_tts_free", FunctionDescriptor.ofVoid(ADDRESS));
-    private static final MethodHandle DESTROY = LIB.function("fornax_tts_destroy", FunctionDescriptor.ofVoid(ADDRESS));
+    private static final MethodHandle FAILED = LIB.function("fornax_tts_failed", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+    private static final MethodHandle DESTROY = LIB.function("fornax_tts_destroy", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+    /**
+     * The shim's return code for speech whose computation failed part-way, and for every later call of that model: its
+     * audio is dropped, and the model must be closed, which frees it, and loaded again (native/fornax_failed.h). Its close
+     * returns it too when the free itself failed part-way (a lost device): what it holds is kept then.
+     */
+    static final int DEAD = 17;
 
     private static final FunctionDescriptor AUDIO_CB = FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, JAVA_INT, ADDRESS);
     private static final MethodHandle ON_AUDIO;
@@ -153,6 +162,10 @@ public final class TtsModel implements AutoCloseable {
     private final int sampleRate, channels;
     private final List<String> voices;
     private final ModelThread thread;
+    /** What the shim said when a computation in this model failed part-way; null while none has. Set on the model's thread. */
+    private volatile String failure;
+    /** Whether its close kept what it holds. */
+    private volatile boolean kept;
 
     private static final ModelReferences.Engine ENGINE = new ModelReferences.Engine("TtsModel", "text-to-speech models",
             Set.of(ModelSet.Kind.SPEECH), Set.of("gguf"), "a GGUF speech model");
@@ -190,7 +203,12 @@ public final class TtsModel implements AutoCloseable {
         } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
         MemorySegment h = handle;
         thread = new ModelThread(java.nio.file.Path.of(modelPath).getFileName().toString(), () -> {
-            try { DESTROY.invokeExact(h); } catch (Throwable t) { throw new RuntimeException(t); }
+            try {
+                if ((int) DESTROY.invokeExact(h) != DEAD) return;
+                // its free failed part-way (a lost device): what is left is kept until the process ends, and it has failed
+                if (failure == null) failure = error();
+                kept = true;
+            } catch (Throwable t) { throw new RuntimeException(t); }
         });
     }
 
@@ -260,6 +278,18 @@ public final class TtsModel implements AutoCloseable {
         return thread.run(c -> speakOn(c, text, voice, o, onChunk));
     }
 
+    /**
+     * Whether a computation in this model failed part-way, so that every call throws {@link ModelFailedException}. The
+     * native breaker's state, as the model's thread last saw it: another thread can't read the handle, which close may be
+     * freeing.
+     */
+    @Override public boolean failed() { return failure != null; }
+
+    @Override public String failure() { return failure; }
+
+    /** Whether its close kept its memory (17 from fornax_tts_destroy). */
+    @Override public boolean keepsMemory() { return kept; }
+
     private Audio speakOn(Call call, String text, String voice, Options o, Consumer<Audio> onChunk) {
         try (Arena a = Arena.ofConfined()) {
             MemorySegment cb = MemorySegment.NULL;
@@ -275,6 +305,13 @@ public final class TtsModel implements AutoCloseable {
             if (!p.equals(MemorySegment.NULL)) {
                 f = p.reinterpret(nFrames.get(JAVA_LONG, 0) * channels * Float.BYTES).toArray(JAVA_FLOAT);
                 FREE.invokeExact(p);
+            }
+            // a failed computation first: a consumer's exception mustn't hide that the model can't be used any more. The
+            // handle is open (this is the model's thread), so the breaker itself can be asked.
+            if (rc == DEAD || rc != 0 && (int) FAILED.invokeExact(handle) != 0) {
+                String message = error();
+                if (failure == null) failure = message;
+                throw new ModelFailedException("the model failed (rc=" + rc + "): " + message);
             }
             call.rethrow();
             if (rc != 0) throw new IllegalStateException("tts failed (rc=" + rc + "): " + error());

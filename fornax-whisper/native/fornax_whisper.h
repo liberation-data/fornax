@@ -57,7 +57,9 @@ typedef struct fornax_whisper_params {
 // Returns the number of fields.
 int32_t fornax_whisper_params_layout(int64_t * size, int64_t * offsets, int32_t n);
 
-// Transcribes 16 kHz mono float PCM. Returns 0 on success, -101 for an unknown language.
+// Transcribes 16 kHz mono float PCM. Returns 0 on success, -101 for an unknown language, -104 when its computation failed
+// part-way (fornax_failed.h), whatever else went wrong: the transcription is dropped, and every later call fails so at
+// once, until the model is loaded again. -105 when it threw for another reason: that call alone fails.
 int32_t fornax_whisper_transcribe(fornax_whisper * h, const float * pcm, int32_t n_samples, const fornax_whisper_params * params,
                                 fornax_whisper_progress_cb progress, fornax_whisper_segment_cb segment, void * user);
 
@@ -88,7 +90,9 @@ int64_t fornax_whisper_vad_segment_t1(fornax_whisper * h, int32_t segment);
 const char * fornax_whisper_token(fornax_whisper * h, int32_t segment, int32_t token, int32_t * special, float * p,
                                 int64_t * t0, int64_t * t1, int64_t * t_dtw);
 
-void fornax_whisper_destroy(fornax_whisper * h);
+// Frees the handle: 0. If it failed, earlier or in this (a wait of its own may fail, another model having lost the device),
+// returns -104, and what it holds is kept until the process ends.
+int32_t fornax_whisper_destroy(fornax_whisper * h);
 
 #ifdef __cplusplus
 }

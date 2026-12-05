@@ -8,6 +8,27 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class FmtTest {
     @Test
+    void whatATerminalWouldActOnIsNotPrinted() {
+        assertEquals("a?[2Jb", Fmt.name("a\u001b[2Jb"));
+        assertEquals("a?b?c", Fmt.name("a\nb\rc"));
+        for (char c : new char[]{0, 8, 0x7f, 0x85, 0x9b, 0x61c, 0x200e, 0x202e, 0x2028, 0x2069})
+            assertEquals("a?b", Fmt.name("a" + c + "b"), "U+" + Integer.toHexString(c));
+        assertEquals("Größe 模型 \ud83d\ude42.gguf", Fmt.name("Größe 模型 \ud83d\ude42.gguf"));
+        assertEquals("a?[2J\n\tb", Fmt.message("a\u001b[2J\n\tb"));
+        assertEquals("null", Fmt.message(null));
+        // a later line is indented, so none passes for a line of fornax's own; one that is already stays as it is
+        assertEquals("a:\n  b\n\tc\n\nd".replace("\nd", "\n  d"), Fmt.message("a:\n  b\n\tc\n\nd"));
+        assertEquals("a\n  fornax: done\n   x\n", Fmt.message("a\nfornax: done\n x\n"));
+    }
+
+    @Test
+    void onlyANameNoShellReadsIsShownInACommand() {
+        for (String s : new String[]{"tiny-Q8_0.gguf", "sub/dir/Tiny+1.0@2.gguf", ".hidden"}) assertTrue(Fmt.plain(s), s);
+        for (String s : new String[]{"", "-rf", "--force", "@x", "a b", "a;b", "$(x)", "`x`", "a|b", "a&b", "a'b", "a\"b", "a\\b", "a\nb", "a%b",
+                "a^b", "a*b", "~x", "a>b", "a!b", "a#b", "é", "a=b", "a,b"}) assertFalse(Fmt.plain(s), s);
+    }
+
+    @Test
     void sizesAndTimes() {
         assertEquals("270 B", Fmt.bytes(270));
         assertEquals("6 kB", Fmt.bytes(6236));

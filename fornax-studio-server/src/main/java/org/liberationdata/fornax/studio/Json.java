@@ -13,6 +13,10 @@ import java.util.Map;
 final class Json {
     private Json() {}
 
+    /**
+     * Parses a JSON document. Throws IllegalArgumentException on malformed input, and on arrays and objects nested more
+     * than {@link org.liberationdata.fornax.Json#MAX_DEPTH} deep, as fornax-core's parser does.
+     */
     static Object parse(String s) {
         var p = new Parser(s);
         p.ws();
@@ -127,7 +131,7 @@ final class Json {
 
     private static final class Parser {
         final String s;
-        int i;
+        int i, depth;
 
         Parser(String s) { this.s = s; }
 
@@ -138,9 +142,11 @@ final class Json {
         Object value() {
             if (i >= s.length()) throw fail("unexpected end");
             char c = s.charAt(i);
+            if ((c == '{' || c == '[') && depth == org.liberationdata.fornax.Json.MAX_DEPTH)
+                throw fail("nested more than " + org.liberationdata.fornax.Json.MAX_DEPTH + " levels deep");
             return switch (c) {
-                case '{' -> object();
-                case '[' -> array();
+                case '{' -> { depth++; try { yield object(); } finally { depth--; } }
+                case '[' -> { depth++; try { yield array(); } finally { depth--; } }
                 case '"' -> string();
                 case 't' -> literal("true", Boolean.TRUE);
                 case 'f' -> literal("false", Boolean.FALSE);

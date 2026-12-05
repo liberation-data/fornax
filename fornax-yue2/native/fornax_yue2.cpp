@@ -1,6 +1,9 @@
 // yue2.cpp's header-only pipeline as a Fornax single-model engine (native/fornax_engine.h; keys in fornax_yue2.h).
 #include "fornax_yue2.h"
 #include "fornax_engine_support.h"
+#include "fornax_log.h"
+#include "ggml.h"
+#include "fornax_failed.h"
 
 #include "pipeline.h"
 #include "request.h"
@@ -18,6 +21,7 @@ struct fornax_yue2 {
     Yue2Pipeline pipeline;
     std::string  model_path, vae_path;  // owned: the pipeline and store key off these
     std::atomic<bool> cancel{false};
+    fornax_failed::breaker failed;  // open once a run failed part-way: every later one is refused (fornax_failed.h)
 };
 
 namespace {
@@ -29,8 +33,19 @@ extern "C" {
 const char * fornax_yue2_last_error(void) { return error().c_str(); }
 
 void * fornax_yue2_open(const char * config_json) {
+    if (const char * why = fornax_failed::load_scope::refusal()) { fail(why, 0); return nullptr; }
+    fornax_failed::load_scope loading;
     Json c(config_json);
     if (!c.ok()) { fail("the config isn't a JSON object", 0); return nullptr; }
+    // ggml's log (a GGUF's errors among it), all of it as ggml's own logger prints it, made printable (fornax_log.h).
+    // The engine's own lines go to stderr, made printable too (native/fornax_stderr.h, which build.sh forces in). Once per
+    // process: yue2.cpp's logger, set when its backend is first set up, sends each line on to this one, and setting this
+    // one again would put it in that logger's place.
+    static const bool logged = [] {
+        ggml_log_set([](ggml_log_level, const char * text, void *) { fornax_log::print(text); }, nullptr);
+        return true;
+    }();
+    (void) logged;
     auto * h       = new fornax_yue2();
     h->model_path  = c.str("model");
     h->vae_path    = c.str("vae");
@@ -54,8 +69,12 @@ int fornax_yue2_run(void * handle, const char * request_json, const fornax_engin
                     fornax_engine_progress_cb, void *) {
     auto * h = static_cast<fornax_yue2 *>(handle);
     clear_output(out);
-    // noexcept: what isn't caught here ends the process, as it did before any of it was
-    const int rc = [&]() noexcept -> int {
+    // A computation that fails part-way fails the run and every later one (FORNAX_ENGINE_DEAD, fornax_failed.h), whatever
+    // it returns; any other exception fails the run alone (1).
+    // Every graph of the LM, the NAR stage and the VAE is waited for as it is computed (ggml_backend_sched_graph_compute, or
+    // ggml_backend_graph_compute for a static graph), so the last one has been when the run returns. The two failures it
+    // catches itself are found before anything computes, and are the request's alone.
+    const int rc = fornax_failed::guarded_compute(h->failed, FORNAX_ENGINE_DEAD, 1, fail, [&]() -> int {
     try {
     Yue2Request r;
     request_init(&r);
@@ -81,9 +100,9 @@ int fornax_yue2_run(void * handle, const char * request_json, const fornax_engin
     } catch (const lm_context_full & e) {
         return fail(e.what(), 6);  // a prompt or a song too long for the LM's context, found before it computes
     } catch (const engine_failed & e) {
-        return fail(e.what(), 9);  // a model file that isn't what it should be, found as it loads
+        return fail(e.what(), 9);  // a model file that isn't what it should be, or memory that can't be had: nothing computing
     }
-    }();
+    });
     if (rc != 0) drop_output(out);
     return rc;
 }
@@ -92,12 +111,17 @@ void fornax_yue2_cancel(void * h, int on) { if (h) static_cast<fornax_yue2 *>(h)
 
 void fornax_yue2_free(void * p) { free(p); }
 
-void fornax_yue2_close(void * handle) {
+int fornax_yue2_close(void * handle) {
     auto * h = static_cast<fornax_yue2 *>(handle);
-    if (!h) return;
-    pipeline_free(&h->pipeline);
-    store_free(h->store);
+    if (!h) return 0;
+    // A failed model is freed too, unless its free fails part-way (fornax_failed.h's guarded_close).
+    if (!fornax_failed::guarded_close(h->failed, [&] {
+            pipeline_free(&h->pipeline);
+            store_free(h->store);
+        }))
+        return fail(fornax_failed::KEPT, FORNAX_ENGINE_DEAD);
     delete h;
+    return 0;
 }
 
 }  // extern "C"

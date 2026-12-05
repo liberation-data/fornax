@@ -162,8 +162,9 @@ public final class Schemas {
 
     /**
      * How deep a request's JSON can nest. llama.cpp refuses a schema nested more than 128 levels itself, and cleanly;
-     * this is well above that, so it refuses no schema llama.cpp would take, and low enough that parsing the request,
-     * here or in the engine, can't overflow a stack.
+     * this is well above that, so it refuses no schema llama.cpp would take, and low enough that parsing the request
+     * in the engine can't overflow a stack. A request {@link #requireBuildableJson} parses to check is held to
+     * {@link org.liberationdata.fornax.Json#MAX_DEPTH}, the parser's own limit, instead.
      */
     public static final int MAX_DEPTH = 256;
 
@@ -171,12 +172,15 @@ public final class Schemas {
      * requireBuildable on a request's json_schema and tools, the parts the engine makes grammars of, parsing its JSON
      * text only if it could hold what is limited: if it names "properties" or "pattern", or escapes a character, as
      * {@code "propert\\u0069es"} could. First, without parsing, it refuses JSON nested more than {@link #MAX_DEPTH}
-     * levels; what names the request in that message.
+     * levels, or more than {@link org.liberationdata.fornax.Json#MAX_DEPTH} when it is to be parsed; what names the
+     * request in that message.
      */
     static void requireBuildableJson(String json, String what) {
-        if (depth(json) > MAX_DEPTH)
-            throw new IllegalArgumentException(what + " is nested more than " + MAX_DEPTH + " levels deep");
-        if ((json.contains("\"properties\"") || json.contains("\"pattern\"") || json.contains("\\u")) && Json.parse(json) instanceof Map<?, ?> req) {
+        int depth = depth(json);
+        boolean parse = json.contains("\"properties\"") || json.contains("\"pattern\"") || json.contains("\\u");
+        int most = parse ? org.liberationdata.fornax.Json.MAX_DEPTH : MAX_DEPTH;
+        if (depth > most) throw new IllegalArgumentException(what + " is nested more than " + most + " levels deep");
+        if (parse && Json.parse(json) instanceof Map<?, ?> req) {
             requireBuildable(req.get("json_schema"), "json_schema");
             requireBuildable(req.get("tools"), "tools");
         }

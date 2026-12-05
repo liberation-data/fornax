@@ -76,7 +76,7 @@ final class Pull {
             return 0;
         }
         ModelRef ref = ModelRef.tryParse(target).orElseThrow(() -> new UsageException(ModelRef.urlHint(target)
-                .map(r -> "a URL isn't a model reference: use fornax pull " + r)
+                .map(r -> "a URL isn't a model reference: " + (Fmt.plain(r.replace(':', '/')) ? "use fornax pull " + r : "give org/name[@REV][:TAG]"))
                 .orElse("not an alias or an org/name repo: " + target + "\n  aliases: " + Models.aliases())));
         if (ref.revision() != null && a.options().containsKey("revision"))
             throw new UsageException("give the revision once: " + ref.repo() + "@REV or --revision REV");
@@ -91,14 +91,14 @@ final class Pull {
             if (files.isEmpty()) return 0;
         }
         pull(adHoc(target, repo, revision, files));
-        out.println(repo + " @ " + info.commit().substring(0, Math.min(12, info.commit().length())) + " in " + hub.cacheRoot());
+        out.println(repo + " @ " + Fmt.name(info.commit().substring(0, Math.min(12, info.commit().length()))) + " in " + hub.cacheRoot());
         var models = GgufFiles.models(files.stream().map(RepoFile::path).toList());
         if (models.size() == 1) {
             String file = models.keySet().iterator().next();
             String name = ModelCatalog.all().stream()
                     .filter(m -> m.kind() == Kind.CHAT && m.parts().get(0).uses(repo, file))
-                    .map(ModelSet::id).findFirst().orElse(repo + ":" + file);
-            out.println("Try it: fornax chat " + name);
+                    .map(ModelSet::id).findFirst().orElse(Fmt.plain(file) ? repo + ":" + file : null);
+            if (name != null) out.println("Try it: fornax chat " + name);
         }
         return 0;
     }
@@ -155,10 +155,10 @@ final class Pull {
                 hits = List.of(p);
             } else {
                 hits = paths.stream().filter(x -> GgufFiles.name(x).equals(p)).toList();
-                if (hits.size() > 1) throw new Main.Failure(p + " is ambiguous in " + info.repo() + ":\n  " + String.join("\n  ", hits));
+                if (hits.size() > 1) throw new Main.Failure(p + " is ambiguous in " + info.repo() + ":\n  " + String.join("\n  ", hits.stream().map(Fmt::name).toList()));
             }
             if (hits.isEmpty()) throw new Main.Failure("No file " + p + " in " + info.repo() + " at " + info.commit()
-                    + (models.isEmpty() ? "" : ". GGUF models there:\n  " + String.join("\n  ", models.keySet())));
+                    + (models.isEmpty() ? "" : ". GGUF models there:\n  " + String.join("\n  ", models.keySet().stream().map(Fmt::name).toList())));
             for (String h : hits) {
                 var split = models.values().stream().filter(parts -> parts.size() > 1 && parts.contains(h)).findFirst();
                 if (split.isPresent()) chosen.addAll(split.get()); else chosen.add(h);
@@ -172,9 +172,9 @@ final class Pull {
         Map<String, List<String>> models = GgufFiles.models(info.files().stream().map(RepoFile::path).toList());
         if (models.isEmpty()) {
             out.println(info.repo() + " has no GGUF files. Name the files to download. It has:");
-            info.files().stream().limit(60).forEach(f -> out.printf("  %-60s %10s%n", f.path(), Fmt.bytes(f.size())));
+            info.files().stream().limit(60).forEach(f -> out.printf("  %-60s %10s%n", Fmt.name(f.path()), Fmt.bytes(f.size())));
             if (info.files().size() > 60) out.println("  ... and " + (info.files().size() - 60) + " more");
-            out.println("e.g. fornax pull " + info.repo() + " " + (info.files().isEmpty() ? "FILE" : info.files().get(0).path()));
+            out.println("e.g. fornax pull " + info.repo() + " " + info.files().stream().map(RepoFile::path).filter(Fmt::plain).findFirst().orElse("FILE"));
             return List.of();
         }
         List<String> keys = List.copyOf(models.keySet());
@@ -182,10 +182,11 @@ final class Pull {
         for (int i = 0; i < keys.size(); i++) {
             long size = models.get(keys.get(i)).stream().mapToLong(p -> info.file(p).orElseThrow().size()).sum();
             int parts = models.get(keys.get(i)).size();
-            out.printf("  %3d  %-60s %10s%s%n", i + 1, keys.get(i), Fmt.bytes(size), parts > 1 ? "  (" + parts + " parts)" : "");
+            out.printf("  %3d  %-60s %10s%s%n", i + 1, Fmt.name(keys.get(i)), Fmt.bytes(size), parts > 1 ? "  (" + parts + " parts)" : "");
         }
         if (!interactive) {
-            String example = keys.stream().filter(k -> k.contains("Q4_K_M")).findFirst().orElse(keys.get(0));
+            List<String> plain = keys.stream().filter(Fmt::plain).toList();
+            String example = plain.stream().filter(k -> k.contains("Q4_K_M")).findFirst().orElse(plain.isEmpty() ? "FILE" : plain.get(0));
             out.println("Pick one, e.g.: fornax pull " + info.repo() + ":" + example);
             return List.of();
         }

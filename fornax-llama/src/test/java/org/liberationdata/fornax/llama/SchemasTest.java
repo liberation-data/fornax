@@ -96,7 +96,11 @@ class SchemasTest {
     }
 
     @Test void aRequestNestedTooDeeplyIsRefusedWithoutParsingIt() {
-        Schemas.requireBuildableJson("{\"json_schema\": " + nested(100) + "}", "x");   // 201 levels: llama.cpp's to judge
+        Schemas.requireBuildableJson("{\"json_schema\": " + nested(63) + "}", "x");   // 128 levels: llama.cpp's to judge
+        // a level more, a schema to parse and check is past the parser's limit (Json.MAX_DEPTH), short of Schemas.MAX_DEPTH
+        var parsed = assertThrows(IllegalArgumentException.class, () -> Schemas.requireBuildableJson("{\"json_schema\": " + nested(64) + "}", "the request"));
+        assertEquals("the request is nested more than 128 levels deep", parsed.getMessage());
+        Schemas.requireBuildableJson("[".repeat(200) + "]".repeat(200), "x");   // nothing to parse: up to Schemas.MAX_DEPTH
         String deep = "[".repeat(100_000) + "]".repeat(100_000);   // would overflow a recursive parser
         var e = assertThrows(IllegalArgumentException.class, () -> Schemas.requireBuildableJson(deep, "the request"));
         assertEquals("the request is nested more than " + Schemas.MAX_DEPTH + " levels deep", e.getMessage());

@@ -446,7 +446,7 @@ class PullsTest {
         }
     }
 
-    /** An HF_ENDPOINT that isn't a URL doesn't stop the studio's server from starting, or listing what is on disk. */
+    /** An HF_ENDPOINT that can't be used doesn't stop the studio's server from starting, or listing what is on disk. */
     @Test void theStudioStartsWithAnUnusableHfEndpoint() throws Exception {
         Path folder = Files.createDirectories(dir.resolve("models"));
         ModelSet onDisk = org.liberationdata.fornax.hub.ModelCatalog.all().getFirst();
@@ -471,7 +471,7 @@ class PullsTest {
         assertEquals("PRESENT", models.stream().filter(m -> m.get("id").equals(onDisk.id())).findFirst().orElseThrow().get("state"), catalogue);
         assertTrue(models.stream().filter(m -> m.get("gated").equals(true)).allMatch(m -> m.get("termsUrl") == null), catalogue);
         var error = event(out.substring(out.indexOf('\n') + 1), "error");
-        assertEquals("HF_ENDPOINT isn't a URL; set it to one such as https://huggingface.co", error.get("message"), error.toString());
+        assertEquals("HF_ENDPOINT has no host; set it to a URL that starts with https://, such as https://huggingface.co", error.get("message"), error.toString());
     }
 
     @Test void theStandardPullsLookInTheStudiosModelFolders() throws Exception {

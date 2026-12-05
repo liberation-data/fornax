@@ -45,4 +45,12 @@ class ModelRefTest {
         assertFalse(ModelRef.looksLikeReference("weights/whisper.bin"));
         assertTrue(ModelRef.looksLikeReference("models/qwen3.gguf:Q4_K_M")); // a tag makes it a reference
     }
+
+    @Test void theNamesInAMessageAreALineEach() {
+        var ambiguous = assertThrows(IllegalArgumentException.class,
+                () -> ModelRef.parse("a/b:w.bin").pick(java.util.List.of("x\ny/w.bin", "z\u001b/w.bin")));
+        assertEquals("w.bin is ambiguous in a/b:\n  x?y/w.bin\n  z?/w.bin", ambiguous.getMessage());
+        var none = assertThrows(HubException.class, () -> ModelRef.parse("a/b:Q4_K_M").pick(java.util.List.of("x\ny-Q8_0.gguf")));
+        assertEquals("No file or GGUF model matching Q4_K_M in a/b. It has:\n  x?y-Q8_0.gguf", none.getMessage());
+    }
 }

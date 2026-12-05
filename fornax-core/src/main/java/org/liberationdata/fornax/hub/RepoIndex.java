@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 /**
  * A repo's file list from the Hub's API: what {@link FornaxHub#fetch} picks a model reference's files from, and
@@ -23,10 +24,12 @@ public final class RepoIndex {
     /** A file in a repo, with its size (-1 when the Hub didn't say). */
     public record RepoFile(String path, long size) {}
 
-    /** A repo's files at a revision; {@code commit} is the commit the revision named when asked. */
+    /** A repo's files at a revision, without any whose name has a control character; {@code commit} is the commit the revision named when asked. */
     public record RepoInfo(String repo, String commit, List<RepoFile> files) {
         public Optional<RepoFile> file(String path) { return files.stream().filter(f -> f.path().equals(path)).findFirst(); }
     }
+
+    static final Pattern CONTROL = Pattern.compile("[\\p{Cc}\\u2028\\u2029]");
 
     private final Endpoint endpoint;
     private final String token;
@@ -70,17 +73,34 @@ public final class RepoIndex {
     /**
      * {@code HF_ENDPOINT}, else https://huggingface.co, as {@link #endpoint(URI)} has it.
      *
-     * @throws IllegalArgumentException for a value that isn't a URL with a host, without repeating it
+     * @throws IllegalArgumentException for a value that isn't a URL with a host, or has an {@code @} after its host,
+     *         saying which without repeating it
      */
     public static URI endpoint() { return endpoint(System.getenv("HF_ENDPOINT")); }
 
-    /** The setting's value; one that isn't a URI is refused without being repeated, as it may hold a password. */
+    /**
+     * The setting's value. One that can't be used is refused with what is wrong with it, as {@link #endpoint(URI)}
+     * says, but none of it: it may hold a password.
+     */
     static URI endpoint(String setting) {
         if (setting == null || setting.isBlank()) return endpoint(URI.create("https://huggingface.co"));
         try {
             return endpoint(new URI(setting.strip()));
-        } catch (java.net.URISyntaxException | IllegalArgumentException e) {
+        } catch (Refused r) {
+            throw new IllegalArgumentException(r.ofTheSetting);
+        } catch (java.net.URISyntaxException | IllegalArgumentException e) {   // any other message may hold the value
             throw new IllegalArgumentException("HF_ENDPOINT isn't a URL; set it to one such as https://huggingface.co");
+        }
+    }
+
+    /** {@link #endpoint(URI)}'s refusals: fixed words, which never hold the address, so HF_ENDPOINT's can say them too. */
+    private static final class Refused extends IllegalArgumentException {
+        private static final long serialVersionUID = 1L;
+        final String ofTheSetting;
+
+        private Refused(String message, String ofTheSetting) {
+            super(message);
+            this.ofTheSetting = ofTheSetting;
         }
     }
 
@@ -95,11 +115,16 @@ public final class RepoIndex {
      * @throws IllegalArgumentException for an address without a host, or with an {@code @} after it, without repeating it
      */
     public static URI endpoint(URI given) {
-        if (given.getRawAuthority() == null) throw new IllegalArgumentException("a Hub's URL has a host, as https://huggingface.co has");
+        String authority = given.getRawAuthority();
+        // no authority, or none but a port after its last @ (https://user:password@/path, ...@:8443): no host either way
+        if (authority == null || authority.substring(authority.lastIndexOf('@') + 1).replaceFirst("^:\\d*$", "").isEmpty())
+            throw new Refused("a Hub's URL has a host, as https://huggingface.co has",
+                    "HF_ENDPOINT has no host; set it to a URL that starts with https://, such as https://huggingface.co");
         if (java.util.stream.Stream.of(given.getRawPath(), given.getRawQuery(), given.getRawFragment()).anyMatch(p -> p != null && p.contains("@")))
-            throw new IllegalArgumentException("a Hub's URL has no @ after its host: percent-encode a /, ? or # in its password");
-        String s = given.toString().replaceAll("/+$", ""), authority = given.getRawAuthority();
-        if (authority != null && authority.contains("@"))
+            throw new Refused("a Hub's URL has no @ after its host: percent-encode a /, ? or # in its password",
+                    "HF_ENDPOINT has an @ after its host; percent-encode a /, ? or # in its password");
+        String s = given.toString().replaceAll("/+$", "");
+        if (authority.contains("@"))
             s = s.replaceFirst(java.util.regex.Pattern.quote("//" + authority), java.util.regex.Matcher.quoteReplacement("//" + authority.substring(authority.lastIndexOf('@') + 1)));
         return URI.create(s);
     }
@@ -131,13 +156,13 @@ public final class RepoIndex {
         List<RepoFile> files = new ArrayList<>();
         if (Json.get(json, "siblings") instanceof List<?> siblings) {
             for (Object o : siblings) {
-                if (!(o instanceof Map<?, ?> s) || !(s.get("rfilename") instanceof String path)) continue;
+                if (!(o instanceof Map<?, ?> s) || !(s.get("rfilename") instanceof String path) || CONTROL.matcher(path).find()) continue;
                 long size = s.get("size") instanceof Number n ? n.longValue() : -1;
                 if (Json.get(s, "lfs", "size") instanceof Number n) size = n.longValue();
                 files.add(new RepoFile(path, size));
             }
         }
-        if (!(Json.get(json, "sha") instanceof String commit))
+        if (!(Json.get(json, "sha") instanceof String commit) || !CacheLayout.isCommit(commit))
             throw new HubException(Reason.PROTOCOL, repo, repo + ": the Hub didn't say which commit " + revision + " is");
         return new RepoInfo(repo, commit, List.copyOf(files));
     }

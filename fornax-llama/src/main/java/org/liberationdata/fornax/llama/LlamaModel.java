@@ -2,8 +2,10 @@ package org.liberationdata.fornax.llama;
 
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.Call;
+import org.liberationdata.fornax.FailableModel;
 import org.liberationdata.fornax.HfCache;
 import org.liberationdata.fornax.Isolation;
+import org.liberationdata.fornax.ModelFailedException;
 import org.liberationdata.fornax.ModelThread;
 import org.liberationdata.fornax.NativeLibrary;
 import org.liberationdata.fornax.Scored;
@@ -75,7 +77,7 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
  * {@link WorkerCrashedException} instead of killing this JVM, and the next call restarts the worker and reloads the
  * weights. See the isolation guide for the costs.
  */
-public final class LlamaModel implements AutoCloseable {
+public final class LlamaModel implements FailableModel {
     /**
      * The engine's functions, bound on first use: an isolated model's JVM never loads the engine library, so a
      * library that crashes as it loads (or a GPU check that fails) stays in the worker.
@@ -124,10 +126,57 @@ public final class LlamaModel implements AutoCloseable {
                 ADDRESS, ADDRESS, ADDRESS, ADDRESS));
         static final MethodHandle KV_BYTES = LIB.function("fornax_llama_kv_bytes", FunctionDescriptor.of(JAVA_LONG, ADDRESS, JAVA_INT));
         static final MethodHandle FREE = LIB.function("fornax_llama_free", FunctionDescriptor.ofVoid(ADDRESS));
-        static final MethodHandle DESTROY = LIB.function("fornax_llama_destroy", FunctionDescriptor.ofVoid(ADDRESS));
+        static final MethodHandle FAILED = LIB.function("fornax_llama_failed", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+        static final MethodHandle DESTROY = LIB.function("fornax_llama_destroy", FunctionDescriptor.of(JAVA_INT, ADDRESS));
     }
     /** The shim's return code for a pooled call that cancel() stopped. */
     private static final int CANCELLED = 13;
+    /**
+     * The shim's return code for a call whose computation failed part-way, and for every later call of that model: its
+     * result is dropped, and the model must be closed, which frees it, and loaded again (native/fornax_failed.h). Its
+     * close returns it too when the free itself failed part-way (a lost device): what it holds is kept then.
+     */
+    static final int DEAD = 17;
+
+    /** The exception for a call that failed with return code rc and the shim's message: {@link ModelFailedException} for DEAD. */
+    static IllegalStateException failure(String what, int rc, String message) {
+        if (rc == DEAD) return new ModelFailedException("the model failed (rc=" + rc + "): " + message);
+        return new IllegalStateException("llama " + what + " failed (rc=" + rc + "): " + message);
+    }
+
+    /** What the shim said when a computation in this model failed part-way; null while none has. Set on the model's thread. */
+    private volatile String failure;
+    /** Whether its close kept what it holds. */
+    private volatile boolean kept;
+
+    /**
+     * Whether a computation in this model failed part-way, so that every call on it throws {@link ModelFailedException}.
+     * The native breaker's state, as the model's thread last saw it: another thread can't read the handle, which close may
+     * be freeing. An isolated model's never is: its worker is replaced, and its next call loads it in the new one.
+     */
+    @Override public boolean failed() { return remote == null && failure != null; }
+
+    /** What it failed with; null for an isolated model, as its worker restarts itself. */
+    @Override public String failure() { return remote != null ? null : failure; }
+
+    /** Whether its close kept its memory (17 from fornax_llama_destroy). An isolated model's worker is ended instead. */
+    @Override public boolean keepsMemory() { return kept; }
+
+    /** A failed call's exception, on the model's thread, where the handle is open: the breaker says whether the model failed. */
+    private IllegalStateException callFailed(String what, int rc) {
+        String message = error();
+        boolean dead;
+        try { dead = rc == DEAD || (int) N.FAILED.invokeExact(handle) != 0; }
+        catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
+        if (!dead) return failure(what, rc, message);
+        failed(message);
+        return new ModelFailedException("the model failed (rc=" + rc + "): " + message);
+    }
+
+    /** Notes that a computation in this model failed part-way, with the shim's message (the first is kept). */
+    private void failed(String message) {
+        if (failure == null) failure = message;
+    }
 
     private static final FunctionDescriptor TOKEN_CB = FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS);
     private static final MethodHandle ON_TOKEN;
@@ -630,12 +679,12 @@ public final class LlamaModel implements AutoCloseable {
             embeddingSize = 0;
             this.slots = slots;
             MemorySegment h = handle;
-            NativeSlots engine = new NativeSlots(h);
+            NativeSlots engine = new NativeSlots(h, this::failed);
             ModelThread[] owner = new ModelThread[1];   // the loop starts on the first request, after it's set
             Batcher b = new Batcher(name, engine, () -> owner[0].markCallbackThread());
             batcher = b;
             thread = owner[0] = new ModelThread(name, slots, () -> {
-                try { b.close(); engine.close(); N.DESTROY.invokeExact(h); } catch (Throwable t) { throw new RuntimeException(t); }
+                try { b.close(); engine.close(); destroy(h); } catch (Throwable t) { throw new RuntimeException(t); }
             });
             return;
         }
@@ -660,7 +709,7 @@ public final class LlamaModel implements AutoCloseable {
         } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
         MemorySegment h = handle;
         Runnable destroy = () -> {
-            try { N.DESTROY.invokeExact(h); } catch (Throwable t) { throw new RuntimeException(t); }
+            try { destroy(h); } catch (Throwable t) { throw new RuntimeException(t); }
         };
         // A pooled call may be one batch that takes seconds on CPU, so cancel() reaches into it (#308); chat stops
         // between tokens through its upcalls.
@@ -684,6 +733,14 @@ public final class LlamaModel implements AutoCloseable {
 
     private static void pooledCancel(MemorySegment h, int on) {
         try { N.CANCEL.invokeExact(h, on); } catch (Throwable t) { throw new RuntimeException(t); }
+    }
+
+    /** Frees the native model, failed or not. One that can't be, as a wait in it fails, keeps what it holds, and has failed. */
+    private void destroy(MemorySegment h) throws Throwable {
+        if ((int) N.DESTROY.invokeExact(h) != DEAD) return;
+        // its free failed part-way (a lost device): what is left is kept until the process ends, and the handle has failed
+        failed(error());
+        kept = true;
     }
 
     private static Worker workerFor(String ggufPath) {
@@ -1298,10 +1355,11 @@ public final class LlamaModel implements AutoCloseable {
         return arr;
     }
 
-    private static void pooledResult(int rc, Call call, String what) {
+    private void pooledResult(int rc, Call call, String what) {
+        if (rc == DEAD) throw callFailed(what, rc);   // before a callback's exception, which mustn't hide it
         call.rethrow();
         if (rc == CANCELLED && call.stopRequested()) throw new CancellationException(what + " was cancelled");
-        if (rc != 0) throw new IllegalStateException("llama " + what + " failed (rc=" + rc + "): " + error());
+        if (rc != 0) throw callFailed(what, rc);
     }
 
     private void requireMode(Mode needed, String what) {
@@ -1317,16 +1375,17 @@ public final class LlamaModel implements AutoCloseable {
     }
 
     /** A chatJson reply: freed, then the callback's exception if one threw, then the engine's error. */
-    private static String json(MemorySegment out, int rc, Call call) throws Throwable {
+    private String json(MemorySegment out, int rc, Call call) throws Throwable {
         MemorySegment r = out.get(ADDRESS, 0);
         String json = NativeLibrary.string(r);
         if (!r.equals(MemorySegment.NULL)) N.FREE.invokeExact(r);
+        if (rc == DEAD) throw callFailed("chat", rc);   // before a callback's exception, which mustn't hide it
         call.rethrow();
-        if (rc != 0) throw new IllegalStateException("llama chat failed (rc=" + rc + "): " + error());
+        if (rc != 0) throw callFailed("chat", rc);
         return json;
     }
 
-    private static final class Out {
+    private final class Out {
         final MemorySegment text, nPrompt, nGen;
         Out(Arena a) { text = a.allocate(ADDRESS); nPrompt = a.allocate(JAVA_INT); nGen = a.allocate(JAVA_INT); }
 
@@ -1334,8 +1393,9 @@ public final class LlamaModel implements AutoCloseable {
             MemorySegment t = text.get(ADDRESS, 0);
             String s = NativeLibrary.string(t);
             if (!t.equals(MemorySegment.NULL)) N.FREE.invokeExact(t);
+            if (rc == DEAD) throw callFailed("generation", rc);   // before a callback's exception, which mustn't hide it
             call.rethrow();
-            if (rc != 0) throw new IllegalStateException("llama generation failed (rc=" + rc + "): " + error());
+            if (rc != 0) throw callFailed("generation", rc);
             return new Result(s, nPrompt.get(JAVA_INT, 0), nGen.get(JAVA_INT, 0));
         }
     }
@@ -1365,8 +1425,8 @@ public final class LlamaModel implements AutoCloseable {
         } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
     }
 
-    private static int added(int rc, MemorySegment seq) {
-        if (rc != 0) throw new IllegalStateException("llama chat failed (rc=" + rc + "): " + error());
+    private int added(int rc, MemorySegment seq) {
+        if (rc != 0) throw callFailed("chat", rc);
         return seq.get(JAVA_INT, 0);
     }
 
@@ -1399,8 +1459,11 @@ public final class LlamaModel implements AutoCloseable {
         private final Arena arena = Arena.ofShared();
         private final MemorySegment piece, done;
 
-        NativeSlots(MemorySegment handle) {
+        private final Consumer<String> onFailed;
+
+        NativeSlots(MemorySegment handle, Consumer<String> onFailed) {
             this.handle = handle;
+            this.onFailed = onFailed;
             piece = NativeLibrary.linker().upcallStub(ON_PIECE, PIECE_CB, arena);
             done = NativeLibrary.linker().upcallStub(ON_DONE, DONE_CB, arena);
         }
@@ -1409,12 +1472,23 @@ public final class LlamaModel implements AutoCloseable {
             try { N.BATCH_CANCEL.invokeExact(handle, seq); } catch (Throwable t) { throw new RuntimeException(t); }
         }
 
+        @Override public void failed(String message) { onFailed.accept(message); }
+
         /** A decode that fails has already failed its requests through done; the loop carries on with the rest. */
         @Override public void step(Batcher.Events events) {
             EVENTS.set(events);
             try {
                 int busy = (int) N.BATCH_STEP.invokeExact(handle, piece, done, MemorySegment.NULL);
-                if (busy < 0) return;   // the decode failed: its requests have had done with the error
+                // A computation failed part-way: every busy request has had done with 17. The model refuses every request
+                // from now on, so the loop ends, failing those queued with the same exception, which a pool knows.
+                if (busy == -DEAD) {
+                    String message = error();
+                    failed(message);
+                    throw failure("chat", DEAD, message);
+                }
+                // the decode failed, or the step threw (-7, which fails every busy request): they have had done with the
+                // error, and the model goes on
+                if (busy < 0) return;
             } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
             finally { EVENTS.remove(); }
         }

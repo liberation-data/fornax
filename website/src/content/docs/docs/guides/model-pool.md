@@ -46,6 +46,15 @@ Closing the pool unloads everything.
   two models loading at once make room for both.
 - **Models in use are never unloaded.** If the models in use alone are over the budget, the load goes ahead anyway:
   the budget is a target, not a hard limit.
+- **A model that has failed isn't lent again.** When a computation in it
+  [failed part-way](/docs/troubleshooting/#a-computation-in-this-model-failed), the pool closes it, which gives its memory
+  back, and the next `acquire` loads it anew. Should the close itself fail part-way (another model lost the device), its
+  memory is kept until the process ends: it counts against the budget, and no load goes past the budget any more. A
+  model whose close kept its memory twice, or too much kept memory in all, makes `acquire` throw a
+  `ModelFailedException` that says to restart.
+- **A lost device stops every load.** When a failure says the device was lost, no model is loaded again in the process:
+  each `acquire` that would load one throws a `ModelFailedException` with that message, without trying. Models still
+  loaded and well are lent as before. Restart the process.
 - **Idle models are unloaded in the background** once they have been idle longer than the timeout. Pass `null` for
   no timeout.
 - **One user at a time.** A model has one lease at a time; `acquire` waits until the model is free (on a fair

@@ -139,7 +139,7 @@ class HfHomeTest {
         } finally { hub.stop(0); }
     }
 
-    /** An HF_ENDPOINT that isn't a URL doesn't stop the standard hub: the cache is served, and the Hub refused unrepeated. */
+    /** An HF_ENDPOINT that can't be used doesn't stop the standard hub: the cache is served, and the Hub refused unrepeated. */
     @Test void anUnusableHfEndpointStillServesTheCache() throws Exception {
         String commit = "0123456789abcdef0123456789abcdef01234567";
         Path model = dir.resolve("cache/models--o--m/snapshots/" + commit + "/m-Q8_0.gguf");
@@ -147,13 +147,15 @@ class HfHomeTest {
         Files.write(model, new byte[] {1});
         Files.writeString(Files.createDirectories(dir.resolve("cache/models--o--m/refs")).resolve("main"), commit);
         String password = "pa55-in-the-endpoint";
-        for (String bad : List.of("someone:" + password + "@hub.example", "https://someone:" + password + "@hub example")) {
-            var m = run(Unusable.class, Map.of("HF_HUB_CACHE", dir.resolve("cache").toString()), bad);
+        var refusals = Map.of("someone:" + password + "@hub.example", "/HF_ENDPOINT has no host; set it to a URL that starts with https://, such as https://huggingface.co",
+                "https://someone:" + password + "@hub example", "/HF_ENDPOINT isn't a URL; set it to one such as https://huggingface.co");
+        for (var bad : refusals.entrySet()) {
+            var m = run(Unusable.class, Map.of("HF_HUB_CACHE", dir.resolve("cache").toString()), bad.getKey());
             assertEquals(model, m.get("cached"), m.toString());
             assertFalse(m.toString().contains(password), m.toString());
             assertTrue(m.get("hub").toString().contains("an unusable Hub URL"), m.toString());
             for (String use : List.of("standard", "plan", "fetch"))
-                assertEquals(Path.of("/HF_ENDPOINT isn't a URL; set it to one such as https://huggingface.co"), m.get(use), use + " " + m);
+                assertEquals(Path.of(bad.getValue()), m.get(use), use + " " + m);
         }
     }
 

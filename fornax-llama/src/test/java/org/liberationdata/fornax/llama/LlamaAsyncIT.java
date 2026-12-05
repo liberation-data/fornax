@@ -258,16 +258,16 @@ class LlamaAsyncIT {
     }
 
     /**
-     * Just past and at the limits: 257 optional properties is refused before the engine; a schema nested as deep as
-     * Schemas.MAX_DEPTH lets through (125 objects: 255 JSON levels in a tool) reaches it, which copes: it takes it as
-     * a json_schema, and refuses it as a tool's parameters, past its own 128 levels of JSON, with an error.
+     * Just past and at the limits: 257 optional properties is refused before the engine; a schema nested nearly as deep
+     * as Json.MAX_DEPTH lets through (61 objects: 127 JSON levels in a tool) reaches it, which copes, or refuses it
+     * past its own 128 levels of JSON with an error.
      */
     @Test
     void justPastTheLimitsIsRefusedAndAtThemTheEngineCopes() throws Exception {
         var ask = List.of(Message.user("The invoice from Acme is for 42 dollars."));
         assertThrows(IllegalArgumentException.class, () -> model.extract(ask, SchemasTest.object(257, 0), GREEDY));
         String msg = "\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}], \"max_tokens\": 4";
-        String deepest = SchemasTest.nested(125);
+        String deepest = SchemasTest.nested(61);
         for (String request : List.of("{" + msg + ", \"json_schema\": " + deepest + "}",
                 "{" + msg + ", \"tools\": [{\"type\": \"function\", \"function\": {\"name\": \"f\", \"parameters\": " + deepest + "}}]}")) {
             assertTrue(Schemas.depth(request) <= Schemas.MAX_DEPTH, "within the limit: " + Schemas.depth(request));

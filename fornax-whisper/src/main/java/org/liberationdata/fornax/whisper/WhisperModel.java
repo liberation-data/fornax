@@ -1,7 +1,9 @@
 package org.liberationdata.fornax.whisper;
 
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.FailableModel;
 import org.liberationdata.fornax.HfCache;
+import org.liberationdata.fornax.ModelFailedException;
 import org.liberationdata.fornax.NativeLibrary;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelRef;
@@ -42,9 +44,16 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
  * (every {@link Weights} entry has one), otherwise from whisper's timestamp tokens, which are rougher.
  * Weights stay loaded until {@link #close()}. Not thread-safe: use one instance per thread.
  */
-public final class WhisperModel implements AutoCloseable {
+public final class WhisperModel implements FailableModel {
     /** whisper's input rate. */
     public static final int SAMPLE_RATE = 16000;
+    /**
+     * The shim's return code for a transcription whose computation failed part-way, and for every later call of that
+     * model: its result is dropped, and the model must be closed, which frees it, and loaded again
+     * (native/fornax_failed.h). Its close returns it too when the free itself failed part-way (a lost device): what it
+     * holds is kept then.
+     */
+    static final int DEAD = -104;
 
     private static final NativeLibrary LIB = NativeLibrary.load("fornax_whisper");
     private static final MethodHandle LAST_ERROR = LIB.function("fornax_whisper_last_error", FunctionDescriptor.of(ADDRESS));
@@ -68,7 +77,7 @@ public final class WhisperModel implements AutoCloseable {
     private static final MethodHandle N_TOKENS = LIB.function("fornax_whisper_n_tokens", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT));
     private static final MethodHandle TOKEN = LIB.function("fornax_whisper_token", FunctionDescriptor.of(ADDRESS,
             ADDRESS, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
-    private static final MethodHandle DESTROY = LIB.function("fornax_whisper_destroy", FunctionDescriptor.ofVoid(ADDRESS));
+    private static final MethodHandle DESTROY = LIB.function("fornax_whisper_destroy", FunctionDescriptor.of(JAVA_INT, ADDRESS));
 
     private static final FunctionDescriptor PROGRESS_CB = FunctionDescriptor.ofVoid(JAVA_INT, ADDRESS);
     private static final FunctionDescriptor SEGMENT_CB = FunctionDescriptor.ofVoid(JAVA_INT, JAVA_INT, ADDRESS);
@@ -278,6 +287,9 @@ public final class WhisperModel implements AutoCloseable {
     private Vad vad;
     private Words.VadTimeline timeline;
     private Throwable callbackError;
+    /** What the shim said when a computation in it failed part-way (the shim has no call that asks); null while none has. */
+    private volatile String failure;
+    private volatile boolean kept;
 
     private static final ModelReferences.Engine ENGINE = new ModelReferences.Engine("WhisperModel", "speech-to-text models",
             Set.of(ModelSet.Kind.TRANSCRIPTION), Set.of("model"), "a whisper.cpp model");
@@ -317,6 +329,7 @@ public final class WhisperModel implements AutoCloseable {
 
     /** Stops the transcription in progress (from any thread); it then throws {@link java.util.concurrent.CancellationException}. */
     public void cancel() {
+        if (failure != null) return;   // nothing runs in it, and a pool may be freeing its handle on another thread
         try { CANCEL.invokeExact(handle); } catch (Throwable t) { throw new RuntimeException(t); }
     }
 
@@ -338,6 +351,9 @@ public final class WhisperModel implements AutoCloseable {
      *         ({@link Audio#requireSound})
      */
     public Transcript transcribe(float[] pcm16k, Options o, Listener listener) {
+        // Refused here, as the shim would, without touching the handle: a ModelPool closes a failed model even while it is
+        // lent, on another thread, and this model, unlike the others, has no thread of its own to order that close after.
+        if (failure != null) throw new ModelFailedException("the model failed (rc=" + DEAD + "): " + failure);
         pcm16k = Words.samples(pcm16k);
         this.listener = listener;
         this.pcm = pcm16k;
@@ -352,6 +368,11 @@ public final class WhisperModel implements AutoCloseable {
                 segment = NativeLibrary.linker().upcallStub(ON_SEGMENT.bindTo(this), SEGMENT_CB, a);
             }
             int rc = (int) TRANSCRIBE.invokeExact(handle, samples, pcm16k.length, WhisperParams.of(a, o), progress, segment, MemorySegment.NULL);
+            if (rc == DEAD) {   // before a listener's exception, which mustn't hide that the model can't be used any more
+                String message = error();
+                if (failure == null) failure = message;
+                throw new ModelFailedException("the model failed (rc=" + rc + "): " + message);
+            }
             if (callbackError != null) throw new RuntimeException("listener failed", callbackError);
             if (rc == -100) throw new java.util.concurrent.CancellationException("transcription cancelled");
             if (rc == -101) throw new IllegalArgumentException(error());
@@ -427,7 +448,20 @@ public final class WhisperModel implements AutoCloseable {
         catch (Throwable t) { return t.toString(); }
     }
 
+    /** Whether a computation in this model failed part-way, so that every call throws {@link ModelFailedException}. */
+    @Override public boolean failed() { return failure != null; }
+
+    @Override public String failure() { return failure; }
+
+    /** Whether its close kept its memory (-104 from fornax_whisper_destroy). */
+    @Override public boolean keepsMemory() { return kept; }
+
+    /** Frees the model, failed or not. One whose free fails part-way (a lost device) keeps what it holds, and has failed. */
     @Override public void close() {
-        try { DESTROY.invokeExact(handle); } catch (Throwable t) { throw new RuntimeException(t); }
+        int rc;
+        try { rc = (int) DESTROY.invokeExact(handle); } catch (Throwable t) { throw new RuntimeException(t); }
+        if (rc != DEAD) return;
+        if (failure == null) failure = error();
+        kept = true;
     }
 }

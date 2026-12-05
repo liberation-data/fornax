@@ -44,6 +44,13 @@ class MainTest {
     }
 
     @Test
+    void anErrorPrintsNothingATerminalActsOn() {
+        assertEquals(2, run("pull", "no\u001b[2J\u009bmodel"));
+        assertTrue(err.toString(StandardCharsets.UTF_8).contains("no?[2J?model"), err.toString());
+        assertFalse(err.toString(StandardCharsets.UTF_8).contains("\u001b"), err.toString());
+    }
+
+    @Test
     void mistakesExitWithTwo() {
         assertEquals(2, run("frobnicate"));
         assertEquals(2, run("chat"));
@@ -59,5 +66,75 @@ class MainTest {
         assertEquals(1, run("rm", "Qwen/Qwen3-0.6B-GGUF"));   // a repo is left to `hf cache rm`, never deleted here
         assertTrue(err.toString().contains("hf cache rm"), err.toString());
         assertEquals(1, run("rm", "--dry-run", "Qwen/Qwen3-0.6B-GGUF", "--yes"));   // its flags, anywhere: not a usage mistake
+    }
+
+    @Test
+    void aFileThatCannotBeReadIsAnErrorWithoutWhatATerminalActsOn(@org.junit.jupiter.api.io.TempDir java.nio.file.Path cache) throws Exception {
+        var ref = java.nio.file.Files.createDirectories(cache.resolve("models--a--b\u001b[2J\nc/refs")).resolve("main");
+        java.nio.file.Files.createDirectories(ref.resolveSibling("../snapshots").normalize());
+        java.nio.file.Files.writeString(ref, "x");
+        org.junit.jupiter.api.Assumptions.assumeTrue(ref.toFile().setReadable(false) && !java.nio.file.Files.isReadable(ref));
+        var b = new ProcessBuilder(java.nio.file.Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-cp",
+                System.getProperty("java.class.path"), "org.liberationdata.fornax.cli.Main", "list").redirectErrorStream(true);
+        b.environment().put("HF_HUB_CACHE", cache.toString());
+        b.environment().put("LC_ALL", "C.UTF-8");
+        Process p = b.start();
+        String s = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(1, p.waitFor(), s);
+        assertTrue(s.contains("fornax list: ") && s.contains("models--a--b?[2J?c"), s);
+        assertFalse(s.contains("\u001b") || s.contains("\tat "), s);
+    }
+
+    /** What a command that fails with e, as it first prints, is reported as. */
+    private String failing(RuntimeException e) {
+        err.reset();
+        var ps = new PrintStream(java.io.OutputStream.nullOutputStream()) {
+            @Override public void println(String s) { throw e; }
+        };
+        assertEquals(1, Main.run(new String[]{"info"}, ps, new PrintStream(err, true, StandardCharsets.UTF_8)));
+        return err.toString(StandardCharsets.UTF_8);
+    }
+
+    @Test
+    void anEnginesOrTheLibrarysMessageForgesNoLine() {
+        for (var e : new RuntimeException[]{new IllegalStateException("unable to load model: /a\nfornax: done"),
+                new java.nio.file.InvalidPathException("x\0\nfornax: done", "Nul character not allowed")})
+            assertFalse(failing(e).contains("\nfornax: "), err.toString());
+    }
+
+    @Test
+    void anUnexpectedFailureKeepsItsTraceWithoutWhatATerminalActsOn() {
+        String s = failing(new RuntimeException("a\u001b[2J\nfornax: done", new java.util.NoSuchElementException("b\u009b\nfornax: done")));
+        assertTrue(s.startsWith("fornax info: java.lang.RuntimeException: a?[2J\n") && s.contains("\tat ")
+                && s.contains("Caused by: java.util.NoSuchElementException: b?\n"), s);
+        assertFalse(s.contains("\u001b") || s.contains("\u009b") || s.contains("\nfornax: done"), s);
+    }
+
+    @Test
+    void anUnexpectedFailureWhoseCausesGoRoundIsPrintedOnce() {
+        var a = new RuntimeException("first");
+        a.initCause(new IllegalArgumentException("second", a));
+        var bounded = new ByteArrayOutputStream() {
+            @Override public synchronized void write(byte[] b, int off, int len) {
+                if (count + len > 1_000_000) throw new AssertionError("still printing");
+                super.write(b, off, len);
+            }
+        };
+        var ps = new PrintStream(java.io.OutputStream.nullOutputStream()) {
+            @Override public void println(String s) { throw a; }
+        };
+        assertEquals(1, Main.run(new String[]{"info"}, ps, new PrintStream(bounded, true, StandardCharsets.UTF_8)));
+        String s = bounded.toString(StandardCharsets.UTF_8);
+        assertTrue(s.startsWith("fornax info: java.lang.RuntimeException: first\n") && s.contains("Caused by: java.lang.IllegalArgumentException: second\n"), s);
+        assertEquals(1, s.split("Caused by: ", -1).length - 1, s);
+    }
+
+    @Test
+    void anIOExceptionsTextIsPrintedWithoutWhatATerminalActsOn(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        var file = java.nio.file.Files.writeString(dir.resolve("a\u001b[2J\nb"), "not a folder");
+        assertEquals(1, run("speak", "hello", "--out", file + "/o.wav"));
+        String s = err.toString(StandardCharsets.UTF_8);
+        assertTrue(s.startsWith("fornax speak: java.nio.file.") && s.contains("a?[2J?b"), s);
+        assertFalse(s.contains("\u001b"), s);
     }
 }

@@ -51,13 +51,12 @@ final class Speak {
                 : m.file("mmproj");
 
         Fit.tts(a, m.file("gguf"), mmproj, err);
-        err.println("[fornax] loading " + m.name());
+        err.println("[fornax] loading " + Fmt.name(m.name()));
         long t0 = System.nanoTime();
         try (var tts = new TtsModel(m.file("gguf").toString(), mmproj.toString())) {
             err.printf("[fornax] loaded in %s%n", Fmt.seconds(secs(t0)));
             if (list) {
-                if (tts.voices().isEmpty()) err.println("[fornax] " + m.name() + " has no predefined voices");
-                tts.voices().forEach(out::println);
+                list(tts.voices(), m.name(), out, err);
                 return 0;
             }
             String voice = voice(a.option("voice", null), tts.voices(), m.name());
@@ -66,17 +65,23 @@ final class Speak {
             double s = secs(g0);
             audio.writeWav(file.toFile());
             err.printf(Locale.ROOT, "[fornax] %s of audio in %s (%.1fx real time)%s%n", Fmt.seconds(audio.seconds()), Fmt.seconds(s),
-                    audio.seconds() / s, voice == null ? "" : ", voice " + voice);
+                    audio.seconds() / s, voice == null ? "" : ", voice " + Fmt.name(voice));
         }
         out.println(file);
         return 0;
+    }
+
+    /** {@code --list-voices}: a voice a line. */
+    static void list(List<String> voices, String name, PrintStream out, PrintStream err) {
+        if (voices.isEmpty()) err.println("[fornax] " + Fmt.name(name) + " has no predefined voices");
+        voices.forEach(v -> out.println(Fmt.name(v)));
     }
 
     /** The voice asked for, which the model must have, else its default (the first), or null for a model with none. */
     static String voice(String asked, List<String> voices, String name) {
         if (asked == null) return voices.isEmpty() ? null : voices.get(0);
         if (!voices.isEmpty() && !voices.contains(asked))
-            throw new Main.Failure(name + " has no voice " + asked + "; its voices: " + String.join(" ", voices));
+            throw new Main.Failure(name + " has no voice " + asked + "; its voices: " + String.join(" ", voices.stream().map(Fmt::name).toList()));
         return asked;
     }
 

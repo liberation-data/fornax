@@ -141,6 +141,9 @@ restarts on its own, with the backoff described in [Isolation](/docs/guides/isol
 the dropped models loads it again, and it prefers another idle worker over the one backing off. The dispatch doesn't
 retry the failed request, because its stream may already have gone to the caller.
 
+A model in which a computation fails part-way fails its request with a `ModelFailedException`. Its worker is ended, and
+that counts as a crash: what the worker held is dropped, and loaded again when it's next asked for.
+
 ## Looking inside
 
 <!-- snippet: DispatchGuide#stats -->

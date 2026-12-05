@@ -124,8 +124,8 @@ Measured on a Ryzen AI Max+ 395 (Radeon 8060S, Vulkan), with the GPU shared with
 - **Large payloads** (over 64 KB: images, audio) go through shared memory: files on `/dev/shm`, each mapped once by
   both sides and reused, so a payload is copied in and out once and never pushed through the socket. Where there is
   no `/dev/shm` (macOS), the files go in the worker's private temporary directory instead.
-- **Health.** The worker is pinged every 2 seconds. One that answers nothing for 30 seconds (not counting what your JVM takes to copy the calls it sends) is killed and treated as
-  crashed. The worker's own reader answers pings while a model loads or generates, so only a wedged process times out.
+- **Health.** The worker is pinged every 2 seconds. One that answers nothing for 30 seconds is killed and treated as
+  crashed. The worker's own reader answers pings while a model loads or generates, or a big call is copied in, so only a wedged process times out.
 - **Crashes.** When the worker dies, every call in flight fails with a `WorkerCrashedException`. It names the exit code
   or signal (`SIGABRT` for an abort), the fatal signal the JVM's crash handler reported (`SIGSEGV` for a segfault in
   native code), and the worker's last lines of output, which include the path of its `hs_err` crash report. On Linux and macOS a worker
@@ -133,12 +133,23 @@ Measured on a Ryzen AI Max+ 395 (Radeon 8060S, Vulkan), with the GPU shared with
   program that handles them either, unless the limit you started your JVM under is already 0 (the program may then still
   be run, with nothing to store). On Windows, what Windows Error
   Reporting keeps is up to its settings.
+- **A failed model.** When a computation fails part-way in an isolated model, the call fails with a
+  [`ModelFailedException`](/docs/troubleshooting/#a-computation-in-this-model-failed) and the worker is ended: a new
+  process is what a lost device needs, and it gives back everything the old one held. If the device was lost, the
+  message says it was lost in the model's worker (the backend's own message, which says to restart the application, is
+  its cause): your process goes on, and a `ModelPool` in it goes on loading. The same goes for a load that finds the
+  device lost. The next call to any of the worker's models loads it in a new worker. If the worker has other models
+  whose calls, loads or closes are running, it is retired instead of ended at once: nothing new goes to it, so the next
+  call of every model, the failed one's too, goes to a new worker straight away, and none is refused. The old worker
+  ends when those calls have returned, and holds its memory until then, beside the new one's. Only the failed model's
+  own calls still in it fail.
 - **Reaping.** The worker exits as soon as its standard input or its socket closes. That happens when you close the
   model or the worker, and when your JVM dies, however it dies: the OS closes a dead process's pipes. A worker never
   outlives its parent.
 
 `Worker.Options` sets the JVM options, class path, environment, heartbeat, start timeout, shared-memory threshold and backoff, and
-whether the worker's output (the engines' logs) is copied to your standard error. It is on by default.
+whether the worker's output (the engines' logs) is copied to your standard error. It is on by default. The heartbeat must be
+shorter than its timeout, or a healthy worker could be killed between two pings.
 
 The class path is your JVM's `java.class.path`. An app that loads its classes some other way (a Spring Boot fat jar,
 an IDE plugin's class loader) passes the jars the worker needs with `withClassPath`.
@@ -160,7 +171,8 @@ try (var lease = pool.acquire("qwen3-4b", ModelPool.sizeOf(gguf) + (100L << 20),
 - **Unloading** closes the model, which stops its worker and returns all its memory to the OS. Nothing is left
   behind in your JVM.
 - **After a crash**, the pooled model stays in the pool and reloads on its next call. The pool doesn't see the crash:
-  the lease's call fails with `WorkerCrashedException`, and the next caller pays for the reload.
+  the lease's call fails with `WorkerCrashedException`, and the next caller pays for the reload. The same goes for a
+  computation that fails, with `ModelFailedException`, and for a lost device: the worker restarts itself.
 
 To serve many models from a few workers, with affinity, one budget and priorities, see
 [Dispatch](/docs/guides/dispatch/).
