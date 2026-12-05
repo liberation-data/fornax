@@ -133,6 +133,46 @@ class LocalRuntimeTest {
         }
     }
 
+    /**
+     * A reference on a branch, whose file the cache alone can't name: warm reads the header of the file it fetched, and
+     * leases it for what that says (embeddings), not for what its name said (chat). The Hub is a local stand-in.
+     */
+    @Test
+    void warmLeasesAReferenceForWhatItsFetchedHeaderSays() throws Exception {
+        String ref = "someone/bge-m3-GGUF@main:Q8_0";
+        String commit = "c".repeat(40);
+        Path snapshot = dir.resolve("hf/models--someone--bge-m3-GGUF/snapshots/" + commit);
+        Files.createDirectories(snapshot);
+        byte[] header = GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L);
+        Files.write(snapshot.resolve("bge-m3-Q8_0.gguf"), header);
+        var api = com.sun.net.httpserver.HttpServer.create(
+                new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        api.createContext("/", x -> {
+            byte[] body = ("{\"sha\":\"" + commit + "\",\"siblings\":[{\"rfilename\":\"bge-m3-Q8_0.gguf\",\"size\":"
+                    + header.length + "}]}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            x.sendResponseHeaders(200, body.length);
+            try (x) { x.getResponseBody().write(body); }
+        });
+        api.start();
+        var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(false).token(null)
+                .endpoint(java.net.URI.create("http://127.0.0.1:" + api.getAddress().getPort())).build();
+        var d = settings(List.of(ref));
+        try (var r = new LocalRuntime(new LocalRuntime.Settings(hub, d.budgetBytes(), null, d.contextSize(), 1, d.models(),
+                false, d.embeddings(), d.wording(), d.pulls(), d.log()))) {
+            assertEquals(Capability.CHAT, r.models().use(ref), "before: its name says chat");
+            List<Found> leased = new CopyOnWriteArrayList<>();
+            r.leases(Capability.CHAT, f -> { throw new AssertionError("leased for its name, not its header"); });
+            r.leases(Capability.EMBEDDING, f -> {
+                leased.add(f);
+                return r.models().lease(f, 0, 1, x -> () -> {});
+            });
+            r.warm();
+            assertEquals(1, leased.size());
+            assertEquals(Capability.EMBEDDING, leased.getFirst().use());
+            assertEquals(Capability.EMBEDDING, r.models().use(ref));
+        } finally { api.stop(0); }
+    }
+
     /** A model whose use no provider here runs fails the start, rather than every request for it after. */
     @Test
     void warmRefusesAModelNoProviderHereRuns() throws Exception {

@@ -413,7 +413,7 @@ class InProcessProviderTest {
      * a bare "no model here". A name nothing could find is still null, for the next provider.
      */
     @Test
-    void aModelNotServedIsUnknownWithTheRuntimesWording() {
+    void aModelNotServedIsUnknownWithTheRuntimesWording() throws Exception {
         shared.put(LocalRuntime.class, new LocalRuntime(settings(hub(), false)));
         try (var p = new Echo(shared, hub())) {
             var open = assertThrows(UnknownModelException.class, () -> p.open("qwen3-4b"));
@@ -421,6 +421,9 @@ class InProcessProviderTest {
             var embedding = assertThrows(UnknownModelException.class, () -> p.open("tiny-embedding"), "known by name, not downloaded");
             assertTrue(embedding.getMessage().contains("isn't downloaded"), embedding.getMessage());
             assertThrows(UnknownModelException.class, () -> p.open("org/model-GGUF:Q4_K_M"), "a reference");
+            String path = chatGguf("other.gguf").toString();
+            var file = assertThrows(UnknownModelException.class, () -> p.open(path), "a file it wasn't started with");
+            assertTrue(file.getMessage().contains("isn't one this application was started with"), file.getMessage());
             assertNull(p.open("no such model"));
             var call = assertThrows(IllegalArgumentException.class, () -> p.call("qwen3-4b", Capability.CHAT, (Engine x) -> "no"));
             assertInstanceOf(UnknownModelException.class, call);
