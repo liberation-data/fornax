@@ -66,12 +66,14 @@ class FornaxTest {
             case "/v1/models/whisper-base.en" -> send(ex, 200, WHISPER);
             case "/v1/models/org/name:TAG" -> send(ex, 200, "{\"id\":\"org/name:TAG\",\"capabilities\":[\"chat\"]}");
             case "/v1/models/gone" -> send(ex, 200, "{\"id\":\"gone\",\"capabilities\":[\"chat\"]}");
-            case "/v1/models/slow" ->send(ex, 200, "{\"id\":\"slow\",\"capabilities\":[\"chat\"]}");
+            case "/v1/models/slow", "/v1/models/midstream", "/v1/models/badmid", "/v1/models/cut" ->
+                    send(ex, 200, "{\"id\":\"" + path.substring(11) + "\",\"capabilities\":[\"chat\"]}");
             case "/v1/models/broken" -> send(ex, 500, "oops");
             case "/v1/models/garbled" -> send(ex, 200, "<html>");
             case "/v1/chat/completions" -> {
                 if (seen.get(path).contains("\"model\":\"slow\"")) slow(ex);
                 else if (seen.get(path).contains("\"model\":\"gone\"")) send(ex, 404, "{\"error\":{\"message\":\"no model gone here\"}}");
+                else if (seen.get(path).contains("\"stream\":true")) stream(ex, seen.get(path));
                 else send(ex, 200, "{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Rayleigh \\u00e9\"},"
                     + "\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3}}");
             }
@@ -100,6 +102,29 @@ class FornaxTest {
         }
     }
 
+    /** A streamed chat as Fornax4j Server sends one (FornaxServer.stream), or one that fails part-way, by model. */
+    private static void stream(HttpExchange ex, String request) throws IOException {
+        String chunk = "data: {\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":%s,\"finish_reason\":%s}]}\n\n";
+        StringBuilder b = new StringBuilder(": keep-alive\n\n");
+        b.append(chunk.formatted("{\"role\":\"assistant\",\"content\":\"\"}", "null"));
+        b.append(chunk.formatted("{\"content\":\"Rayleigh \"}", "null"));
+        if (request.contains("\"model\":\"midstream\""))
+            b.append("data: {\"error\":{\"message\":\"out of memory\",\"type\":\"server_error\",\"param\":null,\"code\":null}}\n\n");
+        else if (request.contains("\"model\":\"badmid\""))
+            b.append("data: {\"error\":{\"message\":\"bad schema\",\"type\":\"invalid_request_error\"}}\n\n");
+        if (!request.contains("\"model\":\"cut\"")) {
+            b.append(chunk.formatted("{\"content\":\"\\u00e9\"}", "null"));
+            b.append(chunk.formatted("{}", "\"stop\""));
+            b.append("data: {\"object\":\"chat.completion.chunk\",\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3,"
+                    + "\"total_tokens\":15}}\n\n");
+            b.append("data: [DONE]\n\n");
+        }
+        byte[] bytes = b.toString().getBytes(StandardCharsets.UTF_8);
+        ex.getResponseHeaders().set("Content-Type", "text/event-stream");
+        ex.sendResponseHeaders(200, bytes.length);
+        try (var out = ex.getResponseBody()) { out.write(bytes); }
+    }
+
     static final String CHAT = "{\"id\":\"qwen3-4b\",\"object\":\"model\",\"capabilities\":[\"chat\"]}";
     static final String EMBED = "{\"id\":\"qwen3-embedding-0.6b\",\"capabilities\":[\"embedding\"]}";
     static final String WHISPER = "{\"id\":\"whisper-base.en\",\"capabilities\":[\"transcription\"]}";
@@ -119,9 +144,11 @@ class FornaxTest {
             Chat chat = fornax.chat("qwen3-4b");
             Reply r = chat.chat(List.of(Message.system("Be brief."), Message.user("Why is the sky blue?")));
             assertEquals(new Reply("Rayleigh \u00e9", "stop", 12, 3), r);
-            assertEquals(r, chat.chatAsync(List.of(Message.user("again"))).get(10, TimeUnit.SECONDS));
+            assertEquals(r, chat.chatAsync(List.of(Message.user("again"))).get(10, TimeUnit.SECONDS), "streamed, and put together");
             var body = Json.map(Json.parse(seen.get("/v1/chat/completions")));
             assertEquals("qwen3-4b", body.get("model"));
+            assertEquals(true, body.get("stream"));
+            assertEquals(Map.of("include_usage", true), body.get("stream_options"));
             assertEquals(Map.of("role", "user", "content", "again"), Json.list(body.get("messages")).getFirst());
             assertEquals("Bearer k1", seen.get("auth"));
         }
@@ -136,6 +163,32 @@ class FornaxTest {
             assertTrue(answer.isCancelled());
             assertThrows(CancellationException.class, answer::join);
             assertTrue(slowAborted.await(10, TimeUnit.SECONDS), "the request went on after the future was cancelled");
+        }
+    }
+
+    @Test
+    void anAsyncChatsErrorsAreTheSyncOnes() {
+        try (Fornax fornax = remote()) {
+            var status = assertThrows(ExecutionException.class, () -> fornax.chat("gone").chatAsync(List.of(Message.user("hi"))).get(10, TimeUnit.SECONDS));
+            assertInstanceOf(IllegalArgumentException.class, status.getCause());
+            assertEquals("no model gone here", status.getCause().getMessage());
+            var server = assertThrows(ExecutionException.class,
+                    () -> fornax.chat("midstream").chatAsync(List.of(Message.user("hi"))).get(10, TimeUnit.SECONDS));
+            assertInstanceOf(IllegalStateException.class, server.getCause(), "an error event mid-stream");
+            assertTrue(server.getCause().getMessage().endsWith(": out of memory"), server.getCause().getMessage());
+            var request = assertThrows(ExecutionException.class,
+                    () -> fornax.chat("badmid").chatAsync(List.of(Message.user("hi"))).get(10, TimeUnit.SECONDS));
+            assertInstanceOf(IllegalArgumentException.class, request.getCause());
+            assertEquals("bad schema", request.getCause().getMessage());
+        }
+    }
+
+    @Test
+    void aStreamThatEndsBeforeDoneIsALostConnectionNotAShortAnswer() {
+        try (Fornax fornax = remote()) {
+            var e = assertThrows(ExecutionException.class, () -> fornax.chat("cut").chatAsync(List.of(Message.user("hi"))).get(10, TimeUnit.SECONDS));
+            assertInstanceOf(UncheckedIOException.class, e.getCause());
+            assertTrue(e.getCause().getMessage().contains("ended before data: [DONE]"), e.getCause().getMessage());
         }
     }
 

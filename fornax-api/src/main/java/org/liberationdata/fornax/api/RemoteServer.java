@@ -4,8 +4,11 @@ import org.liberationdata.fornax.api.internal.Json;
 import org.liberationdata.fornax.api.internal.Languages;
 import org.liberationdata.fornax.api.internal.Requests;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.UncheckedIOException;
 import java.net.ConnectException;
 import java.net.URI;
@@ -28,13 +31,14 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ThreadLocalRandom;
-import java.util.function.Function;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * A Fornax4j Server, through its OpenAI-compatible routes: the remote side of each capability interface. Its errors
  * become the local side's exceptions: a 400 or 404 is {@link IllegalArgumentException}, anything else
  * {@link IllegalStateException}, and a server that can't be reached {@link UncheckedIOException}. Once the
- * {@link Fornax} is closed, its models' calls are {@link IllegalStateException}.
+ * {@link Fornax} is closed, its models' calls are {@link IllegalStateException}. An async chat is streamed, so that
+ * cancelling it stops the answer on the server, as it does in-process.
  */
 final class RemoteServer {
 
@@ -117,22 +121,75 @@ final class RemoteServer {
     }
 
     /**
-     * {@code read} of the reply's JSON, off the calling thread. A future of its own: cancelling the client's aborts the
-     * exchange (the server takes that as a stop) but at times completes it, and its dependents, with "Request
-     * cancelled" rather than as cancelled. Cancelling this one leaves it cancelled, then aborts the exchange.
+     * A chat's reply streamed as server-sent events ({@code stream: true}), read off the calling thread on a virtual
+     * thread of its own and put together into one {@link Reply}. Streamed so that it can be stopped: a server notices a
+     * client has gone only when it next writes to it, and a reply that isn't streamed writes nothing until it is done.
+     * Cancelling the future leaves it cancelled, aborts the exchange and closes the response's body, so the server's
+     * next chunk fails to go out and it stops the generation.
      */
-    private <T> CompletableFuture<T> jsonAsync(HttpRequest req, Function<Object, T> read) {
+    private CompletableFuture<Reply> chatStream(HttpRequest req) {
         checkOpen();
-        var out = new CompletableFuture<T>();
-        var sent = http.sendAsync(req, HttpResponse.BodyHandlers.ofString());
+        var out = new CompletableFuture<Reply>();
+        var body = new AtomicReference<InputStream>();
+        var sent = http.sendAsync(req, HttpResponse.BodyHandlers.ofInputStream());
         sent.whenComplete((res, e) -> {
             Throwable c = e instanceof CompletionException && e.getCause() != null ? e.getCause() : e;
-            if (c != null) out.completeExceptionally(c instanceof IOException io ? unreachable(io) : c);
-            else try { out.complete(read.apply(reply(res))); }
-            catch (RuntimeException x) { out.completeExceptionally(x); }
+            if (c != null) { out.completeExceptionally(c instanceof IOException io ? unreachable(io) : c); return; }
+            body.set(res.body());
+            if (out.isDone()) { quietlyClose(res.body()); return; }   // cancelled while the headers came
+            Thread.ofVirtual().name("fornax-chat-stream").start(() -> {
+                try (InputStream in = res.body()) {
+                    if (res.statusCode() / 100 != 2) reply(res.statusCode(), new String(in.readAllBytes(), StandardCharsets.UTF_8));
+                    out.complete(events(in));
+                } catch (IOException x) { out.completeExceptionally(unreachable(x)); }
+                catch (RuntimeException x) { out.completeExceptionally(x); }
+            });
         });
-        out.whenComplete((r, e) -> { if (e instanceof CancellationException) sent.cancel(true); });
+        out.whenComplete((r, e) -> {
+            if (!(e instanceof CancellationException)) return;
+            sent.cancel(true);
+            InputStream in = body.get();
+            if (in != null) quietlyClose(in);
+        });
         return out;
+    }
+
+    /**
+     * The reply that a stream of chat completion chunks makes: the content deltas in order, the finish reason, and the
+     * usage chunk's token counts, up to {@code data: [DONE]}. An error event is the exception its type stands for, as
+     * an error status is; a stream that ends before {@code [DONE]} lost its connection, rather than being an answer.
+     */
+    Reply events(InputStream in) throws IOException {
+        var reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+        StringBuilder text = new StringBuilder();
+        String finish = null;
+        int prompt = 0, completion = 0;
+        for (String line; (line = reader.readLine()) != null; ) {
+            if (!line.startsWith("data:")) continue;   // blank lines between events, and keep-alive comments
+            String data = line.substring(5).strip();
+            if (data.equals("[DONE]")) return new Reply(text.toString(), finish, prompt, completion);
+            Map<String, Object> chunk;
+            try { chunk = Json.map(Json.parse(data)); }
+            catch (IllegalArgumentException e) { throw new IllegalStateException(base + " streamed something that isn't JSON: " + e.getMessage()); }
+            if (chunk == null) continue;
+            if (chunk.get("error") instanceof Map<?, ?> error) {
+                String message = error.get("message") instanceof String m ? m : "an error mid-stream";
+                if ("invalid_request_error".equals(error.get("type"))) throw new IllegalArgumentException(message);
+                throw new IllegalStateException(base + ": " + message);
+            }
+            if (Json.get(chunk, "choices", 0, "delta", "content") instanceof String piece) text.append(piece);
+            if (Json.get(chunk, "choices", 0, "finish_reason") instanceof String f) finish = f;
+            Map<String, Object> usage = Json.map(chunk.get("usage"));
+            if (usage != null) {
+                prompt = whole(usage.get("prompt_tokens"));
+                completion = whole(usage.get("completion_tokens"));
+            }
+        }
+        throw new IOException("the reply ended before data: [DONE]");
+    }
+
+    private static void quietlyClose(InputStream in) {
+        try { in.close(); } catch (IOException ignored) { /* closing it is all that is asked */ }
     }
 
     private RuntimeException unreachable(IOException e) {
@@ -141,15 +198,17 @@ final class RemoteServer {
         return new UncheckedIOException(what + base + (e.getMessage() == null ? "" : ": " + e.getMessage()), e);
     }
 
-    private Object reply(HttpResponse<String> res) {
-        int status = res.statusCode();
+    private Object reply(HttpResponse<String> res) { return reply(res.statusCode(), res.body()); }
+
+    /** A reply's JSON for a 2xx status, else the exception its status and error body stand for. */
+    private Object reply(int status, String body) {
         if (status / 100 == 2) {
-            try { return Json.parse(res.body()); }
+            try { return Json.parse(body); }
             catch (IllegalArgumentException e) { throw new IllegalStateException(base + " answered with something that isn't JSON: " + e.getMessage()); }
         }
         String message = "HTTP " + status;
         try {
-            Map<String, Object> error = Json.map(Json.map(Json.parse(res.body())).get("error"));
+            Map<String, Object> error = Json.map(Json.map(Json.parse(body)).get("error"));
             if (error != null && error.get("message") instanceof String m) message = m;
         } catch (RuntimeException notJson) { /* the status says it */ }
         if (status == 400 || status == 404) throw new IllegalArgumentException(message);
@@ -183,9 +242,13 @@ final class RemoteServer {
             return reply(json(post("chat/completions", chatBody(messages))));
         }
 
+        /** Streamed ({@link #chatStream}), so that cancelling the future stops the answer on the server too. */
         @Override public CompletableFuture<Reply> chatAsync(List<Message> messages) {
             need(Capability.CHAT);
-            return jsonAsync(post("chat/completions", chatBody(messages)), RemoteModel::reply);
+            Map<String, Object> body = new LinkedHashMap<>(chatBody(messages));
+            body.put("stream", true);
+            body.put("stream_options", Map.of("include_usage", true));
+            return chatStream(post("chat/completions", body));
         }
 
         private Map<String, Object> chatBody(List<Message> messages) {
