@@ -13,6 +13,7 @@ import org.liberationdata.fornax.api.UnsupportedCapabilityException;
 
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -60,6 +61,9 @@ abstract class ChatContract {
     void aPromptLongerThanTheContextIsABadRequest() {
         String tooLong = "kiln ".repeat(20_000);   // past the 8192 tokens both load a model with
         assertThrows(IllegalArgumentException.class, () -> chat().chat(List.of(Message.user(tooLong))));
+        var async = assertThrows(ExecutionException.class,
+                () -> chat().chatAsync(List.of(Message.user(tooLong))).get(5, TimeUnit.MINUTES));
+        assertInstanceOf(IllegalArgumentException.class, async.getCause(), "off the calling thread too");
     }
 
     @Test

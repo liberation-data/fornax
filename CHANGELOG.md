@@ -21,8 +21,8 @@
   refuses audio with a sample no sound has (NaN, infinite) too, which in-process whisper refuses and the client's WAV
   would have clipped. The language names a server gives and their codes are one table in fornax-api, which the server
   uses too.
-- Fornax4j Server answers a transcription in a language whisper doesn't know with a 400, where it was a 500: the
-  request's fault, as it is in-process.
+- Fornax4j Server answers a transcription in a language whisper doesn't know (`param: language`), or of audio too long
+  to resample to 16 kHz (`param: file`), with a 400, where it was a 500: the request's fault, as it is in-process.
 - A new module, `fornax-api`, in preview (#324): ask for a capability, not an engine. `Fornax.open()` gives `Chat`,
   `Embedder` and `Transcriber` handles by model name, checked against the model's traits (`Capability`) before any call,
   with `UnsupportedCapabilityException` for a model that lacks one. Where each model runs comes from `fornax.server` and

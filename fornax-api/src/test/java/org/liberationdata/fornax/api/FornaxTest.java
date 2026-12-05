@@ -196,6 +196,8 @@ class FornaxTest {
             assertEquals(new Reply("Rayleigh", "stop", 12, 3), server.events(stream(sse)));
             assertEquals(new Reply("", "length", 0, 0), server.events(stream(
                     "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n")), "no content");
+            var e = assertThrows(IllegalStateException.class, () -> server.events(stream("data: {not json\n\ndata: [DONE]\n\n")));
+            assertTrue(e.getMessage().contains("streamed something that isn't JSON"), e.getMessage());
         } finally { server.close(); }
     }
 

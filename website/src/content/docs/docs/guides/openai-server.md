@@ -141,7 +141,9 @@ The reply is a WAV, so ask for `response_format: "wav"` (an OpenAI client asking
 languages), and `language` and `prompt`. `response_format` is `json` (the default), `text`, `srt`, `vtt` or
 `verbose_json`, which has the segments, each word's start and end, and the language spoken by its English name
 (`english`), as OpenAI gives it. The server transcribes with Whisper only: `qwen3-asr-0.6b` and `qwen3-asr-1.7b`, which
-give text without word times, are refused (`fornax transcribe --model qwen3-asr-0.6b` runs them).
+give text without word times, are refused (`fornax transcribe --model qwen3-asr-0.6b` runs them). A `language`
+whisper doesn't know is a 400 naming `language`, and audio too long to resample to whisper's 16 kHz a 400 naming
+`file`, as fornax-api's in-process transcriber refuses them.
 
 ## Models
 
