@@ -217,6 +217,20 @@ class LocalRuntimeTest {
         }
     }
 
+    /**
+     * A catalogue model no provider here runs is refused before it is downloaded, not after: the hub is offline, so a
+     * download would fail with an UncheckedIOException rather than say what is missing.
+     */
+    @Test
+    void warmRefusesAModelNoProviderHereRunsBeforeDownloadingIt() {
+        try (var r = new LocalRuntime(settings(List.of("kokoro")))) {
+            r.leases(Capability.CHAT, f -> { throw new AssertionError("not for speech"); });
+            var e = assertThrows(IllegalStateException.class, r::warm);
+            assertEquals("kokoro is for speech, which no engine module here runs", e.getMessage());
+            assertEquals(List.of(), logged, "nothing downloaded");
+        }
+    }
+
     /** Nothing to warm: nothing found, nothing leased. */
     @Test
     void warmWithNoModelsDoesNothing() {

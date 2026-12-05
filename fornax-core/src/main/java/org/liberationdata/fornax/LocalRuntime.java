@@ -188,13 +188,14 @@ public final class LocalRuntime implements AutoCloseable {
      * {@link LocalModels#use} says it is, and leaves it in the pool, so the first request doesn't wait for it: as a
      * server does before it answers. A reference just downloaded has a header to read, which may say otherwise.
      *
-     * @throws IllegalStateException for a model whose use no provider here runs
+     * @throws IllegalStateException for a model whose use no provider here runs, before it is downloaded
      * @throws RuntimeException      as {@link LocalModels#find} and the provider's lease throw, for a model that won't
      *                               download or load
      */
     public void warm() {
         for (String name : settings.models()) {
             Capability use = models.use(name);
+            lease(name, use);   // before the download: a model nothing here runs isn't fetched only to be refused
             Found f = models.find(name, use, true);
             // read from the file found, as the cache alone can't say which file a branch or tag (@main) names
             Path gguf = f.set() == null ? f.files().get("gguf") : null;
@@ -202,14 +203,20 @@ public final class LocalRuntime implements AutoCloseable {
                 Capability now = models.reread(name, gguf);
                 if (now != use) f = models.find(name, use = now, true);
             }
-            var lease = leases.get(use);
-            if (lease == null)
-                throw new IllegalStateException(name + " is for " + use.name().toLowerCase(Locale.ROOT)
-                        + ", which no engine module here runs");
+            var lease = lease(name, use);
             long t0 = System.nanoTime();
             lease.apply(f).close();   // loaded, and left in the pool
             settings.log().accept(String.format(Locale.ROOT, "loaded %s in %.1fs", f.id(), (System.nanoTime() - t0) / 1e9));
         }
+    }
+
+    /** How {@code name}'s models are leased for {@code use}, or {@link #warm}'s refusal if no provider here runs it. */
+    private Function<Found, ? extends ModelPool.Lease<?>> lease(String name, Capability use) {
+        var lease = leases.get(use);
+        if (lease == null)
+            throw new IllegalStateException(name + " is for " + use.name().toLowerCase(Locale.ROOT)
+                    + ", which no engine module here runs");
+        return lease;
     }
 
     /** Unloads every model, once the calls holding them (which their providers stopped) give them back. */
