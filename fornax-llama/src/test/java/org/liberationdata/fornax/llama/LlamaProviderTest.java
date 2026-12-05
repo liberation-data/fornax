@@ -128,4 +128,11 @@ class LlamaProviderTest {
         assertEquals("input is too long for the context", e.getMessage());
         assertSame(tooLong, e.getCause());
     }
+
+    @Test
+    void aModelThatFailedIsNotABadRequest() {
+        var failed = new org.liberationdata.fornax.ModelFailedException("llama embed failed (rc=-3): the GPU stopped answering");
+        assertSame(failed, LlamaProvider.embedError(failed));
+        assertSame(failed, LlamaProvider.chatError(failed));
+    }
 }

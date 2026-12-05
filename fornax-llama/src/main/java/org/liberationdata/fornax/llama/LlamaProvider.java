@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.llama;
 
 import org.liberationdata.fornax.EngineFailure;
+import org.liberationdata.fornax.ModelFailedException;
 import org.liberationdata.fornax.InProcessProvider;
 import org.liberationdata.fornax.LocalModels.Found;
 import org.liberationdata.fornax.api.Capability;
@@ -98,9 +99,11 @@ public final class LlamaProvider extends InProcessProvider {
 
     /**
      * An embedding's failure as an {@link IllegalArgumentException} (a text longer than the context is the request's
-     * fault, as on a server), with the message a server's 400 gives: the engine's without its code.
+     * fault, as on a server), with the message a server's 400 gives: the engine's without its code. A model that failed
+     * ({@link ModelFailedException}: the GPU, not the request) stays as it is, as the server lets it through as a 500.
      */
-    static IllegalArgumentException embedError(IllegalStateException e) {
+    static RuntimeException embedError(IllegalStateException e) {
+        if (e instanceof ModelFailedException failed) return failed;
         return new IllegalArgumentException(EngineFailure.withoutCode(e), e);
     }
 
