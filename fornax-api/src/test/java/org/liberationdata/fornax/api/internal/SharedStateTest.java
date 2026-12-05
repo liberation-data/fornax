@@ -1,6 +1,10 @@
 package org.liberationdata.fornax.api.internal;
 
 import org.junit.jupiter.api.Test;
+import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.Model;
+import org.liberationdata.fornax.api.ModelInfo;
+import org.liberationdata.fornax.api.spi.LocalProvider;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -80,6 +84,45 @@ class SharedStateTest {
         s.close();
         assertEquals(List.of("A"), closed);
         assertThrows(IllegalStateException.class, () -> s.put(A.class, new A()), "closed");
+    }
+
+    /** A provider that records its close, and fails it with {@code failure} unless that is null. */
+    LocalProvider provider(String name, RuntimeException failure) {
+        return new LocalProvider() {
+            @Override public java.util.Set<Capability> capabilities() { return java.util.Set.of(); }
+            @Override public Model open(String id) { return null; }
+            @Override public List<ModelInfo> models() { return List.of(); }
+            @Override public void close() {
+                closed.add(name);
+                if (failure != null) throw failure;
+            }
+        };
+    }
+
+    /**
+     * closeAfter closes every provider, then the state, past any that fails, and gives back (never throws) the first
+     * failure with the rest suppressed in it: the state's own failure too, which a Fornax or a server would else lose.
+     */
+    @Test
+    void closeAfterClosesTheProvidersThenTheStatePastFailures() {
+        var s = new SharedState();
+        s.get(B.class, () -> new B(s.get(A.class, A::new)));   // B fails to close
+        var first = new IllegalStateException("p1 won't close");
+        var second = new IllegalStateException("p2 won't close");
+        RuntimeException e = s.closeAfter(List.of(provider("p1", first), provider("p2", second)));
+        assertSame(first, e);
+        assertEquals(List.of("p1", "p2", "B", "A"), closed, "the providers first, then what they share");
+        assertEquals(2, e.getSuppressed().length);
+        assertSame(second, e.getSuppressed()[0]);
+        assertEquals("B won't close", e.getSuppressed()[1].getCause().getMessage());
+
+        closed.clear();
+        var t = new SharedState();
+        t.get(B.class, () -> new B(new A()));
+        RuntimeException only = t.closeAfter(List.of(provider("p", null)));
+        assertEquals("B won't close", only.getCause().getMessage(), "the state's failure, when no provider failed");
+        assertEquals(List.of("p", "B"), closed);
+        assertNull(new SharedState().closeAfter(List.of(provider("q", null))), "nothing failed");
     }
 
     /** Put after a provider made its own, it would be ignored: refused instead, whether made already or being made. */
