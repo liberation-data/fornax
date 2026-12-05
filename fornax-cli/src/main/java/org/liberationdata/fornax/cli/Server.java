@@ -14,7 +14,11 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.Set;
 
-/** {@code fornax server}: Fornax's engines behind an OpenAI-compatible HTTP API ({@link FornaxServer}). */
+/**
+ * {@code fornax server}: Fornax's engines behind an OpenAI-compatible HTTP API ({@link FornaxServer}). On Linux and macOS
+ * its core dumps are off ({@link Main#main}), unless {@code FORNAX_CORE_DUMPS=on}
+ * ({@link org.liberationdata.fornax.CoreDumps#offForThisServer}).
+ */
 final class Server {
     static final Set<String> OPTIONS = Set.of("model", "port", "host", "api-key", "cors", "budget-gb", "ctx", "idle-minutes", "parallel", "engine");
     static final Set<String> FLAGS = Set.of("allow-downloads");
@@ -94,7 +98,7 @@ final class Server {
                 .idleTimeout(idle == 0 ? null : Duration.ofMinutes(idle)).contextSize(ctx).parallel(parallel)
                 .languageEngine(engine)
                 .allowDownloads(a.has("allow-downloads"))
-                .pullListener(new PullLine(err, terminal)).log(s -> err.println("[fornax] " + s));
+                .pullListener(new PullLine(err, terminal)).log(s -> err.println("[fornax] " + Fmt.name(s)));
         for (String origin : a.all("cors")) b.corsOrigin(origin);
         for (String spec : a.all("model")) {
             var set = ModelCatalog.byName(spec);

@@ -83,4 +83,10 @@ class WordPieceTest {
             assertThrows(IllegalArgumentException.class, () -> WordPiece.fromTokenizerJson(file), post);
         }
     }
+
+    /** A tokenizer.json nested a million deep is refused as any other unreadable one is, not a StackOverflowError. */
+    @Test
+    void aDeeplyNestedFileIsRefused() {
+        assertThrows(IllegalArgumentException.class, () -> WordPiece.fromTokenizerJson("{\"model\": " + "[".repeat(1_000_000)));
+    }
 }

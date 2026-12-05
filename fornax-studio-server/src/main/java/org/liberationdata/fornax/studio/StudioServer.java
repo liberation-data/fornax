@@ -3,6 +3,7 @@ package org.liberationdata.fornax.studio;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.CoreDumps;
 import org.liberationdata.fornax.NativeLibrary;
 import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.llama.LlamaModel;
@@ -68,7 +69,8 @@ import java.util.regex.Pattern;
  * {@code fornax.studio.ffmpeg} / {@code FORNAX_STUDIO_FFMPEG} (the ffmpeg that makes a video's .mp4; else the PATH's),
  * {@code FORNAX_STUDIO_HOME} (~/.fornax-studio, where outputs are kept), {@code FORNAX_STUDIO_IDLE_MINUTES} (15),
  * {@code FORNAX_STUDIO_PARENT_PID}: the app that started it, whose exit ends the server too, so a model never stays on
- * the GPU after the app has gone, and {@code FORNAX_STUDIO_SECRET} (environment only; see below).
+ * the GPU after the app has gone, and {@code FORNAX_STUDIO_SECRET} (environment only; see below). On Linux and macOS its
+ * core dumps are off, unless {@code FORNAX_CORE_DUMPS=on} ({@link CoreDumps#offForThisServer}).
  *
  * <p>Who may call it. Listening on loopback alone doesn't keep out the web pages open in the user's browser: a page can
  * send a "simple" POST to 127.0.0.1 with no CORS preflight, and DNS rebinding gets round the same-origin check. So every
@@ -170,6 +172,9 @@ public final class StudioServer {
     }
 
     public static void main(String[] args) throws Exception {
+        // Before any engine loads: an abort() would leave a core holding the prompts, the models and the secret. The
+        // hard limit is inherited by what this starts (ffmpeg), which is intended: it handles the same frames and sound.
+        CoreDumps.offForThisServer("Fornax Studio's server");
         int port = Integer.parseInt(setting("fornax.studio.port", "FORNAX_STUDIO_PORT", "5191"));
         long budget = (long) (Double.parseDouble(setting("fornax.studio.budget", "FORNAX_STUDIO_BUDGET_GB", "24")) * (1L << 30));
         Set<Catalog.Kind> stubs = EnumSet.noneOf(Catalog.Kind.class);
@@ -697,10 +702,7 @@ public final class StudioServer {
                 }
                 var usage = reply.get("usage") instanceof Map<?, ?> u ? (Map<String, Object>) u : Map.<String, Object>of();
                 String text = content(reply);
-                Object parsed = null;
-                if (schema != null) {
-                    try { parsed = Json.parse(text); } catch (IllegalArgumentException cutOff) { parsed = null; }
-                }
+                Object parsed = schema == null ? null : jsonOrNull(text);
                 sse.send("done", timing(t0, first.get(), Json.num(usage, "prompt_tokens", 0), Json.num(usage, "completion_tokens", 0),
                         Json.obj("text", text, "json", parsed, "finishReason", reply.get("finish_reason"),
                                 "width", width, "height", height, "read", read, "readSeconds", read == null ? null : readSeconds,
@@ -709,6 +711,14 @@ public final class StudioServer {
                 sse.send("error", Json.obj("message", message(e)));
             }
         }
+    }
+
+    /**
+     * A model's answer to a JSON schema, parsed, or null when it isn't JSON: cut off by maxTokens, or nested past
+     * {@link Json#parse}'s limit.
+     */
+    static Object jsonOrNull(String text) {
+        try { return Json.parse(text); } catch (IllegalArgumentException notJson) { return null; }
     }
 
     /** The sample rates a WAV to transcribe may have, as FornaxServer takes: telephone audio's to studio audio's. */

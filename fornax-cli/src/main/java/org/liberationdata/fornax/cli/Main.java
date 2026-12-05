@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.cli;
 
+import org.liberationdata.fornax.CoreDumps;
 import org.liberationdata.fornax.hub.RepoIndex;
 import org.liberationdata.fornax.cli.Args.UsageException;
 import org.liberationdata.fornax.hub.HubException;
@@ -10,6 +11,7 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.PrintStream;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
@@ -54,6 +56,10 @@ public final class Main {
 
     public static void main(String[] argv) {
         Server.httpLimits();   // before any HTTP server class loads
+        // fornax server loads models in this process, so an engine's abort() would leave a core holding the prompts, the
+        // models and the API key: off before any engine loads. The other commands run in the user's own terminal, at
+        // the user's limit.
+        if (argv.length > 0 && argv[0].equals("server")) CoreDumps.offForThisServer("fornax server");
         System.exit(run(argv, System.out, System.err));
     }
 
@@ -94,22 +100,32 @@ public final class Main {
                 default -> throw new IllegalStateException(cmd);
             };
         } catch (UsageException e) {
-            err.println("fornax " + cmd + ": " + e.getMessage() + "\n\n" + help);
+            err.println("fornax " + cmd + ": " + Fmt.message(e.getMessage()) + "\n\n" + help);
             return 2;
         } catch (Failure | HubException | IllegalArgumentException e) {   // IAE: a bad --revision, say
-            err.println("fornax " + cmd + ": " + e.getMessage());
+            err.println("fornax " + cmd + ": " + Fmt.message(e.getMessage()));
             return 1;
         } catch (LinkageError e) {   // the engine's native library is missing or wouldn't load
             Throwable root = e;
             while (root.getCause() != null) root = root.getCause();
-            err.println("fornax " + cmd + ": couldn't load the native engine: " + root.getMessage()
+            err.println("fornax " + cmd + ": couldn't load the native engine: " + Fmt.message(root.getMessage())
                     + "\n  run fornax info to see where Fornax looks for " + Info.names());
             return 1;
         } catch (IOException e) {
-            err.println("fornax " + cmd + ": " + describe(e));
+            err.println("fornax " + cmd + ": " + Fmt.name(describe(e)));   // its message may be a path in the cache
+            return 1;
+        } catch (UncheckedIOException e) {   // reading the cache, say: uncaught, the JVM would print it as it is
+            err.println("fornax " + cmd + ": " + Fmt.name(e.getMessage()));
             return 1;
         } catch (IllegalStateException e) {   // an engine reporting a failure (load or generate)
-            err.println("fornax " + cmd + ": " + e.getMessage());
+            err.println("fornax " + cmd + ": " + Fmt.message(e.getMessage()));
+            return 1;
+        } catch (RuntimeException e) {   // a mistake here or in a library: its trace, whose messages the JVM would print as they are
+            var seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Throwable, Boolean>());
+            for (Throwable t = e; t != null && seen.add(t); t = t.getCause()) {   // causes may go round, which the JVM stops too
+                err.println((t == e ? "fornax " + cmd + ": " : "Caused by: ") + Fmt.message(t.toString()));
+                for (var frame : t.getStackTrace()) err.println("\tat " + Fmt.name(frame.toString()));
+            }
             return 1;
         }
     }

@@ -128,6 +128,45 @@ class PullTest {
 
     Path snapshot(String file) { return root.resolve("hub/models--acme--Tiny-GGUF/snapshots/" + COMMIT + "/" + file); }
 
+    private String listed(List<String> names, boolean terminal) throws IOException { return listed(names, terminal, "\n"); }
+
+    private String listed(List<String> names, boolean terminal, String input) throws IOException {
+        var b = new ByteArrayOutputStream();
+        var ps = new PrintStream(b, true, StandardCharsets.UTF_8);
+        String files = String.join(",", names.stream().map(n -> "{\"rfilename\":" + org.liberationdata.fornax.Json.quote(n) + ",\"size\":5}").toList());
+        var hub2 = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        hub2.createContext("/", ex -> send(ex, 200, ("{\"sha\":\"" + COMMIT + "\",\"siblings\":[" + files + "]}").getBytes(StandardCharsets.UTF_8)));
+        hub2.start();
+        try {
+            new Pull(hub(), new RepoIndex(URI.create("http://127.0.0.1:" + hub2.getAddress().getPort()), null), ps, ps,
+                    new BufferedReader(new StringReader(input)), terminal).run(Args.parse(List.of(REPO), Pull.OPTIONS, Set.of()));
+        } finally {
+            hub2.stop(0);
+        }
+        return b.toString(StandardCharsets.UTF_8);
+    }
+
+    @Test
+    void aRepoListingPrintsNoNameThatATerminalActsOn() throws Exception {
+        for (boolean gguf : new boolean[]{true, false}) {
+            String ext = gguf ? ".gguf" : ".bin";
+            String s = listed(List.of("a\u202eb" + ext, "c" + ext, "evil\u001b[2J" + ext, "line\nbreak" + ext), gguf);
+            assertTrue(s.contains("a?b" + ext) && s.contains(" c" + ext), s);
+            assertFalse(s.contains("evil") || s.contains("break") || s.contains("\u001b") || s.contains("\u202e"), s);
+        }
+    }
+
+    @Test
+    void aCommandToCopyHasNoNameThatAShellReads() throws Exception {
+        for (String ext : new String[]{".gguf", ".bin"}) {
+            String join = ext.equals(".gguf") ? ":" : " ";
+            String s = listed(List.of("$(touch x)-Q4_K_M" + ext, "-o" + ext, "good-Q8_0" + ext), false);
+            assertTrue(s.contains("fornax pull " + REPO + join + "good-Q8_0" + ext), s);
+            s = listed(List.of("$(touch x)-Q4_K_M" + ext), false);
+            assertTrue(s.contains("fornax pull " + REPO + join + "FILE") && !s.contains("fornax pull " + REPO + join + "$("), s);
+        }
+    }
+
     @Test
     void downloadsIntoTheHubLayout() throws Exception {
         assertEquals(0, pull(null, REPO, "README.md", "tiny-Q8_0.gguf"));
@@ -264,5 +303,38 @@ class PullTest {
     static String hex(String algorithm, byte[] b) {
         try { return HexFormat.of().formatHex(MessageDigest.getInstance(algorithm).digest(b)); }
         catch (Exception e) { throw new IllegalStateException(e); }
+    }
+
+    @Test
+    void aUrlsReferenceIsACommandToCopyOnlyIfNoShellReadsIt() {
+        String hub = "https://huggingface.co/";
+        var e = assertThrows(Args.UsageException.class, () -> pull(null, hub + REPO + "/blob/dev/sub/x.gguf"));
+        assertTrue(e.getMessage().endsWith("use fornax pull " + REPO + "@dev:sub/x.gguf"), e.getMessage());
+        for (String odd : new String[]{"/blob/main/$(touch x).gguf", "/blob/main/a b.gguf", "/blob/$(x)/a.gguf", "/blob/main/a;x"}) {
+            e = assertThrows(Args.UsageException.class, () -> pull(null, hub + REPO + odd));
+            assertEquals("a URL isn't a model reference: give org/name[@REV][:TAG]", e.getMessage());
+        }
+    }
+
+    @Test
+    void theTryItLineHasNoNameThatAShellReads() throws Exception {
+        Path odd = snapshot("$(touch x).gguf");
+        Files.createDirectories(odd.getParent());
+        Files.writeString(odd, "12345");
+        assertFalse(listed(List.of("$(touch x).gguf"), true, "1\n").contains("Try it"));
+        Files.writeString(snapshot("good.gguf"), "12345");
+        assertTrue(listed(List.of("good.gguf"), true, "1\n").contains("Try it: fornax chat " + REPO + ":good.gguf"));
+    }
+
+    @Test
+    void theDownloadingHeaderIsPrintedWithoutWhatATerminalActsOn() throws Exception {
+        server.createContext("/api/models/" + REPO + "/revision/de", ex -> send(ex, 200, ("{\"sha\":\"" + COMMIT
+                + "\",\"siblings\":[{\"rfilename\":\"gone.gguf\",\"size\":5}]}").getBytes(StandardCharsets.UTF_8)));
+        out = new ByteArrayOutputStream();
+        assertThrows(HubException.class, () -> Models.fetch(REPO + "@de\u001b[2Jv", org.liberationdata.fornax.hub.ModelSet.Kind.CHAT, "chat", true,
+                hub(), new PrintStream(out, true, StandardCharsets.UTF_8), false));
+        String s = out.toString(StandardCharsets.UTF_8);
+        assertTrue(s.startsWith("[fornax] downloading " + REPO + "@de?[2Jv"), s);
+        assertFalse(s.contains("\u001b"), s);
     }
 }

@@ -59,6 +59,43 @@ ComfyUI never hits this, because PyTorch on ROCm launches many small kernels ins
 
 **When that isn't enough:** a long LTX video can still lose the device; see the next section.
 
+## "A computation in this model failed"
+
+When the GPU runs out of memory or fails while a model computes, the model can't be used any more, as the GPU may still
+have been working on its memory. Language models, speech, speech to text, stem separation and songs handle that like
+this, on the backends that report it:
+
+- The call in progress fails with a `ModelFailedException` (an `IllegalStateException`, as before), and so does every
+  later call on that model. With slots, every request running on it fails, and those queued. `failed()` is then true.
+- Other models in the process go on.
+- `close()` frees it, and the model can be loaded again: a `ModelPool` does that by itself, on the next `acquire`.
+- Only if the close itself fails part-way (the device was lost) is its memory kept until the process ends
+  (`keepsMemory()` is then true). A `ModelPool` counts that memory against its budget, and after a second such close of
+  the same model, four in all, or two holding more than a quarter of the budget, it says to restart.
+- The OpenAI server answers 503 with the code `model_failed`.
+- A model that fails in a compute as it loads keeps its memory. After three of those, no model is loaded by that
+  engine until the process is restarted.
+- An [isolated](/docs/guides/isolation/) model is different: only the call in progress fails (and any other of its
+  calls running then), its worker is ended, or retired while other models' calls run in it, and the next call loads the
+  model in a new one. Later calls don't fail, and `failed()` stays false, so a `ModelPool` keeps lending it.
+
+### "The GPU device was lost; restart the application"
+
+A lost device can't be used again by the process that lost it. Every model on it fails with this message, and so does a
+load. A `ModelPool`, and so the OpenAI server, loads nothing more once it has seen it: each request that needs a model
+loaded gets the message, without another try. Restart the process. An isolated model's worker is a process of its own,
+so it restarts itself: the call that failed (or the load) is told that the device was lost in the model's worker, with
+the backend's message as its cause, and the next one runs in a new worker. Your process, and a `ModelPool` in it, go on.
+
+| Backend | When a computation fails |
+|---|---|
+| Vulkan | as above |
+| Metal | as above |
+| HIP, CUDA | the engine ends the process. Isolate the model to lose only its worker |
+| CPU | as above |
+
+Images and video aren't covered yet: there, such a failure may end the process.
+
 ## Device lost or ring timeout on long video
 
 **What you see:** a long LTX clip on Vulkan (a 313-frame clip refined at 1344×896, for example) loses the device on

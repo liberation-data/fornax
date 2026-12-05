@@ -68,6 +68,29 @@ class FornaxServerTest {
         return out;
     }
 
+    /** A client that sent it again by itself would fail the model's replacement too, and that is the last one. */
+    @Test void aFailedModelsAnswerAsksNoClientToSendItAgain() throws Exception {
+        engines.failure = new org.liberationdata.fornax.ModelFailedException("a computation failed in /home/someone/models/m.gguf");
+        var r = post("/v1/chat/completions", "{\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
+        assertEquals(503, r.statusCode(), r.body());
+        assertEquals("model_failed", get(json(r), "error", "code"));
+        assertFalse(r.body().contains("someone"), r.body());
+        assertEquals("false", r.headers().firstValue("x-should-retry").orElseThrow());
+        assertTrue(r.headers().firstValue("Retry-After").isEmpty());
+    }
+
+    /** The pool's refusal once the device is lost, which every request that needs a model loaded gets: it says to restart. */
+    @Test void aLostDeviceSaysToRestartTheServer() throws Exception {
+        String lost = "the model failed (rc=17): ggml_vulkan: the GPU device was lost; restart the application"
+                + " (an isolation worker restarts itself)";
+        engines.failure = new org.liberationdata.fornax.ModelFailedException(lost);
+        var r = post("/v1/chat/completions", "{\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
+        assertEquals(503, r.statusCode(), r.body());
+        assertEquals("model_failed", get(json(r), "error", "code"));
+        assertEquals(lost, get(json(r), "error", "message"));
+        assertEquals("false", r.headers().firstValue("x-should-retry").orElseThrow());
+    }
+
     @Test void aChatCompletion() throws Exception {
         var r = post("/v1/chat/completions", "{\"model\": \"qwen3-4b\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}], \"temperature\": 0.2, \"seed\": 7, \"max_tokens\": 30}");
         assertEquals(200, r.statusCode(), r.body());
@@ -510,7 +533,7 @@ class FornaxServerTest {
         String nested = "{\"a\": ".repeat(Json.MAX_DEPTH - 1) + "1" + "}".repeat(Json.MAX_DEPTH - 1);
         assertEquals(400, post("/v1/chat/completions", nested).statusCode(), "deep, but only 400 for having no messages");
         assertTrue(get(json(post("/v1/chat/completions", nested)), "error", "message").toString().contains("messages"));
-        assertTrue(get(json(deep), "error", "message").toString().contains("nested"), deep.body());
+        assertTrue(get(json(deep), "error", "message").toString().contains("nested more than 128 levels deep"), deep.body());
         assertTrue(get(json(post("/v1/chat/completions", "{\"s\": \"" + "[".repeat(1000) + "\"}")), "error", "message").toString()
                 .contains("messages"), "brackets in a string aren't nesting");
     }

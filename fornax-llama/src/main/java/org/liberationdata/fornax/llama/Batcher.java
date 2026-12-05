@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.llama;
 
 import org.liberationdata.fornax.Call;
+import org.liberationdata.fornax.ModelFailedException;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -34,6 +35,9 @@ final class Batcher implements AutoCloseable {
 
         /** One step for every running request; their pieces and ends go to events. */
         void step(Events events);
+
+        /** A request ended because a computation in the model failed part-way, with the engine's message: it can't be used any more. */
+        default void failed(String message) {}
     }
 
     /** What a step reports. */
@@ -83,7 +87,7 @@ final class Batcher implements AutoCloseable {
     String run(Call call, IntSupplier add, Consumer<String> onPiece) {
         Request r = new Request(call, add, onPiece);
         synchronized (lock) {
-            if (failed != null) throw new IllegalStateException(name + "'s batch loop failed", failed);
+            if (failed != null) throw ended(failed);
             if (closed) throw new CancellationException(name + " was closed");
             pending.add(r);
             if (thread == null) {
@@ -99,6 +103,14 @@ final class Batcher implements AutoCloseable {
             if (e.getCause() instanceof Error err) throw err;
             throw e;
         }
+    }
+
+    /** What a request gets once the loop has ended for this: each its own, as a stack trace belongs to one thread. */
+    private IllegalStateException ended(Throwable why) {
+        if (!(why instanceof ModelFailedException)) return new IllegalStateException(name + "'s batch loop failed", why);
+        var e = new ModelFailedException(why.getMessage());
+        e.initCause(why);
+        return e;
     }
 
     /** Stops the loop once the requests in flight have ended (the caller has seen to that), and waits for it. */
@@ -135,8 +147,9 @@ final class Batcher implements AutoCloseable {
         @Override public void done(int seq, int rc, String response) {
             Request r = running.remove(seq);
             if (r == null) return;
+            if (rc == LlamaModel.DEAD) engine.failed(response);   // before anyone hears of it, or a pool could lend the model again
             if (rc == 0) r.response.complete(response);
-            else r.response.completeExceptionally(new IllegalStateException("llama chat failed (rc=" + rc + "): " + response));
+            else r.response.completeExceptionally(LlamaModel.failure("chat", rc, response));
         }
     };
 
@@ -175,7 +188,7 @@ final class Batcher implements AutoCloseable {
             }
             left.addAll(running.values());
             running.clear();
-            for (Request r : left) r.response.completeExceptionally(new IllegalStateException(name + "'s batch loop failed", t));
+            for (Request r : left) r.response.completeExceptionally(ended(t));
         }
     }
 }

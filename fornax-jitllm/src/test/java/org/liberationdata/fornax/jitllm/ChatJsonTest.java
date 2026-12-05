@@ -103,6 +103,13 @@ class ChatJsonTest {
         }
     }
 
+    /** A request nested a million deep is a bad request like any JSON that isn't one, not a StackOverflowError. */
+    @Test void aDeeplyNestedRequestIsABadRequest() {
+        String deep = "{\"messages\": [{\"role\": \"user\", \"content\": " + "[".repeat(1_000_000);
+        IllegalStateException e = assertThrows(IllegalStateException.class, () -> ChatJson.parse(deep));
+        assertTrue(e.getMessage().contains("nested more than 128 levels deep"), e.getMessage());
+    }
+
     @Test void responseHasLlamaModelsShape() {
         Object doc = Json.parse(ChatJson.response(new ChatJson.Reply("Hello \"you\"", 5, 3, "length", false)));
         assertEquals("assistant", Json.get(doc, "message", "role"));

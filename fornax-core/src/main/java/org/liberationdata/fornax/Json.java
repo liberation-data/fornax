@@ -33,7 +33,10 @@ public final class Json {
         return b.append('"').toString();
     }
 
-    /** Parses a JSON document. Throws IllegalArgumentException on malformed input. */
+    /**
+     * Parses a JSON document. Throws IllegalArgumentException on malformed input, and on arrays and objects nested
+     * more than {@value #MAX_DEPTH} deep.
+     */
     public static Object parse(String json) {
         Parser p = new Parser(json);
         Object v = p.value();
@@ -53,9 +56,16 @@ public final class Json {
         return v;
     }
 
+    /**
+     * The deepest {@link #parse} nests arrays and objects. The parser recurses, a few stack frames a level, so without
+     * a limit a deep enough document would end in a StackOverflowError rather than an IllegalArgumentException. 128
+     * is as deep as llama.cpp takes a JSON schema, and as fornax-server takes a request body.
+     */
+    public static final int MAX_DEPTH = 128;
+
     private static final class Parser {
         final String s;
-        int i;
+        int i, depth;
 
         Parser(String s) { this.s = s; }
 
@@ -78,9 +88,10 @@ public final class Json {
 
         Object value() {
             char c = peek();
+            if ((c == '{' || c == '[') && depth == MAX_DEPTH) throw error("nested more than " + MAX_DEPTH + " levels deep");
             return switch (c) {
-                case '{' -> object();
-                case '[' -> array();
+                case '{' -> { depth++; try { yield object(); } finally { depth--; } }
+                case '[' -> { depth++; try { yield array(); } finally { depth--; } }
                 case '"' -> string();
                 case 't' -> literal("true", Boolean.TRUE);
                 case 'f' -> literal("false", Boolean.FALSE);

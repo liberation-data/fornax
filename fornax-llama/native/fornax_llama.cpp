@@ -1,4 +1,5 @@
 #include "fornax_llama.h"
+#include "fornax_failed.h"
 #include "llama.h"
 #include "chat.h"
 #include "common.h"
@@ -8,6 +9,7 @@
 #include "sampling.h"
 #include "gguf.h"
 #include "fornax_llama_vocab.h"
+#include "fornax_log.h"
 
 #include <algorithm>
 #include <atomic>
@@ -20,11 +22,15 @@
 #include <memory>
 #include <random>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace {
 thread_local std::string g_err;
 int fail(const std::string & e, int rc) { g_err = e; return rc; }
+
+// A call whose computation failed part-way, and every later call of that model (fornax_failed.h).
+const int DEAD = 17;
 
 char * dup(const std::string & s) {
     char * p = (char *) malloc(s.size() + 1);
@@ -34,7 +40,8 @@ char * dup(const std::string & s) {
 }
 
 // Runs what a call does apart from computing (parsing, tokenizing, allocating): an exception there fails the call, where
-// crossing the C boundary would end the process. failed is what the function returns for one.
+// crossing the C boundary would end the process. failed is what the function returns for one. A call on a handle that may
+// compute goes through on_handle, which runs this inside the model's breaker.
 template <class R, class F>
 R guarded(const char * what, R failed, F && body) noexcept {
     try {
@@ -44,11 +51,6 @@ R guarded(const char * what, R failed, F && body) noexcept {
     }
     return failed;
 }
-
-// Runs what starts or waits for a compute, in a call that isn't a chat: an exception there ends the process, as it always
-// did. After one, the GPU may still be working on this call's buffers, so nothing may be freed, and no other graph started.
-template <class F>
-auto in_compute(F && f) noexcept { return f(); }
 
 struct sampler_deleter {
     void operator()(llama_sampler * s) const { llama_sampler_free(s); }
@@ -110,6 +112,10 @@ struct fornax_llama_slot {
 };
 
 struct fornax_llama {
+    // Open once a call's computation failed part-way: the GPU may still be at work on this handle's memory, and its backend
+    // holds what was half recorded. Nothing runs on it again (fornax_failed.h). Set on the thread that runs a call, read
+    // from any.
+    fornax_failed::breaker failed;
     common_chat_templates_ptr tmpls;
     llama_model *   model = nullptr;
     llama_context * ctx   = nullptr;
@@ -125,6 +131,53 @@ struct fornax_llama {
 };
 
 namespace {
+// As guarded_compute refuses: a lost device's LOST first, as the breaker's own message may say to load the model again.
+int fail_dead(fornax_llama * h) { return fail(fornax_failed::dead_message(h->failed), DEAD); }
+
+// guarded, for a call on a handle that may compute, inside the model's breaker (fornax_failed.h): refused at once on a
+// model that failed, and failed with DEAD when its computation fails part-way, the model refusing every later call. The
+// Metal count is read once body has read its result or waited for its last graph: llama_get_logits and
+// llama_get_embeddings synchronize.
+template <class F>
+int on_handle(fornax_llama * h, const char * what, F && body) noexcept {
+    return fornax_failed::guarded_compute(h->failed, DEAD, 7, fail, [&] { return guarded(what, 7, body); });
+}
+
+// guarded, for a call on a handle that computes nothing (a batch add, which takes a slot): refused on a model that failed,
+// but not failed by a Metal count that moved while it ran, which another model's failure may have done and which would
+// leave the slot running with no caller. A step, which computes, fails a model's requests.
+template <class F>
+int on_handle_no_compute(fornax_llama * h, const char * what, F && body) noexcept {
+    if (h->failed.open()) return fail_dead(h);
+    return guarded(what, 7, body);
+}
+
+// Frees what a handle holds, for a load that failed (in its scope: what a failed compute leaves is kept) or a close. A wait
+// may throw here, another model having lost the device: what is left is kept then.
+void release(fornax_llama * h) {
+    if (h->ctx) try { llama_synchronize(h->ctx); } catch (...) {}
+    if (fornax_failed::scope::threw()) return;
+    // The slots' sequences aren't cleared, which may be work for the device: the context goes whole.
+    h->slots.clear();
+    h->tmpls.reset();
+    if (h->batch) llama_batch_ext_free(h->batch);
+    if (h->ctx) llama_free(h->ctx);
+    if (h->mctx && !fornax_failed::scope::threw()) mtmd_free(h->mctx);
+    if (h->model && !fornax_failed::scope::threw()) llama_model_free(h->model);
+}
+
+// A load that failed.
+void discard(fornax_llama * h) {
+    release(h);
+    delete h;
+}
+
+// A token is sampled after synchronize() has waited: a grammar may throw there, which is the request's failure and no
+// more. What throws in the compute or the wait is the model's (fornax_failed.h).
+void synchronize(fornax_llama * h) { llama_synchronize(h->ctx); }
+
+int process(fornax_llama * h) { return llama_process(h->ctx, LLAMA_PROCESS_TYPE_DECODE, h->batch); }
+
 // A pooled handle (fornax_llama_create_pooled) has no logits to sample from.
 int require_generative(fornax_llama * h) {
     if (!h->slots.empty()) return fail("this model was loaded with slots: its requests go through fornax_llama_batch_add", 16);
@@ -156,7 +209,8 @@ int decode(fornax_llama * h, const llama_token * cur, int n_cur, int pos, fornax
     if (n_cur <= 0) return -1;  // nothing to decode: the logits a caller samples next would be an earlier call's, or none
     const int n_batch = (int) llama_n_batch(h->ctx);
     for (int from = 0; from < n_cur; from += n_batch) {
-        if (from > 0 && cb && cb("", user) != 0) return DECODE_STOPPED;
+        // waits for the batches before, so the call that stops is the one a failure of theirs fails (on_handle)
+        if (from > 0 && cb && cb("", user) != 0) { llama_synchronize(h->ctx); return DECODE_STOPPED; }
         const int n = std::min(n_cur - from, n_batch);
         llama_batch_ext_clear(h->batch);
         for (int i = 0; i < n; i++) {
@@ -166,7 +220,7 @@ int decode(fornax_llama * h, const llama_token * cur, int n_cur, int pos, fornax
             llama_batch_ext_set_pos(h->batch, idx, &p);
         }
         if (from + n == n_cur) llama_batch_ext_set_output_logits(h->batch, n - 1, true);
-        if (int r = llama_process(h->ctx, LLAMA_PROCESS_TYPE_DECODE, h->batch); r != 0) return r;
+        if (int r = process(h); r != 0) return r;
     }
     return 0;
 }
@@ -179,6 +233,7 @@ int generate(fornax_llama * h, llama_sampler * smpl, int pos, int cells, int max
     const int n_ctx = (int) llama_n_ctx(h->ctx);
     whole_characters text;
     while (max_tokens <= 0 || generated < max_tokens) {
+        synchronize(h);
         llama_token tok = llama_sampler_sample(smpl, h->ctx, -1);
         if (llama_vocab_is_eog(h->vocab, tok)) break;
         std::string piece = text.take(common_token_to_piece(h->vocab, tok, true));  // a token of any length
@@ -190,6 +245,7 @@ int generate(fornax_llama * h, llama_sampler * smpl, int pos, int cells, int max
         pos++;
         cells++;
     }
+    llama_synchronize(h->ctx);  // the last decode, when max_tokens ended the loop: its failure is this call's
     return 0;
 }
 
@@ -427,7 +483,7 @@ int eval_chunks(fornax_llama * h, const mtmd_input_chunks * chunks, int * out_po
     if (n >= n_ctx) return fail("prompt (" + std::to_string(n) + " tokens) exceeds context " + std::to_string(n_ctx), 2);
     llama_memory_clear(llama_get_memory(h->ctx), true);
     llama_pos new_pos = 0;
-    if (int r = mtmd_helper_eval_chunks(h->mctx, h->ctx, chunks, 0, 0, (int) llama_n_batch(h->ctx), true, &new_pos); r != 0)
+    if (int r = (mtmd_helper_eval_chunks(h->mctx, h->ctx, chunks, 0, 0, (int) llama_n_batch(h->ctx), true, &new_pos)); r != 0)
         return fail("evaluating the prompt and media failed: " + std::to_string(r), 8);
     *out_pos = (int) new_pos;
     *out_n_prompt = n;
@@ -549,7 +605,7 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
     *out_response_json = nullptr;
     if (int rc = require_generative(h); rc != 0) return rc;
     chat_sampler_ptr smpl;
-    return guarded("chat", 7, [&]() -> int {
+    return on_handle(h, "chat", [&]() -> int {
         common_json req = common_json::parse(request_json);
         request_media media;
         if (req.contains("messages")) take_media(h, req.at("messages"), images, audio, media);
@@ -595,6 +651,7 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
                 pos += (int) cur.size();
                 cells += (int) cur.size();
             }
+            synchronize(h);
             llama_token tok = common_sampler_sample(smpl.get(), h->ctx, -1);
             common_sampler_accept(smpl.get(), tok, true);
             if (llama_vocab_is_eog(h->vocab, tok)) break;
@@ -609,17 +666,17 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
     });
 }
 
+// llama.cpp's and mtmd's log: quiet by default (only errors), all of it with FORNAX_VERBOSE; made printable either way.
+void log_line(ggml_log_level level, const char * text, void *) {
+    if (level >= GGML_LOG_LEVEL_ERROR || fornax_log::verbose()) fornax_log::print(text);
+}
+
 // Process-wide setup (once), then the model's weights. The caller creates the context. A model whose vocabulary would
 // end the process (fornax_llama_vocab.h) is refused: before llama.cpp loads it, when its header says so, or after.
 fornax_llama * load_model(const char * model_path, int n_gpu_layers) {
     static bool inited = false;
     if (!inited) {
-        // Quiet by default: only errors, unless FORNAX_VERBOSE is set.
-        if (!getenv("FORNAX_VERBOSE")) {
-            llama_log_set([](ggml_log_level level, const char * text, void *) {
-                if (level >= GGML_LOG_LEVEL_ERROR) fputs(text, stderr);
-            }, nullptr);
-        }
+        llama_log_set(log_line, nullptr);
         llama_backend_init();
         inited = true;
     }
@@ -718,8 +775,9 @@ int run_pooled(fornax_llama * h, const std::vector<std::vector<llama_token>> & i
             next++;
         }
         llama_memory_clear(llama_get_memory(h->ctx), true);  // each batch stands alone
-        if (int r = llama_process(h->ctx, LLAMA_PROCESS_TYPE_DECODE, h->batch); r != 0)
+        if (int r = process(h); r != 0)
             return h->cancelled.load() ? fail("cancelled", 13) : fail("llama_process failed: " + std::to_string(r), 3);
+        synchronize(h);
         for (size_t i = first; i < next; i++) {
             const float * v = llama_get_embeddings_seq(h->ctx, (llama_seq_id) (i - first));
             if (!v) return fail("no pooled output for input " + std::to_string(i), 16);
@@ -796,18 +854,20 @@ extern "C" {
 const char * fornax_llama_last_error(void) { return g_err.c_str(); }
 
 fornax_llama * fornax_llama_create(const char * model_path, int n_gpu_layers, int n_ctx) {
+    if (const char * why = fornax_failed::load_scope::refusal()) { g_err = why; return nullptr; }
+    fornax_failed::load_scope loading;
     auto * h = load_model(model_path, n_gpu_layers);
     if (!h) return nullptr;
     llama_context_params cp = llama_context_default_params();
     cp.n_ctx   = n_ctx > 0 ? n_ctx : 0;
     h->ctx = llama_init_from_model(h->model, cp);
-    if (!h->ctx) { g_err = "failed to create llama_context"; fornax_llama_destroy(h); return nullptr; }
+    if (!h->ctx) { g_err = "failed to create llama_context"; discard(h); return nullptr; }
     h->batch = llama_batch_ext_init(h->ctx);
     try {
         h->tmpls = common_chat_templates_init(h->model, "");
     } catch (const std::exception & e) {
         g_err = std::string("chat template: ") + e.what();
-        fornax_llama_destroy(h);
+        discard(h);
         return nullptr;
     }
     return h;
@@ -816,10 +876,12 @@ fornax_llama * fornax_llama_create(const char * model_path, int n_gpu_layers, in
 int fornax_llama_complete(fornax_llama * h, const char * prompt, int max_tokens, float temperature, float top_p,
                         float min_p, uint32_t seed, fornax_llama_token_cb cb, void * user, char ** out_text,
                         int * out_n_prompt, int * out_n_generated) {
-    return guarded("complete", 7, [&]() -> int {
-    *out_text = nullptr;
+    *out_text = nullptr;  // before the model's breaker can refuse the call
+    // Outside the breaker: refusing a slots or pooled model computes nothing, and must not trip it (a Metal count another
+    // model moved meanwhile would, and a slots model's busy requests would then wait for a step that refuses).
     if (int rc = require_generative(h); rc != 0) return rc;
-    in_compute([&] { llama_memory_clear(llama_get_memory(h->ctx), true); return 0; });
+    return on_handle(h, "complete", [&]() -> int {
+    llama_memory_clear(llama_get_memory(h->ctx), true);
 
     const int len = (int) strlen(prompt);
     int n = -llama_tokenize(h->vocab, prompt, len, nullptr, 0, true, true);
@@ -839,14 +901,15 @@ int fornax_llama_complete(fornax_llama * h, const char * prompt, int max_tokens,
     llama_token tok;
     while (max_tokens <= 0 || generated < max_tokens) {
         if (pos + n_cur > n_ctx) break;  // context full: return what we have
-        int r = in_compute([&] { return decode(h, cur, n_cur, pos, cb, user); });
+        int r = decode(h, cur, n_cur, pos, cb, user);
         if (r == DECODE_STOPPED) break;
         if (r != 0) {
             rc = fail("llama_process failed: " + std::to_string(r), 3);
             break;
         }
         pos += n_cur;
-        tok = in_compute([&] { return llama_sampler_sample(smpl.get(), h->ctx, -1); });
+        synchronize(h);
+        tok = llama_sampler_sample(smpl.get(), h->ctx, -1);
         if (llama_vocab_is_eog(h->vocab, tok)) break;
         std::string piece = text.take(common_token_to_piece(h->vocab, tok, true));  // a token of any length
         out += piece;
@@ -867,13 +930,11 @@ int fornax_llama_chat_json(fornax_llama * h, const char * request_json, fornax_l
 }
 
 fornax_llama * fornax_llama_create_mm(const char * model_path, const char * mmproj_path, int n_gpu_layers, int n_ctx) {
+    if (const char * why = fornax_failed::load_scope::refusal()) { g_err = why; return nullptr; }
+    fornax_failed::load_scope loading;
     fornax_llama * h = fornax_llama_create(model_path, n_gpu_layers, n_ctx);
     if (!h) return nullptr;
-    if (!getenv("FORNAX_VERBOSE")) {
-        mtmd_helper_log_set([](ggml_log_level level, const char * text, void *) {
-            if (level >= GGML_LOG_LEVEL_ERROR) fputs(text, stderr);
-        }, nullptr);
-    }
+    mtmd_helper_log_set(log_line, nullptr);
     mtmd_context_params mp = mtmd_context_params_default();
     mp.use_gpu       = n_gpu_layers != 0;
     mp.print_timings = getenv("FORNAX_VERBOSE") != nullptr;
@@ -888,7 +949,7 @@ fornax_llama * fornax_llama_create_mm(const char * model_path, const char * mmpr
         }
     } catch (const std::exception &) {}  // mtmd_init_from_file reports a bad mmproj below
     h->mctx = mtmd_init_from_file(mmproj_path, h->model, mp);
-    if (!h->mctx) { g_err = std::string("unable to load mmproj: ") + mmproj_path; fornax_llama_destroy(h); return nullptr; }
+    if (!h->mctx) { g_err = std::string("unable to load mmproj: ") + mmproj_path; discard(h); return nullptr; }
     return h;
 }
 
@@ -904,9 +965,11 @@ int fornax_llama_complete_images(fornax_llama * h, const char * prompt, const un
                                const uint32_t * heights, int n_images, int max_tokens, float temperature, float top_p,
                                float min_p, uint32_t seed, fornax_llama_token_cb cb, void * user, char ** out_text,
                                int * out_n_prompt, int * out_n_generated) {
-    return guarded("complete", 7, [&]() -> int {
-    *out_text = nullptr;
+    *out_text = nullptr;  // before the model's breaker can refuse the call
+    // Outside the breaker: refusing a slots or pooled model computes nothing, and must not trip it (a Metal count another
+    // model moved meanwhile would, and a slots model's busy requests would then wait for a step that refuses).
     if (int rc = require_generative(h); rc != 0) return rc;
+    return on_handle(h, "complete", [&]() -> int {
     if (!h->mctx || !mtmd_support_vision(h->mctx))
         return fail(h->mctx ? "this model takes no images (its mmproj has no vision encoder)"
                             : "this model takes no images (load it with its mmproj)", 12);
@@ -923,15 +986,15 @@ int fornax_llama_complete_images(fornax_llama * h, const char * prompt, const un
     std::vector<const mtmd_bitmap *> cptrs(ptrs.begin(), ptrs.end());
     mtmd_input_text text = {prompt, strlen(prompt), true, true};
     mtmd::input_chunks_ptr chunks(mtmd_input_chunks_init());
-    int r = in_compute([&] { return mtmd_tokenize(h->mctx, chunks.get(), &text, cptrs.data(), cptrs.size()); });
+    int r = mtmd_tokenize(h->mctx, chunks.get(), &text, cptrs.data(), cptrs.size());
     if (r != 0) return fail("tokenizing the prompt with images failed: " + std::to_string(r), 10);
     int pos = 0, n_prompt = 0;
-    if (int rc = in_compute([&] { return eval_chunks(h, chunks.get(), &pos, &n_prompt); }); rc != 0) return rc;
+    if (int rc = eval_chunks(h, chunks.get(), &pos, &n_prompt); rc != 0) return rc;
     if (out_n_prompt) *out_n_prompt = n_prompt;
     sampler_ptr smpl = simple_sampler(temperature, top_p, min_p, seed);
     std::string out;
     int generated = 0;
-    int rc = in_compute([&] { return generate(h, smpl.get(), pos, n_prompt, max_tokens, cb, user, out, generated); });
+    int rc = generate(h, smpl.get(), pos, n_prompt, max_tokens, cb, user, out, generated);
     if (out_n_generated) *out_n_generated = generated;
     *out_text = dup(out);
     return rc;
@@ -941,8 +1004,10 @@ int fornax_llama_complete_images(fornax_llama * h, const char * prompt, const un
 int fornax_llama_chat_json_images(fornax_llama * h, const char * request_json, const unsigned char ** rgb,
                                 const uint32_t * widths, const uint32_t * heights, int n_images,
                                 fornax_llama_token_cb cb, void * user, char ** out_response_json) {
-    return guarded("chat", 7, [&]() -> int {
-    *out_response_json = nullptr;
+    *out_response_json = nullptr;  // before the model's breaker can refuse the call
+    // Outside the breaker, as fornax_llama_complete's: refusing a slots or pooled model must not trip it.
+    if (int rc = require_generative(h); rc != 0) return rc;
+    return on_handle(h, "chat", [&]() -> int {
     std::vector<mtmd::bitmap_ptr> bmps;
     try { bmps = rgb_bitmaps(rgb, widths, heights, n_images); }
     catch (const std::exception & e) { return fail(e.what(), 11); }
@@ -954,8 +1019,10 @@ int fornax_llama_chat_json_media(fornax_llama * h, const char * request_json, co
                                const uint32_t * widths, const uint32_t * heights, int n_images, const float ** pcm,
                                const uint32_t * n_samples, int n_audio, fornax_llama_token_cb cb, void * user,
                                char ** out_response_json) {
-    return guarded("chat", 7, [&]() -> int {
-    *out_response_json = nullptr;
+    *out_response_json = nullptr;  // before the model's breaker can refuse the call
+    // Outside the breaker, as fornax_llama_complete's: refusing a slots or pooled model must not trip it.
+    if (int rc = require_generative(h); rc != 0) return rc;
+    return on_handle(h, "chat", [&]() -> int {
     std::vector<mtmd::bitmap_ptr> imgs, sounds;
     try {
         imgs = rgb_bitmaps(rgb, widths, heights, n_images);
@@ -966,28 +1033,30 @@ int fornax_llama_chat_json_media(fornax_llama * h, const char * request_json, co
 }
 
 fornax_llama * fornax_llama_create_pooled(const char * model_path, int n_gpu_layers, int n_ctx, int rerank) {
+    if (const char * why = fornax_failed::load_scope::refusal()) { g_err = why; return nullptr; }
+    fornax_failed::load_scope loading;
     auto * h = load_model(model_path, n_gpu_layers);
     if (!h) return nullptr;
     // n_ctx is the largest the context grows to; it starts at POOLED_START (or n_ctx, if smaller) and grows to fit
     // what it's given (run_pooled), so short inputs don't reserve the compute buffer of long ones.
     h->pooled_max = n_ctx > 0 ? n_ctx : (int) llama_model_n_ctx_train(h->model);
-    if (h->pooled_max <= 0) { g_err = "the model gives no context size: set one"; fornax_llama_destroy(h); return nullptr; }
+    if (h->pooled_max <= 0) { g_err = "the model gives no context size: set one"; discard(h); return nullptr; }
     h->ctx = pooled_context(h, (uint32_t) std::min(h->pooled_max, POOLED_START));
-    if (!h->ctx) { g_err = "failed to create llama_context"; fornax_llama_destroy(h); return nullptr; }
+    if (!h->ctx) { g_err = "failed to create llama_context"; discard(h); return nullptr; }
     h->pooling = llama_pooling_type(h->ctx);
     if (rerank && h->pooling != LLAMA_POOLING_TYPE_RANK) {
         g_err = "not a reranker: its GGUF has no rank pooling (a classifier head)";
-        fornax_llama_destroy(h);
+        discard(h);
         return nullptr;
     }
     if (!rerank && h->pooling == LLAMA_POOLING_TYPE_RANK) {
         g_err = "this is a reranker: load it to rerank, not to embed";
-        fornax_llama_destroy(h);
+        discard(h);
         return nullptr;
     }
     if (!rerank && h->pooling == LLAMA_POOLING_TYPE_NONE) {
         g_err = "not an embedding model: its GGUF sets no pooling type";
-        fornax_llama_destroy(h);
+        discard(h);
         return nullptr;
     }
     h->batch = llama_batch_ext_init(h->ctx);
@@ -1002,7 +1071,7 @@ int fornax_llama_embed(fornax_llama * h, const char ** texts, int n, int normali
                      fornax_llama_token_cb cb, void * user) {
     if (h->pooling == LLAMA_POOLING_TYPE_NONE) return fail("this model was not loaded for embeddings", 14);
     if (h->pooling == LLAMA_POOLING_TYPE_RANK) return fail("this model was loaded as a reranker: it can only rerank", 14);
-    try {
+    return on_handle(h, "embed", [&]() -> int {
         // As llama-embedding: the vocab's own BOS/EOS added (Qwen3-Embedding pools the EOS it appends). Unlike it,
         // the text isn't parsed for special tokens: it is the caller's data, not markup.
         std::vector<std::vector<llama_token>> inputs;
@@ -1012,15 +1081,13 @@ int fornax_llama_embed(fornax_llama * h, const char ** texts, int n, int normali
         return run_pooled(h, inputs, [&](int i, const float * v) {
             common_embd_normalize(v, out + (size_t) i * dim, dim, normalize ? 2 : -1);
         }, cb, user);
-    } catch (const std::exception & e) {
-        return fail(std::string("embed: ") + e.what(), 7);
-    }
+    });
 }
 
 int fornax_llama_rerank(fornax_llama * h, const char * query, const char ** docs, int n, float * out_scores,
                       fornax_llama_token_cb cb, void * user) {
     if (h->pooling != LLAMA_POOLING_TYPE_RANK) return fail("this model was not loaded as a reranker", 14);
-    try {
+    return on_handle(h, "rerank", [&]() -> int {
         // The pair's prompt as llama-server's /rerank builds it (format_prompt_rerank): the GGUF's "rerank" template
         // with {query} and {document} filled in, tokenized whole with special tokens parsed; with no template,
         // [BOS] query [EOS] [SEP] doc [EOS] by what the vocab adds.
@@ -1051,12 +1118,12 @@ int fornax_llama_rerank(fornax_llama * h, const char * query, const char ** docs
         }
         // llama-server's score: the first class output (for Qwen3-Reranker, the softmax probability of "yes")
         return run_pooled(h, inputs, [&](int i, const float * v) { out_scores[i] = v[0]; }, cb, user);
-    } catch (const std::exception & e) {
-        return fail(std::string("rerank: ") + e.what(), 7);
-    }
+    });
 }
 
 fornax_llama * fornax_llama_create_batched(const char * model_path, int n_gpu_layers, int n_ctx_slot, int n_slots) {
+    if (const char * why = fornax_failed::load_scope::refusal()) { g_err = why; return nullptr; }
+    fornax_failed::load_scope loading;
     if (n_slots < 1 || n_slots > (int) llama_max_parallel_sequences()) {
         g_err = "slots must be 1 to " + std::to_string(llama_max_parallel_sequences());
         return nullptr;
@@ -1072,13 +1139,13 @@ fornax_llama * fornax_llama_create_batched(const char * model_path, int n_gpu_la
     cp.n_seq_max  = (uint32_t) n_slots;
     cp.kv_unified = false;
     h->ctx = llama_init_from_model(h->model, cp);
-    if (!h->ctx) { g_err = "failed to create llama_context"; fornax_llama_destroy(h); return nullptr; }
+    if (!h->ctx) { g_err = "failed to create llama_context"; discard(h); return nullptr; }
     h->batch = llama_batch_ext_init(h->ctx);
     try {
         h->tmpls = common_chat_templates_init(h->model, "");
     } catch (const std::exception & e) {
         g_err = std::string("chat template: ") + e.what();
-        fornax_llama_destroy(h);
+        discard(h);
         return nullptr;
     }
     h->slots.resize(n_slots);
@@ -1090,8 +1157,8 @@ int fornax_llama_n_slots(fornax_llama * h) { return (int) h->slots.size(); }
 int fornax_llama_n_ctx_slot(fornax_llama * h) { return h->slots.empty() ? (int) llama_n_ctx(h->ctx) : (int) llama_n_ctx_seq(h->ctx); }
 
 int fornax_llama_batch_add_json(fornax_llama * h, const char * request_json, int * out_seq) {
-    return guarded("chat", 7, [&]() -> int {
-    *out_seq = -1;
+    *out_seq = -1;  // before the model's breaker can refuse the call
+    return on_handle_no_compute(h, "chat", [&]() -> int {
     const int seq = free_slot(h);
     if (seq < 0) return -seq;
     fornax_llama_slot s;
@@ -1115,8 +1182,8 @@ int fornax_llama_batch_add_json(fornax_llama * h, const char * request_json, int
 
 int fornax_llama_batch_add_raw(fornax_llama * h, const char * prompt, int max_tokens, float temperature, float top_p,
                                float min_p, uint32_t seed, int * out_seq) {
-    return guarded("complete", 7, [&]() -> int {
-    *out_seq = -1;
+    *out_seq = -1;  // before the model's breaker can refuse the call
+    return on_handle_no_compute(h, "complete", [&]() -> int {
     const int seq = free_slot(h);
     if (seq < 0) return -seq;
     fornax_llama_slot s;
@@ -1136,9 +1203,18 @@ void fornax_llama_batch_cancel(fornax_llama * h, int seq) {
     if (seq >= 0 && seq < (int) h->slots.size() && h->slots[seq].busy) h->slots[seq].cancelled = true;
 }
 
-int fornax_llama_batch_step(fornax_llama * h, fornax_llama_piece_cb on_piece, fornax_llama_done_cb on_done, void * user) {
-    if (h->slots.empty()) return fail("this model wasn't loaded with slots (fornax_llama_create_batched)", 16);
+namespace {
+// One step of a batched handle, inside fornax_llama_batch_step's breaker. A computation that fails part-way returns at once,
+// delivering nothing: the step then fails every request (fornax_llama_batch_step).
+#ifdef FORNAX_TEST_THROW
+std::atomic<int> g_step_throw{0};   // a test build's alone: the nth step throws, as no compute does (fornax_llama_test_step_throw_at)
+#endif
+int batch_step(fornax_llama * h, fornax_llama_piece_cb on_piece, fornax_llama_done_cb on_done, void * user) {
+    const uint64_t gpu_before = fornax_failed::gpu_failures();
     const int n_slots = (int) h->slots.size();
+#ifdef FORNAX_TEST_THROW
+    if (int v = g_step_throw.load(); v > 0 && --g_step_throw == 0) throw std::runtime_error("fornax test: a step threw");
+#endif
     const int n_ctx_seq = (int) llama_n_ctx_seq(h->ctx);
     const int n_batch = (int) llama_n_batch(h->ctx);
     // Cancelled requests end with what they have, as a serial call stopped by its callback does.
@@ -1193,13 +1269,24 @@ int fornax_llama_batch_step(fornax_llama * h, fornax_llama_piece_cb on_piece, fo
         n += take;
     }
     if (n > 0) {
-        if (int r = llama_process(h->ctx, LLAMA_PROCESS_TYPE_DECODE, h->batch); r != 0) {
-            // The batch's requests fail; the others (none in this batch) carry on.
+        if (int r = process(h); r != 0) {
+            // A computation that failed part-way is the model's: the step fails every request.
+            if (fornax_failed::scope::threw() || fornax_failed::gpu_failures() != gpu_before || fornax_failed::lost())
+                return 0;
+            // Otherwise the batch's requests fail; the others (none in this batch) carry on.
             const std::string e = "llama_process failed: " + std::to_string(r);
             for (int i = 0; i < n_slots; i++)
                 if (h->slots[i].busy && h->slots[i].n_adding > 0) { fail(e, 3); fail_slot(h, i, 3, on_done, user); }
             return -fail(e, 3);
         }
+        // As the breaker's check, but before a request can end with the step's output, so here and not only round the
+        // call: the sampling below would read the logits (and wait) anyway. A failure fails every busy request, those of
+        // this batch and those still waiting for room in one, as the model's backend refuses every graph after it. So
+        // does a device found lost (fornax_failed::lost): its synchronize returns without a throw, and the logits are
+        // zeros or an earlier step's (a read still pending is dropped).
+        synchronize(h);
+        if (fornax_failed::scope::threw() || fornax_failed::gpu_failures() != gpu_before || fornax_failed::lost())
+            return 0;
     }
     for (int i = 0; i < n_slots; i++) {
         fornax_llama_slot & s = h->slots[i];
@@ -1234,6 +1321,7 @@ int fornax_llama_batch_step(fornax_llama * h, fornax_llama_piece_cb on_piece, fo
             if (stop) { finish_slot(h, i, "stop", on_done, user); continue; }
             s.next = tok;
         } catch (const std::exception & e) {
+            if (fornax_failed::scope::threw()) throw;  // the model's failure, not the request's
             fail_slot(h, i, fail(std::string("chat: ") + e.what(), 7), on_done, user);
         }
     }
@@ -1241,9 +1329,35 @@ int fornax_llama_batch_step(fornax_llama * h, fornax_llama_piece_cb on_piece, fo
     for (const auto & s : h->slots) busy += s.busy ? 1 : 0;
     return busy;
 }
+}  // namespace
+
+int fornax_llama_batch_step(fornax_llama * h, fornax_llama_piece_cb on_piece, fornax_llama_done_cb on_done, void * user) {
+    if (h->slots.empty()) return fail("this model wasn't loaded with slots (fornax_llama_create_batched)", 16);
+    // A model that failed in an earlier step ended every request then, and takes no new ones (on_handle_no_compute), so
+    // a later step has none to end: it refuses, touching no slot. Even from an on_done of the step that failed, whose
+    // caller is still ending the requests with its own callbacks.
+    if (h->failed.open()) return -fail_dead(h);
+    int busy = 0;
+    // An exception here isn't one request's (each has its own): what the batch holds isn't known after it.
+    const int rc = fornax_failed::guarded_compute(h->failed, DEAD, 7, fail, [&] { busy = batch_step(h, on_piece, on_done, user); return 0; });
+    if (rc == 0) return busy;
+    // Every request ends here, the model having failed now or before (DEAD), or the step having thrown (7). A failed model's
+    // slots are left as they are: releasing one would work on the context. After a throw the model goes on, so each slot's
+    // sequence is cleared, as fail_slot does, or the next request in it would start on this one's cells.
+    const std::string why = g_err;
+    for (size_t i = 0; i < h->slots.size(); i++) {
+        if (!h->slots[i].busy) continue;
+        if (rc != DEAD) try { release_slot(h, (int) i); } catch (...) {}
+        h->slots[i].busy = false;
+        g_err = why;
+        if (on_done) on_done((int) i, rc, why.c_str(), user);
+    }
+    return -fail(why, rc);
+}
 
 int64_t fornax_llama_kv_bytes(const char * model_path, int n_ctx) {
     return guarded("the GGUF header", (int64_t) -1, [&]() -> int64_t {
+    llama_log_set(log_line, nullptr);   // gguf's errors (the file's keys among them), as load_model's: called before it
     gguf_init_params gp = {/*no_alloc*/ true, /*ctx*/ nullptr};
     std::unique_ptr<gguf_context, decltype(&gguf_free)> owned(gguf_init_from_file(model_path, gp), &gguf_free);
     gguf_context * g = owned.get();
@@ -1269,16 +1383,33 @@ int64_t fornax_llama_kv_bytes(const char * model_path, int n_ctx) {
 
 void fornax_llama_free(void * p) { free(p); }
 
-void fornax_llama_destroy(fornax_llama * h) {
-    if (!h) return;
-    for (int i = 0; i < (int) h->slots.size(); i++)
-        if (h->slots[i].busy) release_slot(h, i);
-    h->tmpls.reset();
-    if (h->mctx) mtmd_free(h->mctx);
-    if (h->batch) llama_batch_ext_free(h->batch);
-    if (h->ctx) llama_free(h->ctx);
-    if (h->model) llama_model_free(h->model);
+#ifdef FORNAX_TEST_THROW  // a test build's alone: see ggml-backend.cpp's patch
+void fornax_test_throw_at(int n);
+void fornax_test_fail_at(int n);
+void fornax_test_any_at(int n);
+int fornax_test_count(int what);
+void fornax_llama_test_throw_at(int n) { fornax_test_throw_at(n); }
+void fornax_llama_test_fail_at(int n) { fornax_test_fail_at(n); }
+void fornax_llama_test_any_at(int n) { fornax_test_any_at(n); }
+int fornax_llama_test_count(int what) { return fornax_test_count(what); }
+void fornax_llama_test_step_throw_at(int n) { g_step_throw = n; }
+void fornax_llama_test_set(bool threw) { fornax_compute_restore(threw); }
+int fornax_llama_test_threw(void) { return fornax_failed::scope::threw() ? 1 : 0; }
+#endif
+#ifdef FORNAX_GPU_TEST_COUNTER  // a test build's alone: the Metal failure count, moved by hand (fornax_failed.h)
+static std::atomic<uint64_t> g_gpu_test_failures{0};
+uint64_t fornax_gpu_test_failures(void) { return g_gpu_test_failures.load(); }
+void fornax_llama_test_gpu_fail(void) { g_gpu_test_failures++; }
+#endif
+
+int fornax_llama_failed(fornax_llama * h) { return h->failed.open() ? 1 : 0; }
+
+int fornax_llama_destroy(fornax_llama * h) {
+    if (!h) return 0;
+    // A failed model is freed too, unless its free fails part-way (fornax_failed.h's guarded_close).
+    if (!fornax_failed::guarded_close(h->failed, [&] { release(h); })) return fail(fornax_failed::KEPT, DEAD);
     delete h;
+    return 0;
 }
 
 }  // extern "C"

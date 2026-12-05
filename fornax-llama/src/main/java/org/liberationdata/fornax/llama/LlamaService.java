@@ -2,6 +2,7 @@ package org.liberationdata.fornax.llama;
 
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.Call;
+import org.liberationdata.fornax.ModelFailedException;
 import org.liberationdata.fornax.Scored;
 import org.liberationdata.fornax.Wire;
 import org.liberationdata.fornax.WorkerService;
@@ -77,7 +78,11 @@ public final class LlamaService implements WorkerService {
         };
     }
 
-    @Override public void close() { model.close(); }
+    /** @throws ModelFailedException if its close kept its memory, so that the worker, which holds it, is ended */
+    @Override public void close() {
+        model.close();
+        if (model.keepsMemory()) throw new ModelFailedException("this model's close failed part-way, so its memory is kept: " + model.failure());
+    }
 
     private static Consumer<String> pieces(Consumer<byte[]> events) { return s -> events.accept(utf8(s)); }
 

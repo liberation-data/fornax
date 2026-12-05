@@ -306,6 +306,7 @@ public final class DiffusionModel implements AutoCloseable {
         Map<String, Object> options = config.resolved();
         files = new FileAccess(options);
         try (Arena tmp = Arena.ofConfined()) {
+            Sd.LOST.check();   // a library whose device was lost loads nothing more
             MemorySegment opt = (MemorySegment) Sd.ctx_opt_create.invokeExact();
             try {
                 applyAll(opt, options, tmp);
@@ -352,8 +353,12 @@ public final class DiffusionModel implements AutoCloseable {
     /** {@link #generateVideo}, on this model's thread. Cancelling the future stops the run. */
     public CompletableFuture<Video> generateVideoAsync(VideoRequest r) { return thread.submit(c -> generateVideoOn(c, r)); }
 
-    /** A status from a generate call: a sink's exception first, then cancellation, then any other failure. */
+    /**
+     * A status from a generate call: a lost device first (the run may have returned 0 with a result of zeros, and
+     * nothing else will work until a restart), then a sink's exception, then cancellation, then any other failure.
+     */
     private static void checkRun(Call call, int status, String what) {
+        Sd.LOST.check();
         call.rethrow();
         if (status == Sd.SD_STATUS_CANCELLED) throw new CancellationException(what + " was cancelled");
         Sd.check(status, what);
@@ -374,10 +379,17 @@ public final class DiffusionModel implements AutoCloseable {
     /** For a test. */
     void denyAllForTest() { files.denyAll = true; }
 
+    /**
+     * Generates images.
+     *
+     * @throws IllegalStateException when the GPU device was lost, before or during the run: no image is returned, and
+     *         every later run and load fails the same way until the process restarts
+     */
     public List<BufferedImage> generate(Request r) { return thread.run(c -> generateOn(c, r)); }
 
     private List<BufferedImage> generateOn(Call call, Request r) {
         Map<String, Object> o = r.options();
+        Sd.LOST.check();   // nothing starts on a device that was lost
         Sd.CALL.set(call);
         try (Arena tmp = Arena.ofConfined()) {
             files.request(o, r.loras());
@@ -439,9 +451,16 @@ public final class DiffusionModel implements AutoCloseable {
         return arr;
     }
 
+    /**
+     * Generates a video.
+     *
+     * @throws IllegalStateException when the GPU device was lost, before or during the run: no video is returned, and
+     *         every later run and load fails the same way until the process restarts
+     */
     public Video generateVideo(VideoRequest r) { return thread.run(c -> generateVideoOn(c, r)); }
 
     private Video generateVideoOn(Call call, VideoRequest r) {
+        Sd.LOST.check();   // nothing starts on a device that was lost
         Sd.CALL.set(call);
         try (Arena tmp = Arena.ofConfined()) {
             files.request(r.extra(), List.of());

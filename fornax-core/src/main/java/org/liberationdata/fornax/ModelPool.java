@@ -37,6 +37,15 @@ import java.util.function.Supplier;
  *   <li>A model has one user at a time (engine instances aren't thread-safe): {@code acquire} waits for it. One
  *       that serves several requests at once (a language model with slots) is acquired with its concurrency, and
  *       has that many users at once; it is unloaded only once all of them are done with it.</li>
+ *   <li>A model that has failed ({@link FailableModel}) isn't lent again: it is closed, which gives its memory back, and
+ *       the next {@code acquire} loads it anew. Should its close keep its memory (it failed part-way too, as when the
+ *       device is lost), that memory lasts until the process ends: it counts against the budget of every pool, and while
+ *       there is any, no load goes past the budget. A key whose close kept its memory twice, or failed models keeping
+ *       memory past a quarter of the budget (two or more), or four of them, make {@code acquire} throw
+ *       {@link ModelFailedException}: restart the process.</li>
+ *   <li>A failure that says the device was lost ({@link ModelFailedException#deviceLost()}) stops every load in the
+ *       process: from then on, an {@code acquire} that would load throws a {@link ModelFailedException} with that
+ *       message, without trying. Models still loaded and well are lent as before.</li>
  * </ul>
  *
  * Sizes are the caller's estimate of memory used, usually the size of the weight files ({@link #sizeOf}).
@@ -87,6 +96,9 @@ public final class ModelPool implements AutoCloseable {
     private final Map<String, Slot> slots = new LinkedHashMap<>();
     private final ScheduledExecutorService reaper;
     private volatile boolean closed;
+    private final Stranded stranded;
+    /** The sizes of failed models being closed, off the caller's thread: still held until the close says. Under budgetLock. */
+    private long closing;
     /**
      * Making room and reserving it are one step: two loads at once can't both take the same free space. Held only
      * around the accounting and the unloading of idle models (which other loads wait for), never while a loader runs,
@@ -94,7 +106,10 @@ public final class ModelPool implements AutoCloseable {
      */
     private final Object budgetLock = new Object();
 
-    public ModelPool(long budgetBytes, Duration idleTimeout) {
+    public ModelPool(long budgetBytes, Duration idleTimeout) { this(budgetBytes, idleTimeout, Stranded.PROCESS); }
+
+    ModelPool(long budgetBytes, Duration idleTimeout, Stranded stranded) {
+        this.stranded = stranded;
         this.budget = budgetBytes;
         this.idleTimeout = idleTimeout;
         if (idleTimeout != null) {
@@ -129,18 +144,33 @@ public final class ModelPool implements AutoCloseable {
         if (slot.concurrency != concurrency)
             throw new IllegalArgumentException(key + " was pooled with concurrency " + slot.concurrency + ", not " + concurrency);
         slot.use.acquireUninterruptibly();
+        AutoCloseable lent;   // read under the lock: another key's load retires a model that has failed, whoever holds it
         try {
             slot.loading.lock();
             try {
-                if (slot.model == null) {
+                // One that failed. With no other lease on it, it is closed here, before its replacement loads: what it frees
+                // is then free for that, and what it keeps is counted before the replacement is allowed. Otherwise others
+                // still hold it, and each gets its error; its close waits for their calls, so it runs on a thread of its own.
+                boolean all = slot.use.tryAcquire(slot.concurrency - 1);
+                try { retire(slot, all); } finally { if (all) slot.use.release(slot.concurrency - 1); }
+                lent = slot.model;
+                if (lent == null) {
                     synchronized (budgetLock) {
+                        refuse(key, sizeBytes, slot);   // before anything is unloaded for a load that won't be
                         makeRoom(sizeBytes, slot);
+                        if (stranded.bytes() > 0 && loadedBytes() + reservedBytes() + stranded.bytes() + sizeBytes > budget) throw noRoom(key);
                         slot.reserved = sizeBytes;
                     }
                     slot.size = sizeBytes;
                     AutoCloseable loaded = null;
                     try {
                         loaded = loader.get();
+                    } catch (RuntimeException e) {
+                        // a load that finds the device lost says so too: the next would only fail the same way. Not a
+                        // worker's crash, whose message ends with the worker's last output: its device was its own.
+                        if (!(e instanceof WorkerCrashedException) && ModelFailedException.deviceLost(e.getMessage()))
+                            stranded.deviceLost(e.getMessage());
+                        throw e;
                     } finally {
                         // One step, so makeRoom counts it by its reservation or by its size: never both, never neither.
                         synchronized (budgetLock) {
@@ -148,6 +178,7 @@ public final class ModelPool implements AutoCloseable {
                             slot.reserved = 0;   // loaded (now counted by its size) or failed (given back)
                         }
                     }
+                    lent = loaded;
                 }
             } finally { slot.loading.unlock(); }
             slot.lastUsed = Instant.now();
@@ -155,7 +186,7 @@ public final class ModelPool implements AutoCloseable {
             slot.use.release();
             throw e;
         }
-        M model = (M) slot.model;
+        M model = (M) lent;
         return new Lease<>() {
             private boolean released;
 
@@ -179,7 +210,11 @@ public final class ModelPool implements AutoCloseable {
         synchronized (slots) { slot = slots.get(key); }
         if (slot == null) return false;
         slot.acquireAll();
-        try { return closeModel(slot); } finally { slot.releaseAll(); }
+        try {
+            boolean loaded = slot.model != null;
+            closeModel(slot);
+            return loaded;
+        } finally { slot.releaseAll(); }
     }
 
     /** Unloads every model not in use. */
@@ -211,6 +246,11 @@ public final class ModelPool implements AutoCloseable {
         return n;
     }
 
+    /** Bytes of failed models whose close hasn't returned yet. For tests. */
+    long closingBytes() {
+        synchronized (budgetLock) { return closing; }
+    }
+
     /** Total size of the given files: a reasonable estimate of what loading them takes. */
     public static long sizeOf(Path... files) {
         long n = 0;
@@ -231,11 +271,31 @@ public final class ModelPool implements AutoCloseable {
 
     // ---- internals ----
 
+    /**
+     * Throws if key may not be loaded (a lost device, or failed models' kept memory), or wouldn't fit beside the kept
+     * memory if every idle model were unloaded. Holds budgetLock.
+     */
+    private void refuse(String key, long needed, Slot requester) {
+        for (Slot s : snapshot()) if (s != requester) retire(s, false);   // a lost device is known before anything loads
+        String no = stranded.refusal(key, budget);
+        if (no != null) throw new ModelFailedException(no);
+        if (stranded.bytes() == 0) return;
+        long stays = reservedBytes() + stranded.bytes();
+        for (Slot s : snapshot()) if (s.model != null && s.use.availablePermits() < s.concurrency) stays += s.size;
+        if (stays + needed > budget) throw noRoom(key);
+    }
+
+    private static ModelFailedException noRoom(String key) {
+        return new ModelFailedException(key + " doesn't fit beside a failed model's memory, which isn't given back until the"
+                + " process ends: restart it, or raise the budget");
+    }
+
     private void makeRoom(long needed, Slot requester) {
         List<Slot> idle = new ArrayList<>();
         for (Slot s : snapshot()) if (s != requester && s.model != null) idle.add(s);
         idle.sort(Comparator.comparing(s -> s.lastUsed));
-        long loaded = loadedBytes() + reservedBytes();
+        // a failed model being closed is still there until its close returns, and may keep what it holds
+        long loaded = loadedBytes() + reservedBytes() + stranded.bytes() + closing;
         for (Slot s : idle) {
             if (loaded + needed <= budget) break;
             if (!s.tryAcquireAll()) continue;  // in use: never evicted
@@ -256,12 +316,60 @@ public final class ModelPool implements AutoCloseable {
         }
     }
 
-    /** Caller holds all of s.use. */
-    private static boolean closeModel(Slot s) {
+    /**
+     * Drops the slot's model if it has failed, and closes it: once the close has returned, its size is given back, or
+     * counted as kept if the close kept it. A lost device is noted at once, before the close, so no load starts meanwhile.
+     * Whoever holds a lease keeps it, and each of its calls gets the model's error.
+     * @param inline whether the caller holds all of s.use, so that no call of the model is in progress, and the close
+     *               can run on its thread. Otherwise it runs on one of its own: it waits for the calls in progress, and
+     *               the caller may be in one's callback, or hold budgetLock, which the close's accounting takes.
+     * @return whether it was dropped
+     */
+    private boolean retire(Slot s, boolean inline) {
+        AutoCloseable m = s.model;
+        if (!(m instanceof FailableModel f) || !f.failed()) return false;
+        long size;
+        synchronized (budgetLock) {
+            if (s.model != m) return false;
+            size = s.size;
+            s.model = null;
+            closing += size;
+            String why = f.failure();
+            if (ModelFailedException.deviceLost(why)) stranded.deviceLost(why);
+        }
+        Runnable close = () -> {
+            try { f.close(); }
+            catch (RuntimeException e) { /* a failed model's close: whether it kept its memory is asked below */ }
+            finally { closed(s.key, f, size); }
+        };
+        if (inline) close.run();
+        else Thread.ofPlatform().daemon(true).name("fornax-failed-" + s.key).start(close);
+        return true;
+    }
+
+    /** Gives back what a failed model being closed was counted for, or counts it as kept. */
+    private void closed(String key, FailableModel f, long size) {
+        synchronized (budgetLock) {
+            closing -= size;
+            if (f.keepsMemory()) stranded.add(key, f, size);
+        }
+    }
+
+    /** Closes the slot's model. Caller holds all of s.use. Returns whether that made room: false if its close kept it. */
+    private boolean closeModel(Slot s) {
         AutoCloseable m = s.model;
         if (m == null) return false;
-        s.model = null;
+        if (retire(s, true)) return !((FailableModel) m).keepsMemory();
+        synchronized (budgetLock) {
+            if (s.model != m) return false;   // another key's load retired it meanwhile, and closes it
+            s.model = null;
+        }
         try { m.close(); } catch (Exception e) { throw new IllegalStateException("closing " + s.key + " failed", e); }
+        // its own free failed part-way (another model lost the device): what is left is kept, and counted
+        if (m instanceof FailableModel f && f.keepsMemory()) {
+            stranded.add(s.key, m, s.size);
+            return false;
+        }
         return true;
     }
 

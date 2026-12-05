@@ -55,6 +55,12 @@ final class Frames {
     /** @param id the call (or open) it belongs to. @param ref the instance, for OPEN, CALL and FREE. */
     record Frame(byte type, long id, long ref, String name, byte[] payload) {}
 
+    /** A frame as read from the socket: its payload inline, or where in shared memory it is (a slot, or a file). */
+    record Head(byte type, long id, long ref, String name, byte[] inline, boolean slot, String file, int size) {
+        /** Whether its payload is in shared memory, to be copied out. */
+        boolean shared() { return inline == null; }
+    }
+
     /** A shared file, mapped. */
     private record Mapped(String name, FileChannel channel, Arena arena, MemorySegment segment) {
         static Mapped open(Path dir, String name, long size, boolean create) throws IOException {
@@ -65,9 +71,10 @@ final class Frames {
             try {
                 long n = create ? size : fc.size();
                 return new Mapped(name, fc, arena, fc.map(FileChannel.MapMode.READ_WRITE, 0, n, arena));
-            } catch (IOException | RuntimeException e) {
+            } catch (IOException | RuntimeException e) {   // an interrupt, say, closes the channel as it maps
                 arena.close();
                 fc.close();
+                if (create) try { Files.deleteIfExists(dir.resolve(name)); } catch (IOException d) { e.addSuppressed(d); }
                 throw e;
             }
         }
@@ -88,6 +95,7 @@ final class Frames {
         private final java.util.concurrent.locks.ReentrantLock sending = new java.util.concurrent.locks.ReentrantLock();
         private final List<Mapped> slots = new ArrayList<>();  // guarded by itself
         private boolean closed;                                  // guarded by slots
+        private int oneOffs;                                     // one-off files being written; guarded by slots
 
         Writer(SocketChannel channel, Path sharedDir, int threshold, String prefix) {
             this.channel = channel; this.sharedDir = sharedDir; this.threshold = threshold; this.prefix = prefix;
@@ -101,32 +109,72 @@ final class Frames {
             write(prepare(type, id, ref, name, payload));
         }
 
+        /** For tests: runs once a big payload is in shared memory, before the frame around it is made. */
+        volatile Runnable afterShared = () -> {};
+
         /** The frame, its payload in shared memory if it is a big one. A failure here has sent nothing. */
         ByteBuffer[] prepare(byte type, long id, long ref, String name, byte[] payload) throws IOException {
             if (payload == null) payload = EMPTY;
             Wire.Out head = new Wire.Out();
             head.integer(type).longValue(id).longValue(ref).string(name == null ? "" : name);
-            ByteBuffer body;
-            if (payload.length > threshold) {
-                Mapped slot = claim(payload.length);
-                if (slot != null) {
-                    try { MemorySegment.copy(payload, 0, slot.segment(), JAVA_BYTE, HEADER, payload.length); }
-                    catch (Throwable t) {   // a full /dev/shm faults as it is written: the sender goes on, so the slot is given back
-                        STATE.setVolatile(slot.segment(), 0L, 0);
-                        throw t;
-                    }
-                    head.integer(SLOT).string(slot.name()).integer(payload.length);
-                } else {
-                    String file = prefix + "x" + files.incrementAndGet();
-                    writeShared(sharedDir.resolve(file), payload);
-                    head.integer(ONE_OFF).string(file).integer(payload.length);
-                }
-                SHARED_PAYLOADS.incrementAndGet();
-                body = ByteBuffer.allocate(0);
-            } else {
+            if (payload.length <= threshold) {
                 head.integer(INLINE).integer(payload.length);
-                body = ByteBuffer.wrap(payload);
+                return frame(head, ByteBuffer.wrap(payload));
             }
+            // Until the frame is made, the payload's shared memory is this sender's: a failure gives it back, as nothing
+            // was sent and nobody will read it (a full /dev/shm faults as it is written; or the heap runs out). Else a
+            // slot would stay busy for good, or a one-off file be left behind.
+            Mapped slot = claim(payload.length);
+            String file = slot != null ? slot.name() : startOneOff();
+            try {
+                if (slot != null) {
+                    MemorySegment.copy(payload, 0, slot.segment(), JAVA_BYTE, HEADER, payload.length);
+                    afterShared.run();
+                } else {
+                    try {
+                        writeShared(sharedDir.resolve(file), payload);
+                        afterShared.run();
+                    } finally {
+                        endOneOff();
+                    }
+                }
+                head.integer(slot != null ? SLOT : ONE_OFF).string(file).integer(payload.length);
+                ByteBuffer[] frame = frame(head, ByteBuffer.allocate(0));
+                SHARED_PAYLOADS.incrementAndGet();
+                return frame;
+            } catch (Throwable t) {
+                try {
+                    if (slot != null) STATE.setVolatile(slot.segment(), 0L, 0);
+                    else Files.deleteIfExists(sharedDir.resolve(file));
+                } catch (Throwable u) {   // a slot unmapped by close() meanwhile, say: the first failure is the one to tell
+                    t.addSuppressed(u);
+                }
+                throw t;
+            }
+        }
+
+        /**
+         * A name for a one-off file this sender is about to write, counted until {@link #endOneOff}: so that close() can
+         * wait for it, and no such file is made once the writer is closed (and its folder, perhaps, deleted).
+         */
+        private String startOneOff() throws IOException {
+            synchronized (slots) {
+                if (closed) throw new IOException("closed");
+                oneOffs++;
+                return prefix + "x" + files.incrementAndGet();
+            }
+        }
+
+        /** The one-off file is written (or not): if the writer was closed meanwhile, it isn't to be sent. */
+        private void endOneOff() throws IOException {
+            synchronized (slots) {
+                oneOffs--;
+                slots.notifyAll();
+                if (closed) throw new IOException("closed");
+            }
+        }
+
+        private static ByteBuffer[] frame(Wire.Out head, ByteBuffer body) {
             byte[] h = head.toBytes();
             return new ByteBuffer[] {ByteBuffer.allocate(4 + h.length).putInt(h.length + body.remaining()).put(h).flip(), body};
         }
@@ -173,7 +221,10 @@ final class Frames {
             }
         }
 
-        /** Unmaps and deletes the slots. */
+        /**
+         * Unmaps and deletes the slots, and waits a little for one-off files being written, which their senders then delete:
+         * so that what deletes the shared folder after this finds none being made in it.
+         */
         @Override public void close() {
             synchronized (slots) {
                 closed = true;
@@ -182,11 +233,18 @@ final class Frames {
                     try { Files.deleteIfExists(sharedDir.resolve(m.name())); } catch (IOException ignored) {}
                 }
                 slots.clear();
+                long end = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);   // a stuck file system: give up
+                try {
+                    for (long left; oneOffs > 0 && (left = end - System.nanoTime()) > 0; )
+                        slots.wait(Math.max(1, left / 1_000_000));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
             }
         }
     }
 
-    /** Reads frames from one channel, on one thread, keeping the sender's slots mapped. */
+    /** Reads frames from one channel, on one thread (or heads on one and payloads on another), keeping the sender's slots mapped. */
     static final class Reader implements AutoCloseable {
         private final SocketChannel channel;
         private final Path sharedDir;
@@ -197,6 +255,16 @@ final class Frames {
 
         /** The next frame, blocking; EOFException when the other side has closed. */
         Frame read() throws IOException {
+            Head h = readHead();
+            return new Frame(h.type(), h.id(), h.ref(), h.name(), payload(h));
+        }
+
+        /**
+         * The next frame but for a payload in shared memory, which {@link #payload} copies out: so that what reads the
+         * socket needn't wait for a big copy. The heads may be read on one thread and the payloads copied on another,
+         * one at a time and in order: the slots' mappings are the copier's alone.
+         */
+        Head readHead() throws IOException {
             length.clear();
             readFully(length);
             int n = length.flip().getInt();
@@ -210,27 +278,31 @@ final class Frames {
             }
         }
 
-        private Frame decode(byte[] bytes, int n) throws IOException {
+        /** A head's payload: in it, or copied out of shared memory (freeing the slot). */
+        byte[] payload(Head h) throws IOException {
+            if (h.inline() != null) return h.inline();
+            return h.slot() ? fromSlot(h.file(), h.size()) : readShared(sharedDir.resolve(h.file()), h.size());
+        }
+
+        private Head decode(byte[] bytes, int n) throws IOException {
             Wire.In in = new Wire.In(bytes);
             byte type = (byte) in.integer();
             long id = in.longValue(), ref = in.longValue();
             String name = in.string();
             int kind = in.integer();
-            byte[] payload;
             if (kind == INLINE) {
                 int size = in.integer();
                 if (size < 0 || size > n) throw new IOException("bad payload length " + size);
-                payload = new byte[size];
+                byte[] payload = new byte[size];
                 System.arraycopy(bytes, n - size, payload, 0, size);
-            } else {
-                String file = in.string();
-                int size = in.integer();
-                if (size < 0) throw new IOException("bad payload length " + size);
-                if (file == null || file.isEmpty() || file.contains("/") || file.contains("\\") || file.startsWith("."))
-                    throw new IOException("bad shared file " + file);
-                payload = kind == SLOT ? fromSlot(file, size) : readShared(sharedDir.resolve(file), size);
+                return new Head(type, id, ref, name, payload, false, null, size);
             }
-            return new Frame(type, id, ref, name, payload);
+            String file = in.string();
+            int size = in.integer();
+            if (size < 0) throw new IOException("bad payload length " + size);
+            if (file == null || file.isEmpty() || file.contains("/") || file.contains("\\") || file.startsWith("."))
+                throw new IOException("bad shared file " + file);
+            return new Head(type, id, ref, name, null, kind == SLOT, file, size);
         }
 
         private byte[] fromSlot(String file, int size) throws IOException {

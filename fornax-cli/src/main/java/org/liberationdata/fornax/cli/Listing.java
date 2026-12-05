@@ -83,7 +83,7 @@ final class Listing {
             out.println("Other GGUF models in the cache (fornax chat <org/name:file>):");
             int w = others.stream().mapToInt(e -> e.spec().length()).max().orElse(0);
             for (LlmEntry e : others)
-                out.printf("  %-" + w + "s  %9s%s%n", e.spec(), Fmt.bytes(e.size()), e.parts() > 1 ? "  (" + e.parts() + " parts)" : "");
+                out.printf("  %-" + w + "s  %9s%s%n", Fmt.name(e.spec()), Fmt.bytes(e.size()), e.parts() > 1 ? "  (" + e.parts() + " parts)" : "");
         }
         if (!missing.isEmpty()) {
             out.println();

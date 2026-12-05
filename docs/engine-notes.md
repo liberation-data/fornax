@@ -28,14 +28,16 @@ int          P_run(void * h, const char * request_json, const fornax_engine_inpu
                    fornax_engine_output * out, fornax_engine_progress_cb progress, void * user);
 void         P_cancel(void * h, int on);
 void         P_free(void * p);
-void         P_close(void * h);
+int          P_close(void * h);                             // 0, or FORNAX_ENGINE_DEAD: what it holds is kept
 ```
 
 `SingleModelEngine` does the parts every engine needs: one call at a time on the model's own thread (`ModelThread`),
 cancelling from any thread, copying the planar audio in and out and freeing the engine's buffers, mapping
-`FORNAX_ENGINE_CANCELLED` and `FORNAX_ENGINE_INVALID` to Java's exceptions, and a progress listener that can't throw
+`FORNAX_ENGINE_CANCELLED`, `FORNAX_ENGINE_INVALID` and `FORNAX_ENGINE_DEAD` (a computation that failed part-way, after
+which the model refuses every run: `native/fornax_failed.h`) to Java's exceptions, and a progress listener that can't throw
 into the engine's frames. An engine's Java class is then its typed API over `run` (`AceStepModel.generate`,
-`DemucsModel.separate`), and its shim is `open` and `run` over the engine's own API, with
+`DemucsModel.separate`), and its shim is `open` and `run` over the engine's own API (`run` inside `fornax_failed::guarded_compute`, `close`
+inside `guarded_close`), with
 `native/fornax_engine_support.h` for the error text, the config's JSON (with the yyjson each engine vendors) and the
 output.
 

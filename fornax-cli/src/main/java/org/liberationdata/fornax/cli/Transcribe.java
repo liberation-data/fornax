@@ -78,7 +78,7 @@ final class Transcribe {
         Options o = a.option("language", null) == null ? Options.DEFAULT : Options.DEFAULT.withLanguage(a.option("language", null));
         Path model = m.file("model");
         Fit.files(a, "fornax_whisper", m.name(), List.of(model), err);
-        err.println("[fornax] loading " + m.name());
+        err.println("[fornax] loading " + Fmt.name(m.name()));
         long t0 = System.nanoTime();
         try (var stt = new WhisperModel(model.toString(), alignment(model), true)) {
             err.printf("[fornax] loaded in %s%n", Fmt.seconds(secs(t0)));
@@ -96,7 +96,7 @@ final class Transcribe {
     /** Qwen3-ASR, as {@link SpeechRecognition} runs it: each piece of the audio in a chat of its own, the transcripts joined. */
     private static int qwen3Asr(Models.Fetched m, Audio audio, Args a, PrintStream out, PrintStream err) {
         Fit.llama(a, m.file("gguf"), m.file("mmproj"), -1, SpeechRecognition.CONTEXT, err);
-        err.println("[fornax] loading " + m.name());
+        err.println("[fornax] loading " + Fmt.name(m.name()));
         long t0 = System.nanoTime();
         try (var asr = new LlamaModel(m.file("gguf").toString(), m.file("mmproj").toString(), -1, SpeechRecognition.CONTEXT)) {
             err.printf("[fornax] loaded in %s%n", Fmt.seconds(secs(t0)));

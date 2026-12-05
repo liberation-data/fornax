@@ -227,6 +227,12 @@ can't fill the heap, the bodies held at once are limited to 256 MB in all (`maxB
 `maxBodyBytes`): past that, a request is answered 503 (`server_busy`, with `Retry-After: 1`) rather than queued, and
 the OpenAI clients retry it.
 
+A request whose model [failed](/docs/troubleshooting/#a-computation-in-this-model-failed) while it computed is answered 503
+with the code `model_failed`, and a header (`x-should-retry: false`) by which OpenAI's clients don't send it again by
+themselves: the same request may make the model fail again. The model is freed, and the next request loads it anew. If
+the GPU device was lost, the message says to restart the server, and every request that needs a model loaded is answered
+so, with that message, until it is.
+
 A refused request's body (a 413, a 503, a 403) is read to its end first, up to 64 KB more of it, so that the client
 gets the error rather than a reset connection. Past that, the error says `Connection: close`, and a client still
 sending a large body may see the connection reset instead of the reply.

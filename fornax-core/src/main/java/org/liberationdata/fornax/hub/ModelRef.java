@@ -96,7 +96,7 @@ public record ModelRef(String repo, String revision, String tag) {
             if (named.size() == 1) return named;
             if (named.size() > 1) {
                 if (!strict) return List.of();
-                throw new IllegalArgumentException(tag + " is ambiguous in " + repo + ":\n  " + String.join("\n  ", named));
+                throw new IllegalArgumentException(tag + " is ambiguous in " + repo + ":\n  " + lines(named));
             }
         }
         List<String> hits = tag == null ? List.copyOf(models.keySet()) : GgufFiles.match(models, tag);
@@ -104,9 +104,14 @@ public record ModelRef(String repo, String revision, String tag) {
         if (!strict) return List.of();
         if (hits.isEmpty()) throw new HubException(Reason.NOT_FOUND, repo, (tag == null
                 ? repo + " has no GGUF model" : "No file or GGUF model matching " + tag + " in " + repo)
-                + (models.isEmpty() ? "; name a file: " + repo + ":FILE." : ". It has:\n  " + String.join("\n  ", models.keySet())));
+                + (models.isEmpty() ? "; name a file: " + repo + ":FILE." : ". It has:\n  " + lines(models.keySet())));
         throw new IllegalArgumentException((tag == null ? repo + " has several GGUF models" : tag + " matches several models in "
-                + repo) + "; name one:\n  " + String.join("\n  ", hits.stream().map(h -> repo + ":" + h).toList()));
+                + repo) + "; name one:\n  " + lines(hits.stream().map(h -> repo + ":" + h).toList()));
+    }
+
+    /** A line each, whatever the names: the cache may hold one with a line break, which {@link RepoIndex} leaves out. */
+    private static String lines(java.util.Collection<String> names) {
+        return String.join("\n  ", names.stream().map(n -> RepoIndex.CONTROL.matcher(n).replaceAll("?")).toList());
     }
 
     @Override public String toString() {

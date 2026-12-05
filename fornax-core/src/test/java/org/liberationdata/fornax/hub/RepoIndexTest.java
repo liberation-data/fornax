@@ -93,6 +93,27 @@ class RepoIndexTest {
         }
     }
 
+    /**
+     * HF_ENDPOINT's refusal says what is wrong with it, as {@link RepoIndex#endpoint(URI)}'s does, and repeats none of it:
+     * the percent-encoding hint reaches the setting's users, who are the ones with such a password.
+     */
+    @Test void theSettingsRefusalSaysWhy() {
+        String password = "pa55-in-the-endpoint";
+        for (String cut : List.of("/", "?", "#")) {
+            var e = assertThrows(IllegalArgumentException.class, () -> RepoIndex.endpoint("https://someone:ab" + cut + password + "@hub.example"));
+            assertEquals("HF_ENDPOINT has an @ after its host; percent-encode a /, ? or # in its password", e.getMessage());
+        }
+        for (String opaque : List.of("someone:" + password + "@hub.example", "https:someone:" + password + "@hub.example", "hub.example",
+                "https://someone:" + password + "@/m", "https://someone:" + password + "@", "https://someone:" + password + "@:8443/m")) {   // the last three: no host after the @
+            var e = assertThrows(IllegalArgumentException.class, () -> RepoIndex.endpoint(opaque), opaque);
+            assertEquals("HF_ENDPOINT has no host; set it to a URL that starts with https://, such as https://huggingface.co", e.getMessage());
+        }
+        var noHost = assertThrows(IllegalArgumentException.class, () -> RepoIndex.endpoint(URI.create("https://someone:" + password + "@/m")));
+        assertFalse(noHost.getMessage().contains(password), noHost.getMessage());
+        var e = assertThrows(IllegalArgumentException.class, () -> RepoIndex.endpoint("https://a:" + password + "@hub example"));
+        assertEquals("HF_ENDPOINT isn't a URL; set it to one such as https://huggingface.co", e.getMessage());
+    }
+
     /** An index with an address that isn't usable is made; its listing refuses the address, without repeating it. */
     @Test void anUnusableEndpointIsRefusedByTheListingNotTheIndex() {
         String password = "pa55-in-the-endpoint";
@@ -102,6 +123,12 @@ class RepoIndexTest {
         var offline = assertThrows(HubException.class, () -> new RepoIndex(URI.create("someone:" + password + "@hub.example"), null, true).info("o/m", "main"));
         assertEquals(HubException.Reason.OFFLINE, offline.reason());
         assertEquals(List.of(), hubAuth);
+    }
+
+    @Test void aNameWithAControlCharacterIsLeftOut() throws IOException {
+        hub.createContext("/api/models/odd/Name/", x -> send(x, 200, "{\"sha\":\"" + "a".repeat(40) + "\",\"siblings\":[{\"rfilename\":\"a b é.gguf\"},"
+                + "{\"rfilename\":\"x\\u001b[2J.gguf\"},{\"rfilename\":\"x\\ny.gguf\"},{\"rfilename\":\"x\\u009b.gguf\"},{\"rfilename\":\"x\\u2028.gguf\"}]}"));
+        assertEquals(List.of("a b é.gguf"), index().info("odd/Name", "main").files().stream().map(RepoIndex.RepoFile::path).toList());
     }
 
     @Test void aRenamedRepoIsFollowedWithTheToken() throws IOException {
@@ -118,5 +145,19 @@ class RepoIndexTest {
         var e = assertThrows(HubException.class, () -> new RepoIndex(URI.create("http://127.0.0.1:1"), null, true).info("a/b", "main"));
         assertEquals(HubException.Reason.OFFLINE, e.reason());
         assertFalse(e.getMessage().contains("fornax "), e.getMessage());
+    }
+
+    /** A listing nested a million deep is refused as JSON is, not a StackOverflowError. */
+    @Test void aDeeplyNestedListingIsRefused() {
+        hub.createContext("/api/models/deep/Name/", x -> send(x, 200, "{\"siblings\":" + "[".repeat(1_000_000)));
+        var e = assertThrows(IllegalArgumentException.class, () -> index().info("deep/Name", "main"));
+        assertTrue(e.getMessage().contains("nested more than 128 levels deep"), e.getMessage());
+    }
+
+    @Test void aCommitThatIsntOneIsRefused() {
+        hub.createContext("/api/models/odd/Commit/", x -> send(x, 200, "{\"sha\":\"abc\\nfornax: done\",\"siblings\":[]}"));
+        var e = assertThrows(HubException.class, () -> index().info("odd/Commit", "main"));
+        assertEquals(HubException.Reason.PROTOCOL, e.reason());
+        assertFalse(e.getMessage().contains("done"), e.getMessage());
     }
 }

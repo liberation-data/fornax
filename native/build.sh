@@ -30,6 +30,9 @@ fetch() {  # fetch <dir-name>
     # When the pin or any patch changed since the last fetch, drop the old patches (tracked files only: the build
     # dirs stay) so the new ones apply to a clean checkout. The submodules too: patches to a vendored ggml land there.
     want="$commit $({ cat "$ROOT/native/patches/$1"/*.patch 2>/dev/null || true; } | git hash-object --stdin)"
+    # This pin with these patches is already applied: nothing to do. Checking each patch again by reversing it would fail
+    # where a later patch rewrites what an earlier one added (0025 rewrites 0023's wait), and apply that one twice.
+    if [ "$(cat "$dir/.git/fornax-patches" 2>/dev/null)" = "$want" ] && [ "$(git -C "$dir" rev-parse HEAD)" = "$commit" ]; then return 0; fi
     [ "$(cat "$dir/.git/fornax-patches" 2>/dev/null)" = "$want" ] || { git -C "$dir" reset -q --hard; git -C "$dir" submodule foreach -q --recursive git reset -q --hard; }
     if [ "$(git -C "$dir" rev-parse HEAD)" != "$commit" ]; then
         git -C "$dir" fetch -q origin "$commit" 2>/dev/null || git -C "$dir" fetch -q origin
@@ -105,6 +108,11 @@ cmake_build() {  # cmake_build <src> <build> <targets> <args...>
     cmake --build "$bld" -j "$JOBS" --target $targets > "$bld.build.log" 2>&1 || { tail -30 "$bld.build.log"; exit 1; }
 }
 
+# acestep.cpp, yue2.cpp and stems.cpp print to stderr themselves, paths and text from a model file among it: their sources
+# are compiled with native/fornax_stderr.h forced in first (-include), which makes each such line printable. The sources
+# Fornax compiles itself take it in engine()'s arguments; their CMake libraries, as -DFORNAX_STDERR_H
+# (native/patches/<engine>/0020).
+
 engine() {  # engine <name> <shim.cpp> <sources, includes, archives...>: a single-model engine's library
     # (native/fornax_engine.h's contract), linked as one self-contained shared library with private symbols
     local name=$1 shim=$2; shift 2
@@ -158,8 +166,8 @@ build_acestep() {
     fetch acestep.cpp
     local s=$SRC/acestep.cpp b=$SRC/acestep.cpp/build-$BACKEND
     mkdir -p "$b"
-    cmake_build "$s" "$b" "acestep-core yyjson" $GGML
-    engine fornax_acestep "$ROOT/fornax-acestep/native/fornax_acestep.cpp" \
+    cmake_build "$s" "$b" "acestep-core yyjson" $GGML -DFORNAX_STDERR_H="$ROOT/native/fornax_stderr.h"
+    engine fornax_acestep "$ROOT/fornax-acestep/native/fornax_acestep.cpp" -include "$ROOT/native/fornax_stderr.h" \
         -I"$s/src" -I"$s" -I"$s/ggml/include" -I"$s/vendor/yyjson" \
         $(whole "$(archive "$b" acestep-core)") "$(archive "$b" yyjson)" $(ggml_archives "$b")
 }
@@ -169,7 +177,7 @@ build_yue2() {
     local s=$SRC/yue2.cpp b=$SRC/yue2.cpp/build-$BACKEND
     mkdir -p "$b"
     cmake_build "$s" "$b" ggml $GGML
-    engine fornax_yue2 "$ROOT/fornax-yue2/native/fornax_yue2.cpp" \
+    engine fornax_yue2 "$ROOT/fornax-yue2/native/fornax_yue2.cpp" -include "$ROOT/native/fornax_stderr.h" \
         "$s/src/request.cpp" "$s/src/model-store.cpp" "$s/vendor/yyjson/yyjson.c" \
         -I"$s/src" -I"$s" -I"$b" -I"$s/ggml/include" -I"$s/vendor/yyjson" -I"$s/vendor" \
         $(ggml_archives "$b")
@@ -180,7 +188,7 @@ build_whisper() {
     local s=$SRC/whisper.cpp b=$SRC/whisper.cpp/build-$BACKEND
     mkdir -p "$b"
     cmake_build "$s" "$b" whisper $GGML -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=OFF -DWHISPER_BUILD_SERVER=OFF
-    $CXX -std=c++17 -O2 -fPIC $SHARED -o "$OUT/${PRE}fornax_whisper.$EXT" "$ROOT/fornax-whisper/native/fornax_whisper.cpp" \
+    $CXX -std=c++17 -O2 -fPIC $SHARED -o "$OUT/${PRE}fornax_whisper.$EXT" "$ROOT/fornax-whisper/native/fornax_whisper.cpp" -I"$ROOT/native" \
         -I"$s/include" -I"$s/ggml/include" \
         "$(archive "$b" whisper)" $(ggml_archives "$b") $PRIVATE $OMP $LIBS $THREADS
 }
@@ -189,8 +197,8 @@ build_demucs() {  # stems.cpp's HTDemucs, through its libstems C ABI (src/libste
     fetch stems.cpp
     local s=$SRC/stems.cpp b=$SRC/stems.cpp/build-$BACKEND
     mkdir -p "$b"
-    cmake_build "$s" "$b" stems $GGML -DSTEMS_BUILD_TOOLS=OFF -DBUILD_TESTING=OFF
-    engine fornax_demucs "$ROOT/fornax-demucs/native/fornax_demucs.cpp" \
+    cmake_build "$s" "$b" stems $GGML -DSTEMS_BUILD_TOOLS=OFF -DBUILD_TESTING=OFF -DFORNAX_STDERR_H="$ROOT/native/fornax_stderr.h"
+    engine fornax_demucs "$ROOT/fornax-demucs/native/fornax_demucs.cpp" -include "$ROOT/native/fornax_stderr.h" \
         "$s/src/libstems.cpp" "$s/vendor/yyjson/yyjson.c" $DEFS \
         -DSTEMS_VERSION_STRING="\"$(sed -n 's/^project(stems_cpp VERSION \([^ ]*\).*/\1/p' "$s/CMakeLists.txt")\"" \
         -I"$s/src" -I"$s/ggml/include" -I"$s/vendor/yyjson" \

@@ -23,7 +23,7 @@
 //       caller does before each run.
 //   void P_free(void * p);
 //       Frees what P_run returned in out (its json and samples).
-//   void P_close(void * h);
+//   int  P_close(void * h);   // 0, or FORNAX_ENGINE_DEAD: what it holds is kept
 //       Frees the model. h may be NULL.
 #pragma once
 #include <stdint.h>
@@ -57,6 +57,10 @@ typedef void (*fornax_engine_progress_cb)(int32_t done, int32_t total, void * us
 /** P_run's return code for a request or input the engine can't take (P_last_error says why); Java throws an
     IllegalArgumentException for it, and an IllegalStateException for any other non-zero code. */
 #define FORNAX_ENGINE_INVALID 1001
+/** P_run's return code when a computation failed part-way, in this run or an earlier one: the handle runs nothing more, and
+    must be closed and loaded again (native/fornax_failed.h). P_close returns it when its own free failed part-way: what it
+    holds is kept until the process ends. Java throws an IllegalStateException saying the model failed. */
+#define FORNAX_ENGINE_DEAD 1002
 
 #ifdef __cplusplus
 }

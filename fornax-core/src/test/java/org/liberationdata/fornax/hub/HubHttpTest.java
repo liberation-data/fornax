@@ -31,7 +31,7 @@ class HubHttpTest {
                 () -> http.head(source, new HubHttp.Cancel()),
                 () -> http.download(new HubHttp.RemoteFile(source, "0".repeat(40), "e", 1), dir.resolve("part"), b -> {}, new HubHttp.Cancel()))) {
             var e = assertThrows(IllegalArgumentException.class, request);
-            assertEquals("HF_ENDPOINT isn't a URL; set it to one such as https://huggingface.co", e.getMessage());
+            assertEquals("HF_ENDPOINT has no host; set it to a URL that starts with https://, such as https://huggingface.co", e.getMessage());
         }
     }
 

@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.server;
 
+import org.liberationdata.fornax.ModelFailedException;
 import java.util.Map;
 
 /**
@@ -49,6 +50,8 @@ final class ApiError extends RuntimeException {
      * directories.
      */
     static ApiError server(Throwable e) {
+        // a model that can't be used any more: the request may be sent again, and then the model is loaded anew, or it says why not
+        if (e instanceof ModelFailedException) return new ApiError(503, "server_error", e.getMessage(), null, "model_failed");
         return server(e.getMessage() != null ? e.getMessage() : e.toString());
     }
 
@@ -68,9 +71,9 @@ final class ApiError extends RuntimeException {
             + "(?:(?:[^\\s/\\\\'\"()]++|[^\\s/\\\\'\"():,;]++(?: [^\\s/\\\\'\"():,;]++)++)[/\\\\])++"
             + "([^\\s/\\\\'\"()]*+)");
 
-    /** What the caller is sent: a 500's message has its local paths cut ({@link #withoutPaths}). */
+    /** What the caller is sent: a 500's or a 503's message has its local paths cut ({@link #withoutPaths}). */
     Map<String, Object> body() {
-        String message = status == 500 && getMessage() != null ? withoutPaths(getMessage()) : getMessage();
+        String message = status >= 500 && getMessage() != null ? withoutPaths(getMessage()) : getMessage();
         return Json.obj("error", Json.obj("message", message, "type", type, "param", param, "code", code));
     }
 }

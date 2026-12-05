@@ -106,7 +106,7 @@ final class Chat {
         Options o = forModel(given, fetched.set() == null ? null : fetched.set().id(), think);
 
         if (engine != Engine.JITLLM) Fit.llama(a, gguf, null, a.intOption("gpu-layers", -1), a.intOption("ctx", 8192), err);
-        err.println("[fornax] loading " + gguf);
+        err.println("[fornax] loading " + Fmt.name(gguf.toString()));
         long t0 = System.nanoTime();
         try (var model = engine.load(gguf.toString(), a.intOption("gpu-layers", -1), a.intOption("ctx", 8192))) {
             err.printf(Locale.ROOT, "[fornax] loaded in %s%n", Fmt.seconds((System.nanoTime() - t0) / 1e9));
@@ -117,7 +117,7 @@ final class Chat {
                 reply(model, history, o, think, out, err);
                 return 0;
             }
-            err.println("[fornax] chatting with " + spec + ". /reset clears the history, /exit quits.");
+            err.println("[fornax] chatting with " + Fmt.name(spec) + ". /reset clears the history, /exit quits.");
             while (true) {
                 out.print("> ");
                 out.flush();

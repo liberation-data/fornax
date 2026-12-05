@@ -11,6 +11,8 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -59,6 +61,606 @@ class WorkerTest {
         assertEquals(TestService.class.getName(), e.getStackTrace()[0].getClassName());
         assertThrows(UnsupportedOperationException.class, () -> svc.invoke("nope", null));
         assertEquals("ok", new Wire.In(svc.invoke("echo", str("ok"))).string(), "the service is fine after it threw");
+    }
+
+    @Test
+    void aFailedModelsWorkerIsEndedAndTheNextCallHasANewOne() {
+        Worker w = worker(FAST);
+        var svc = w.open(SERVICE, null);
+        long first = pid(svc);
+        var e = assertThrows(ModelFailedException.class, () -> svc.invoke("modelFailed", null));
+        assertTrue(e.getMessage().contains("in a new one"), e.getMessage());
+        assertFalse(w.isRunning(), "ended before the call returned");
+        assertFalse(ProcessHandle.of(first).map(ProcessHandle::isAlive).orElse(false), "and with it, the memory it held");
+        assertTrue(w.nextBackoff().toMillis() > 0, "as after a crash");
+        assertNotEquals(first, pid(svc));
+        assertEquals(2, w.starts());
+    }
+
+    /** A device lost in a worker is its process's: a new process has the device anew, and the caller hears it once. */
+    @Test
+    void aLostDeviceEndsTheWorkerAndTheNextCallHasANewProcess() {
+        Worker w = worker(FAST);
+        var svc = w.open(SERVICE, null);
+        long first = pid(svc);
+        var e = assertThrows(ModelFailedException.class, () -> svc.invoke("deviceLost", null));
+        assertEquals(Worker.DEVICE_LOST, e.getMessage(), "the worker's, not this process's");
+        assertFalse(e.deviceLost(), "nothing here says to restart the application");
+        assertEquals(TestService.DEVICE_LOST, e.getCause().getMessage(), "the backend's words are the cause");
+        assertFalse(w.isRunning(), "ended before the call returned");
+        assertFalse(ProcessHandle.of(first).map(ProcessHandle::isAlive).orElse(false), "and its process with it");
+        assertEquals("ok", new Wire.In(svc.invoke("echo", str("ok"))).string(), "it is loaded again, in a new process");
+        assertNotEquals(first, pid(svc));
+        assertEquals(2, w.starts());
+    }
+
+    /** A load that finds the device lost ends the worker as a failed call does, and says so as the worker's. */
+    @Test
+    void aLoadThatFindsTheDeviceLostEndsTheWorker() {
+        Worker w = worker(FAST);
+        long first = pid(w.open(SERVICE, null));
+        var e = assertThrows(ModelFailedException.class, () -> w.open(SERVICE, str("lost")));
+        assertEquals(Worker.DEVICE_LOST, e.getMessage());
+        assertFalse(e.deviceLost());
+        assertEquals(TestService.LOAD_LOST, e.getCause().getMessage());
+        assertFalse(w.isRunning(), "ended before the load returned");
+        assertFalse(ProcessHandle.of(first).map(ProcessHandle::isAlive).orElse(false));
+        assertTrue(w.nextBackoff().toMillis() > 0, "as after a crash");
+        assertNotEquals(first, pid(w.open(SERVICE, null)));
+        assertEquals(2, w.starts());
+    }
+
+    /** A model loaded again in a new worker, for a call, that finds the device lost there: it isn't refused for good. */
+    @Test
+    void aReloadThatFindsTheDeviceLostEndsTheWorkerAndTheNextCallHasANewOne() throws Exception {
+        var marker = Files.createTempDirectory("fornax-worker-test").resolve("loaded");
+        try {
+            Worker w = worker(FAST);
+            var svc = w.open(SERVICE, str("lostOnReload:" + marker));
+            var other = w.open(SERVICE, null);
+            assertThrows(ModelFailedException.class, () -> other.invoke("modelFailed", null));   // ends the first worker
+            var e = assertThrows(ModelFailedException.class, () -> svc.invoke("echo", str("x")));
+            assertEquals(Worker.DEVICE_LOST, e.getMessage());
+            assertFalse(w.isRunning(), "the second worker is ended too");
+            assertEquals("ok", new Wire.In(svc.invoke("echo", str("ok"))).string(), "loaded in a third");
+            assertEquals(3, w.starts());
+        } finally {
+            Files.deleteIfExists(marker);
+            Files.deleteIfExists(marker.getParent());
+        }
+    }
+
+    /** A pool in this process goes on loading after a worker's device was lost, on a load or a call. */
+    @Test
+    void aPoolGoesOnLoadingAfterAWorkerLostItsDevice() {
+        Worker w = worker(FAST);
+        try (var pool = new ModelPool(1000, null, new Stranded())) {
+            long first = pid(w.open(SERVICE, null));
+            var e = assertThrows(ModelFailedException.class, () -> pool.acquire("a", 100, () -> w.open(SERVICE, str("lost"))));
+            assertFalse(e.deviceLost());
+            try (var lease = pool.acquire("b", 100, () -> w.open(SERVICE, null))) {
+                long second = pid(lease.model());
+                assertNotEquals(first, second, "loaded in a new worker process");
+                assertThrows(ModelFailedException.class, () -> lease.model().invoke("deviceLost", null));
+                assertNotEquals(second, pid(lease.model()), "its next call has a new one");
+            }
+            try (var lease = pool.acquire("c", 100, () -> w.open(SERVICE, null))) {
+                assertEquals("ok", new Wire.In(lease.model().invoke("echo", str("ok"))).string(), "and loads go on");
+            }
+        }
+    }
+
+    /** A worker that crashed as it loaded, after printing the backend's words: its last output isn't this process's failure. */
+    @Test
+    void aPoolGoesOnLoadingAfterAWorkerCrashedSayingItsDeviceWasLost() {
+        Worker w = worker(FAST);
+        try (var pool = new ModelPool(1000, null, new Stranded())) {
+            var e = assertThrows(WorkerCrashedException.class, () -> pool.acquire("a", 100, () -> w.open(SERVICE, str("lostAbort"))));
+            assertTrue(e.getMessage().contains("restart the application"), e.getMessage());
+            try (var lease = pool.acquire("b", 100, () -> w.open(SERVICE, null))) {
+                assertEquals("ok", new Wire.In(lease.model().invoke("echo", str("ok"))).string(), "loads go on");
+            }
+        }
+    }
+
+    /**
+     * A device lost in a worker first, then in this process: the worker's left loads going on, but this process's own
+     * stops them, isolated or not. Models loaded and well are lent as before.
+     */
+    @Test
+    void aPoolStopsLoadingWhenItsOwnDeviceIsLostAfterAWorkersWas() {
+        Worker w = worker(FAST);
+        var loads = new java.util.concurrent.atomic.AtomicInteger();
+        try (var pool = new ModelPool(1000, null, new Stranded())) {
+            try (var lease = pool.acquire("isolated", 100, () -> w.open(SERVICE, null))) {
+                var e = assertThrows(ModelFailedException.class, () -> lease.model().invoke("deviceLost", null));
+                assertFalse(e.deviceLost(), "the worker's");
+            }
+            ModelPoolFailedTest.Fake local;
+            try (var lease = pool.acquire("local", 100, ModelPoolFailedTest.Fake::new)) { local = lease.model(); }
+            local.failure = TestService.DEVICE_LOST;   // a model in this process: its device is this process's
+            for (String key : new String[] {"local", "other", "isolated2"}) {
+                var e = assertThrows(ModelFailedException.class, () -> pool.acquire(key, 100, () -> {
+                    loads.incrementAndGet();
+                    return w.open(SERVICE, null);
+                }));
+                assertEquals(TestService.DEVICE_LOST, e.getMessage(), key);
+                assertTrue(e.deviceLost());
+            }
+            assertEquals(0, loads.get(), "not one load tried");
+            try (var lease = pool.<Worker.Instance>acquire("isolated", 100, () -> { throw new AssertionError("it is loaded"); })) {
+                assertEquals("ok", new Wire.In(lease.model().invoke("echo", str("ok"))).string(), "lent as before, in a new worker");
+            }
+        }
+    }
+
+    /** An ordinary failure's message keeps the engine's words, and says what became of the worker. */
+    @Test
+    void aFailedModelsMessageIsTheEnginesAndTheWorkers() {
+        Worker w = worker(FAST);
+        var svc = w.open(SERVICE, null);
+        var e = assertThrows(ModelFailedException.class, () -> svc.invoke("modelFailed", null));
+        assertTrue(e.getMessage().startsWith("a computation in this model failed (its worker is ended"), e.getMessage());
+        assertFalse(e.deviceLost());
+        assertInstanceOf(ModelFailedException.class, e.getCause(), "the worker's own, with where it was thrown");
+        assertEquals(TestService.class.getName(), e.getCause().getStackTrace()[0].getClassName());
+    }
+
+    /** A worker with a failed model that crashes before it is ended crashed: it wasn't ended. */
+    @Test
+    void aCrashBeforeTheEndIsACrash() throws Exception {
+        Worker w = worker(FAST);
+        var svc = w.open(SERVICE, null);
+        var other = w.open(SERVICE, null);
+        long first = pid(svc);
+        var started = new CountDownLatch(1);
+        var running = CompletableFuture.supplyAsync(() -> other.invoke("spin", null, null, b -> started.countDown()));
+        assertTrue(started.await(20, TimeUnit.SECONDS));
+        assertThrows(ModelFailedException.class, () -> svc.invoke("modelFailed", null));
+        var old = ProcessHandle.of(first).orElseThrow();
+        assertTrue(old.isAlive(), "not ended: another model's call runs");
+        old.destroyForcibly();   // a crash in it, as nothing new goes to it
+        var e = assertThrows(ExecutionException.class, () -> running.get(20, TimeUnit.SECONDS));
+        assertInstanceOf(WorkerCrashedException.class, e.getCause());
+        assertFalse(e.getCause().getMessage().contains("was ended"), e.getCause().getMessage());
+        assertTrue(e.getCause().getMessage().contains("crashed"), e.getCause().getMessage());
+    }
+
+    @Test
+    void itsOtherCallsFailAndTheWorkerIsEndedOnce() throws Exception {
+        Worker w = worker(FAST);
+        var svc = w.open(SERVICE, str("lanes:2"), 2);
+        var started = new CountDownLatch(1);
+        var other = CompletableFuture.supplyAsync(() -> svc.invoke("spin", null, null, b -> started.countDown()));
+        assertTrue(started.await(20, TimeUnit.SECONDS));
+        assertThrows(ModelFailedException.class, () -> svc.invoke("modelFailed", null));
+        var e = assertThrows(java.util.concurrent.CompletionException.class, other::join);
+        assertInstanceOf(WorkerCrashedException.class, e.getCause());
+        assertTrue(e.getCause().getMessage().contains("a computation in its model failed"), e.getCause().getMessage());
+        assertEquals("ok", new Wire.In(svc.invoke("echo", str("ok"))).string());
+        assertEquals(2, w.starts());
+    }
+
+    @Test
+    void besideAnotherModelThatIsIdleTheWorkerIsEnded() {
+        Worker w = worker(FAST);
+        var svc = w.open(SERVICE, null);
+        var other = w.open(SERVICE, null);
+        long first = pid(other);
+        assertThrows(ModelFailedException.class, () -> svc.invoke("modelFailed", null));
+        assertFalse(w.isRunning());
+        assertNotEquals(first, pid(other), "as after a crash");
+        assertEquals(pid(svc), pid(other));
+    }
+
+    @Test
+    void besideAnotherModelsCallTheWorkerIsEndedWhenThatReturns() throws Exception {
+        Worker w = worker(FAST);
+        var svc = w.open(SERVICE, null);
+        var other = w.open(SERVICE, null);
+        var started = new CountDownLatch(1);
+        var running = CompletableFuture.supplyAsync(() -> other.invoke("spin", null, null, b -> started.countDown()));
+        assertTrue(started.await(20, TimeUnit.SECONDS));
+        long first = w.pid();
+        assertThrows(ModelFailedException.class, () -> svc.invoke("modelFailed", null));
+        var old = ProcessHandle.of(first).orElseThrow();
+        long second = pid(svc);
+        assertNotEquals(first, second, "the failed model's next call is loaded in a new worker, not refused");
+        assertTrue(old.isAlive(), "the old one runs the other's call");
+        other.cancel();
+        assertEquals("stopped", new Wire.In(running.get(20, TimeUnit.SECONDS)).string(), "the other's call is as it would have been");
+        old.onExit().get(20, TimeUnit.SECONDS);   // ended once that returned
+        assertEquals(second, pid(other), "and the other's next call goes to the new one");
+        assertEquals(second, w.pid());
+        assertEquals(2, w.starts());
+    }
+
+    /**
+     * Two models whose calls overlap without end, so their worker is never idle: one fails, and from then on every call
+     * of both goes to a new worker, and succeeds. Only the failed model's calls that were in the old one may fail; the old
+     * one ends once the other model's call in it returns.
+     */
+    @Test
+    void aWorkerThatIsNeverIdleIsRetiredAndNothingNewIsRefused() throws Exception {
+        Worker w = worker(FAST);
+        var failing = w.open(SERVICE, str("lanes:3"), 3);
+        var steady = w.open(SERVICE, str("lanes:3"), 3);
+        long first = pid(steady);
+        var spinning = new CountDownLatch(1);   // a call of the steady model that runs throughout: the worker is never idle
+        var spin = CompletableFuture.supplyAsync(() -> steady.invoke("spin", null, null, b -> spinning.countDown()));
+        assertTrue(spinning.await(20, TimeUnit.SECONDS));
+
+        record Result(boolean failingModel, boolean afterTheFailure, long pid, Throwable error) {}
+        var results = new java.util.concurrent.ConcurrentLinkedQueue<Result>();
+        var failed = new java.util.concurrent.atomic.AtomicBoolean();
+        var stop = new java.util.concurrent.atomic.AtomicBoolean();
+        int threads = 4, calls = 5;
+        var before = new CountDownLatch(threads);   // each thread has made some calls in the old worker
+        var after = new CountDownLatch(threads);    // and some that started after the failure
+        var pool = Executors.newFixedThreadPool(threads, Thread.ofPlatform().daemon().factory());
+        List<CompletableFuture<Void>> streams = new ArrayList<>();
+        try {
+            for (int t = 0; t < threads; t++) {
+                var model = t % 2 == 0 ? failing : steady;
+                streams.add(CompletableFuture.runAsync(() -> {
+                    int old = 0, fresh = 0;
+                    while (!stop.get()) {
+                        boolean afterTheFailure = failed.get();
+                        try {
+                            results.add(new Result(model == failing, afterTheFailure, pid(model), null));
+                        } catch (RuntimeException e) {
+                            results.add(new Result(model == failing, afterTheFailure, -1, e));
+                        }
+                        if (!afterTheFailure && ++old == calls) before.countDown();
+                        if (afterTheFailure && ++fresh == calls) after.countDown();
+                    }
+                }, pool));
+            }
+            assertTrue(before.await(20, TimeUnit.SECONDS));
+            assertThrows(ModelFailedException.class, () -> failing.invoke("modelFailed", null));   // mid-stream
+            failed.set(true);
+            assertTrue(after.await(20, TimeUnit.SECONDS), "calls after the failure go on: " + results.size() + " calls");
+        } finally {
+            stop.set(true);
+            for (var s : streams) s.get(20, TimeUnit.SECONDS);
+            pool.shutdown();
+        }
+
+        long second = w.pid();
+        assertNotEquals(first, second);
+        for (Result r : results) {
+            if (r.afterTheFailure()) {
+                assertNull(r.error(), "nothing after the failure is refused");
+                assertEquals(second, r.pid(), "every call after the failure goes to the new worker");
+            } else if (r.error() != null) {
+                assertTrue(r.failingModel(), "only the failed model's calls in flight may fail: " + r.error());
+                assertInstanceOf(WorkerCrashedException.class, r.error());
+            }
+        }
+        var old = ProcessHandle.of(first).orElseThrow();
+        assertTrue(old.isAlive(), "the steady model's call still runs in the old worker");
+        steady.cancel(); // stops the spin; the other calls are done
+        assertEquals("stopped", new Wire.In(spin.get(20, TimeUnit.SECONDS)).string(), "it wasn't cut off");
+        old.onExit().get(20, TimeUnit.SECONDS);   // and the old worker ends
+        assertEquals(second, w.pid());
+        assertEquals(2, w.starts());
+    }
+
+    /** Closing the worker stops a retired one too, whose calls fail as any other's do on a close. */
+    @Test
+    void closingTheWorkerStopsARetiredOne() throws Exception {
+        Worker w = worker(FAST);
+        var svc = w.open(SERVICE, null);
+        var other = w.open(SERVICE, null);
+        long first = pid(svc);
+        var started = new CountDownLatch(1);
+        var running = CompletableFuture.supplyAsync(() -> other.invoke("spin", null, null, b -> started.countDown()));
+        assertTrue(started.await(20, TimeUnit.SECONDS));
+        assertThrows(ModelFailedException.class, () -> svc.invoke("modelFailed", null));
+        long second = pid(svc);
+        var old = ProcessHandle.of(first).orElseThrow();
+        assertTrue(old.isAlive());
+        w.close();
+        assertFalse(old.isAlive(), "stopped by the close");
+        assertFalse(ProcessHandle.of(second).map(ProcessHandle::isAlive).orElse(false));
+        var e = assertThrows(ExecutionException.class, () -> running.get(20, TimeUnit.SECONDS));
+        assertInstanceOf(IllegalStateException.class, e.getCause());
+        assertTrue(e.getCause().getMessage().contains("was closed"), e.getCause().getMessage());
+    }
+
+    /** A load is in no call, and must not be cut off either; and nothing need come after it for the worker to be ended. */
+    @Test
+    void besideAnotherModelsLoadTheWorkerIsEndedWhenThatIsDone() throws Exception {
+        Worker w = worker(FAST);
+        var svc = w.open(SERVICE, null);
+        long first = pid(svc);
+        var loading = CompletableFuture.supplyAsync(() -> w.open(SERVICE, str("slow")));
+        Thread.sleep(300);
+        assertThrows(ModelFailedException.class, () -> svc.invoke("modelFailed", null));
+        var old = ProcessHandle.of(first).orElseThrow();
+        assertTrue(old.isAlive());
+        var loaded = loading.get(20, TimeUnit.SECONDS);
+        old.onExit().get(20, TimeUnit.SECONDS);
+        assertFalse(w.isRunning());
+        assertEquals("ok", new Wire.In(loaded.invoke("echo", str("ok"))).string());
+    }
+
+    /**
+     * A call whose load in the worker was all that ran beside the failure goes on to a new worker: the retired one is
+     * ended once the load is done, not left until that call returns.
+     */
+    @Test
+    void aCallsLoadInARetiredWorkerDoesntKeepItUntilTheCallReturns() throws Exception {
+        Worker w = worker(FAST);
+        var other = w.open(SERVICE, str("slow"));
+        var svc = w.open(SERVICE, null);
+        assertThrows(WorkerCrashedException.class, () -> svc.invoke("exit", null));
+        long second = pid(svc);   // other isn't loaded in this one yet: its next call loads it
+        var started = new CountDownLatch(1);
+        var spin = CompletableFuture.supplyAsync(() -> other.invoke("spin", null, null, b -> started.countDown()));
+        Thread.sleep(300);   // other is loading in the second worker
+        assertThrows(ModelFailedException.class, () -> svc.invoke("modelFailed", null));
+        var old = ProcessHandle.of(second).orElseThrow();
+        assertTrue(started.await(20, TimeUnit.SECONDS), "other's call runs in a third worker");
+        assertNotEquals(second, w.pid());
+        old.onExit().get(20, TimeUnit.SECONDS);   // while that call still runs
+        assertFalse(spin.isDone());
+        other.cancel();
+        assertEquals("stopped", new Wire.In(spin.get(20, TimeUnit.SECONDS)).string());
+    }
+
+    /** A retirement counts as one crash, for the backoff: not again when the retired worker ends. */
+    @Test
+    void aRetiredWorkerIsCountedAsACrashOnce() throws Exception {
+        Worker w = worker(FAST);
+        var svc = w.open(SERVICE, null);
+        var other = w.open(SERVICE, null);
+        long first = pid(svc);
+        var started = new CountDownLatch(1);
+        var running = CompletableFuture.supplyAsync(() -> other.invoke("spin", null, null, b -> started.countDown()));
+        assertTrue(started.await(20, TimeUnit.SECONDS));
+        assertThrows(ModelFailedException.class, () -> svc.invoke("modelFailed", null));
+        assertEquals(Duration.ofMillis(50), w.nextBackoff(), "counted once, when retired");
+        other.cancel();
+        running.get(20, TimeUnit.SECONDS);   // a call that returned: the crashes in a row are reset
+        ProcessHandle.of(first).ifPresent(p -> p.onExit().join());
+        for (Thread t : Thread.getAllStackTraces().keySet())
+            if (t.getName().equals("fornax-worker-end-test")) t.join(20_000);   // its end has been accounted for
+        assertEquals(Duration.ZERO, w.nextBackoff(), "and not again when it ended");
+    }
+
+    /**
+     * A second model that fails in a retired worker is noted there, not in the new one: the new one goes on, and the old
+     * one ends once the other model's call returns, not kept by the second's own calls, which fail with it.
+     */
+    @Test
+    void aSecondModelThatFailsInARetiredWorkerDoesntKeepItOrRetireTheNewOne() throws Exception {
+        Worker w = worker(FAST);
+        var svc = w.open(SERVICE, null);
+        var two = w.open(SERVICE, str("lanes:2"), 2);
+        var other = w.open(SERVICE, null);
+        long first = pid(svc);
+        var otherStarted = new CountDownLatch(1);
+        var otherSpin = CompletableFuture.supplyAsync(() -> other.invoke("spin", null, null, b -> otherStarted.countDown()));
+        var twoStarted = new CountDownLatch(1);
+        var twoSpin = CompletableFuture.supplyAsync(() -> two.invoke("spin", null, null, b -> twoStarted.countDown()));
+        assertTrue(otherStarted.await(20, TimeUnit.SECONDS));
+        assertTrue(twoStarted.await(20, TimeUnit.SECONDS));
+        var twoFails = CompletableFuture.supplyAsync(() -> two.invoke("modelFailsLater", null));
+        Thread.sleep(200);   // sent: it fails 500 ms after it starts, once the worker has been retired
+        assertThrows(ModelFailedException.class, () -> svc.invoke("modelFailed", null));
+        long second = pid(svc);   // starts the new one
+        assertNotEquals(first, second);
+        var e = assertThrows(ExecutionException.class, () -> twoFails.get(20, TimeUnit.SECONDS));
+        assertInstanceOf(ModelFailedException.class, e.getCause());
+        assertEquals(second, w.pid(), "the new worker isn't retired for a failure in the old one");
+        assertEquals(second, pid(two), "the second model's next call goes to the new one");
+        var old = ProcessHandle.of(first).orElseThrow();
+        assertTrue(old.isAlive(), "the other model's call runs in it");
+        other.cancel();
+        assertEquals("stopped", new Wire.In(otherSpin.get(20, TimeUnit.SECONDS)).string());
+        old.onExit().get(20, TimeUnit.SECONDS);   // the second model's spin doesn't keep it
+        var spun = assertThrows(ExecutionException.class, () -> twoSpin.get(20, TimeUnit.SECONDS));
+        assertInstanceOf(WorkerCrashedException.class, spun.getCause(), "it failed with the worker");
+        assertEquals(2, w.starts());
+    }
+
+    /** A new worker that is retired while an old one still is: each ends when its own other calls have returned. */
+    @Test
+    void twoRetiredWorkersEachEndWhenTheirOwnCallsReturn() throws Exception {
+        Worker w = worker(FAST);
+        var svc = w.open(SERVICE, null);
+        var other1 = w.open(SERVICE, null);
+        var other2 = w.open(SERVICE, null);
+        long first = pid(svc);
+        var started1 = new CountDownLatch(1);
+        var spin1 = CompletableFuture.supplyAsync(() -> other1.invoke("spin", null, null, b -> started1.countDown()));
+        assertTrue(started1.await(20, TimeUnit.SECONDS));
+        assertThrows(ModelFailedException.class, () -> svc.invoke("modelFailed", null));
+        var started2 = new CountDownLatch(1);
+        var spin2 = CompletableFuture.supplyAsync(() -> other2.invoke("spin", null, null, b -> started2.countDown()));
+        assertTrue(started2.await(20, TimeUnit.SECONDS));
+        long second = w.pid();
+        assertNotEquals(first, second);
+        assertThrows(ModelFailedException.class, () -> svc.invoke("modelFailed", null));   // in the second worker
+        var a = ProcessHandle.of(first).orElseThrow();
+        var b = ProcessHandle.of(second).orElseThrow();
+        long third = pid(svc);
+        assertNotEquals(first, third);
+        assertNotEquals(second, third);
+        assertTrue(a.isAlive() && b.isAlive());
+        other2.cancel();
+        assertEquals("stopped", new Wire.In(spin2.get(20, TimeUnit.SECONDS)).string());
+        b.onExit().get(20, TimeUnit.SECONDS);
+        assertTrue(a.isAlive(), "the first still runs its call");
+        other1.cancel();
+        assertEquals("stopped", new Wire.In(spin1.get(20, TimeUnit.SECONDS)).string());
+        a.onExit().get(20, TimeUnit.SECONDS);
+        assertEquals(third, w.pid());
+        assertEquals(3, w.starts());
+    }
+
+    @Test
+    void besideAnotherModelsCloseTheWorkerIsEndedWhenThatIsDone() throws Exception {
+        Worker w = worker(FAST);
+        var svc = w.open(SERVICE, null);
+        var other = w.open(SERVICE, str("slowClose"));
+        var old = ProcessHandle.of(pid(svc)).orElseThrow();
+        var closing = CompletableFuture.runAsync(other::close);
+        Thread.sleep(300);
+        assertThrows(ModelFailedException.class, () -> svc.invoke("modelFailed", null));
+        assertFalse(w.isRunning(), "retired: nothing new goes to it");
+        assertTrue(old.isAlive(), "not ended under the free");
+        closing.get(20, TimeUnit.SECONDS);
+        old.onExit().get(20, TimeUnit.SECONDS);   // ended once the free is done
+    }
+
+    /** So that what a busy worker can come to hold of failed models is bounded by what it already has. */
+    @Test
+    void noModelIsLoadedInARetiredWorker() throws Exception {
+        Worker w = worker(FAST);
+        var svc = w.open(SERVICE, null);
+        var other = w.open(SERVICE, null);
+        long first = pid(svc);
+        var started = new CountDownLatch(1);
+        var running = CompletableFuture.supplyAsync(() -> other.invoke("spin", null, null, b -> started.countDown()));
+        assertTrue(started.await(20, TimeUnit.SECONDS));
+        assertThrows(ModelFailedException.class, () -> svc.invoke("modelFailed", null));
+        var loaded = w.open(SERVICE, null);
+        assertNotEquals(first, pid(loaded), "loaded in a new worker");
+        var old = ProcessHandle.of(first).orElseThrow();
+        assertTrue(old.isAlive());
+        other.cancel();
+        running.get(20, TimeUnit.SECONDS);
+        old.onExit().get(20, TimeUnit.SECONDS);
+    }
+
+    /** The other model's call has found the worker when it is ended: it goes to the next one. */
+    @Test
+    void aCallThatWasStartingIsNotCutOff() throws Exception {
+        Worker w = worker(FAST);
+        var svc = w.open(SERVICE, null);
+        var other = w.open(SERVICE, null);
+        long first = pid(other);
+        var found = new CountDownLatch(1);
+        var go = new CountDownLatch(1);
+        var caller = new AtomicReference<Thread>();
+        var ready = new CountDownLatch(1);
+        var call = CompletableFuture.supplyAsync(() -> {
+            caller.set(Thread.currentThread());
+            ready.countDown();
+            try { go.await(); } catch (InterruptedException e) { throw new IllegalStateException(e); }
+            return pid(other);
+        });
+        assertTrue(ready.await(5, TimeUnit.SECONDS));
+        var once = new java.util.concurrent.atomic.AtomicBoolean();
+        var failed = new CountDownLatch(1);
+        w.at = where -> {
+            if (!where.equals("found") || Thread.currentThread() != caller.get() || once.getAndSet(true)) return;
+            found.countDown();
+            try { failed.await(10, TimeUnit.SECONDS); } catch (InterruptedException e) { throw new IllegalStateException(e); }
+        };
+        go.countDown();
+        assertTrue(found.await(5, TimeUnit.SECONDS));
+        w.at = new java.util.function.Consumer<>() {
+            @Override public void accept(String where) {   // the worker is marked as ending, and lives: the call must not go to it
+                if (where.equals("ending")) {
+                    failed.countDown();
+                    try { Thread.sleep(300); } catch (InterruptedException e) { throw new IllegalStateException(e); }
+                }
+            }
+        };
+        assertThrows(ModelFailedException.class, () -> svc.invoke("modelFailed", null));
+        assertNotEquals(first, call.get(20, TimeUnit.SECONDS));
+    }
+
+    /** Nor does a load or a ping go to a worker that is being ended. */
+    @Test
+    void nothingIsStartedInAWorkerThatIsEnding() {
+        Worker w = worker(FAST);
+        var svc = w.open(SERVICE, null);
+        long first = pid(svc);
+        var loaded = new AtomicReference<CompletableFuture<Long>>();
+        w.at = where -> {
+            if (!where.equals("ending") || loaded.get() != null) return;
+            loaded.set(CompletableFuture.supplyAsync(() -> pid(w.open(SERVICE, null))));
+            try { Thread.sleep(500); } catch (InterruptedException e) { throw new IllegalStateException(e); }
+            assertFalse(loaded.get().isDone());
+        };
+        assertThrows(ModelFailedException.class, () -> svc.invoke("modelFailed", null));
+        assertNotEquals(first, loaded.get().join());
+    }
+
+    /** Many calls of one model while another fails again and again: none is cut off by the worker's end. */
+    @Test
+    void noCallIsCutOff() throws Exception {
+        Worker w = worker(FAST.withBackoff(Duration.ofMillis(1), Duration.ofMillis(1)));
+        var bad = w.open(SERVICE, null);
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(6);
+        List<CompletableFuture<Integer>> all = new ArrayList<>();
+        List<Worker.Instance> goods = new ArrayList<>();
+        for (int c = 0; c < 4; c++) goods.add(w.open(SERVICE, null));
+        for (var good : goods) all.add(CompletableFuture.supplyAsync(() -> {
+            int n = 0;
+            for (; System.nanoTime() < until; n++) {
+                good.invoke("echo", str("ok"));   // throws if it is cut off
+                java.util.concurrent.locks.LockSupport.parkNanos(ThreadLocalRandom.current().nextInt(300_000));
+            }
+            return n;
+        }, Executors.newCachedThreadPool(Thread.ofPlatform().daemon().factory())));
+        int ended = 0;
+        while (System.nanoTime() < until) {
+            try { bad.invoke("modelFailed", null); fail(); }
+            catch (ModelFailedException e) { ended++; }
+            Thread.sleep(1);
+        }
+        int n = 0;
+        for (var c : all) n += c.get(30, TimeUnit.SECONDS);
+        assertTrue(n > 100 && w.starts() > 5, n + " calls, " + w.starts() + " workers, " + ended + " failures");
+    }
+
+    /** An interrupted caller is told what its call came to, and stays interrupted. */
+    @Test
+    void anInterruptDoesntReplaceTheFailure() throws Exception {
+        Worker w = worker(FAST);
+        var svc = w.open(SERVICE, null);
+        var out = new AtomicReference<Throwable>();
+        var still = new AtomicReference<Boolean>();
+        Thread t = Thread.ofPlatform().start(() -> {
+            try { svc.invoke("modelFailsLater", null); } catch (Throwable e) { out.set(e); }
+            still.set(Thread.currentThread().isInterrupted());
+        });
+        Thread.sleep(250);
+        t.interrupt();
+        t.join(20_000);
+        assertInstanceOf(ModelFailedException.class, out.get());
+        assertTrue(still.get());
+        assertFalse(w.isRunning());
+    }
+
+    /** A consumer's own ModelFailedException is about some other model: this one's worker is as good as before. */
+    @Test
+    void aConsumersModelFailedDoesntEndTheWorker() {
+        Worker w = worker(FAST);
+        var svc = w.open(SERVICE, null);
+        long first = pid(svc);
+        var mine = new ModelFailedException("another model");
+        assertSame(mine, assertThrows(ModelFailedException.class, () -> svc.invoke("stream", num(3), null, b -> { throw mine; })));
+        assertEquals(first, pid(svc));
+        assertTrue(w.isRunning());
+    }
+
+    /** A consumer that threw first doesn't hide it. */
+    @Test
+    void aConsumersExceptionDoesntHideAFailedModel() {
+        Worker w = worker(FAST);
+        var svc = w.open(SERVICE, null);
+        var consumers = new IllegalArgumentException("consumer");
+        var e = assertThrows(ModelFailedException.class,
+                () -> svc.invoke("streamThenModelFailed", null, null, b -> { throw consumers; }));
+        assertSame(consumers, e.getCause().getSuppressed()[0], "nor is it lost");
+        assertFalse(w.isRunning());
+        assertEquals("ok", new Wire.In(svc.invoke("echo", str("ok"))).string());
     }
 
     @Test
@@ -393,69 +995,246 @@ class WorkerTest {
         assertEquals(1, w.starts());
     }
 
-    /** Calls that wait for a copy: the ping goes next, before them, and only one however long the copy took. */
+    /** A copy on a caller's thread holds up nothing else: pings and another call's cancel go out meanwhile. */
     @Test
-    void aPingGoesAheadOfTheCallsThatWait() throws Exception {
+    void aPingAndACancelGoOutWhileACopyGoesOn() throws Exception {
         Worker w = worker(FAST.withHeartbeat(Duration.ofMillis(50), Duration.ofSeconds(30)));
-        var svc = w.open(SERVICE, str("lanes:8"), 8);
-        var sent = java.util.Collections.synchronizedList(new ArrayList<String>());
-        var go = new CountDownLatch(1);
-        w.beforeCopy = p -> {
-            sent.add(p == null ? "ping" : "call");
-            if (p != null) await(go);
+        var svc = w.open(SERVICE, str("lanes:2"), 2);
+        var started = new CountDownLatch(1);
+        var spin = CompletableFuture.supplyAsync(() -> svc.invoke("spin", null, null, b -> started.countDown()));
+        assertTrue(started.await(20, TimeUnit.SECONDS));
+        var out = java.util.Collections.synchronizedList(new ArrayList<Byte>());
+        var both = new CountDownLatch(1);   // a cancel, and two pings, written
+        w.written = t -> {
+            out.add(t);
+            synchronized (out) { if (out.contains(Frames.CANCEL) && out.stream().filter(x -> x == Frames.PING).count() >= 2) both.countDown(); }
         };
-        var calls = whileFirstIsCopied(svc, 8);
-        Thread.sleep(1000);   // twenty beats
-        go.countDown();
-        for (var c : calls) c.get(30, TimeUnit.SECONDS);
-        var all = List.copyOf(sent);
-        int first = all.indexOf("call"), second = first + 1 + all.subList(first + 1, all.size()).indexOf("call");
-        int pings = second - first - 1;
-        assertTrue(pings >= 1 && pings < 5, () -> "between the first call and the second: " + all);
-        assertEquals(8, all.stream().filter("call"::equals).count());
-    }
-
-    /** Copies don't hide a worker that has stopped: its silence after them counts. */
-    @Test
-    void aWorkerThatStopsIsKilledThoughCopiesGoOn() throws Exception {
-        Worker w = worker(FAST.withHeartbeat(Duration.ofMillis(100), Duration.ofSeconds(1)));
-        var svc = w.open(SERVICE, str("lanes:8"), 8);
-        long pid = pid(svc);
+        var copying = new CountDownLatch(1);
         var go = new CountDownLatch(1);
-        w.beforeCopy = p -> { if (p != null) { await(go); pause(200); } };
-        var calls = whileFirstIsCopied(svc, 8);
-        assertEquals(0, new ProcessBuilder("kill", "-STOP", Long.toString(pid)).start().waitFor());
+        w.beforeCopy = p -> { if (p != null) { copying.countDown(); await(go); } };
+        var echo = CompletableFuture.supplyAsync(() -> svc.invoke("echo", str("a")));
+        assertTrue(copying.await(20, TimeUnit.SECONDS));
+        svc.cancel();   // spin's cancel goes now; echo's waits for its copy
+        assertEquals("stopped", new Wire.In(spin.get(20, TimeUnit.SECONDS)).string(), "spin was cancelled while echo's copy went on");
+        assertTrue(both.await(20, TimeUnit.SECONDS), () -> "written meanwhile: " + out);
+        assertFalse(echo.isDone());
         go.countDown();
-        for (var c : calls) {
-            var e = assertThrows(ExecutionException.class, () -> c.get(30, TimeUnit.SECONDS));
-            assertTrue(e.getCause().getMessage().contains("stopped answering"), e.toString());
-        }
+        echo.get(20, TimeUnit.SECONDS);
     }
 
-    /** n calls at once, all of them sent, while what copies the first is held. */
-    private static List<CompletableFuture<byte[]>> whileFirstIsCopied(Worker.Instance svc, int n) throws Exception {
-        var threads = new ArrayList<Thread>();
-        var calls = new ArrayList<CompletableFuture<byte[]>>();
-        for (int i = 0; i < n; i++) {
-            var c = new CompletableFuture<byte[]>();
-            calls.add(c);
-            Thread t = new Thread(() -> {
-                try { c.complete(svc.invoke("echo", str("a"))); } catch (Throwable e) { c.completeExceptionally(e); }
-            });
-            t.setDaemon(true);
-            t.start();
-            threads.add(t);
-        }
+    /**
+     * A caller whose thread is interrupted still sends its call: the copy into shared memory opens files, which an
+     * interrupt would close under it. The interrupt is kept for the caller.
+     */
+    @Test
+    void anInterruptedCallerStillSendsABigCall() throws Exception {
+        Worker w = worker(FAST.withSharedMemoryThreshold(1 << 10));
+        var svc = w.open(SERVICE, null);
+        byte[] big = TestService.pattern(1 << 20);
+        var result = new CompletableFuture<byte[]>();
+        var stillInterrupted = new java.util.concurrent.atomic.AtomicBoolean();
+        Thread t = new Thread(() -> {
+            Thread.currentThread().interrupt();
+            try { result.complete(svc.invoke("echo", big)); } catch (Throwable e) { result.completeExceptionally(e); }
+            stillInterrupted.set(Thread.currentThread().isInterrupted());
+        });
+        t.start();
+        assertArrayEquals(big, result.get(30, TimeUnit.SECONDS));
+        t.join(10_000);
+        assertTrue(stillInterrupted.get());
+    }
+
+    /** An interrupt that comes during the copy, not before: the call is copied again, and the interrupt kept. */
+    @Test
+    void aCallerInterruptedDuringItsCopyStillSendsABigCall() throws Exception {
+        Worker w = worker(FAST.withSharedMemoryThreshold(1 << 10));
+        var svc = w.open(SERVICE, null);
+        byte[] big = TestService.pattern(1 << 20);
+        var once = new java.util.concurrent.atomic.AtomicBoolean();
+        w.beforeCopy = p -> { if (p != null && !once.getAndSet(true)) Thread.currentThread().interrupt(); };   // the first slot is mapped after it
+        var result = new CompletableFuture<byte[]>();
+        var stillInterrupted = new java.util.concurrent.atomic.AtomicBoolean();
+        Thread t = new Thread(() -> {
+            try { result.complete(svc.invoke("echo", big)); } catch (Throwable e) { result.completeExceptionally(e); }
+            stillInterrupted.set(Thread.currentThread().isInterrupted());
+        });
+        t.start();
+        assertArrayEquals(big, result.get(30, TimeUnit.SECONDS));
+        t.join(10_000);
+        assertTrue(stillInterrupted.get());
+    }
+
+    /** A worker that dies while a call is copied (its shared memory going with it) fails the call as a crash. */
+    @Test
+    void aWorkerThatDiesDuringACopyFailsTheCallAsACrash() throws Exception {
+        Worker w = worker(FAST.withSharedMemoryThreshold(1 << 10));
+        var svc = w.open(SERVICE, null);
+        long pid = pid(svc);
+        w.beforeCopy = p -> {
+            if (p == null || p.length < 1 << 10) return;
+            try {
+                assertEquals(0, new ProcessBuilder("kill", "-KILL", Long.toString(pid)).start().waitFor());
+                for (long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20); w.isRunning(); ) {
+                    assertTrue(System.nanoTime() < end, "it died");
+                    Thread.sleep(10);
+                }
+            } catch (Exception e) { throw new AssertionError(e); }
+        };
+        var e = assertThrows(WorkerCrashedException.class, () -> svc.invoke("echo", TestService.pattern(1 << 20)));
+        assertEquals(pid, e.pid());
+    }
+
+    /** A worker answers pings while it copies a big call in: a slow copy there isn't silence. */
+    @Test
+    void aSlowCopyInIsNotSilence() throws Exception {
+        Worker w = worker(FAST.withHeartbeat(Duration.ofMillis(100), Duration.ofSeconds(1)).withSharedMemoryThreshold(1 << 10)
+                .withJvmArgs("-Dfornax.worker.copyInDelayMs=3000"));
+        var svc = w.open(SERVICE, null);
+        byte[] big = TestService.pattern(1 << 20);
+        assertArrayEquals(big, svc.invoke("echo", big));
+        assertEquals(1, w.starts(), "it wasn't killed while it copied");
+    }
+
+    /** What the worker copies in, it acts on in the order it was sent: a cancel sent while its call is copied in stops it. */
+    @Test
+    void aCancelFollowsItsCallThoughTheCallsCopyInIsSlow() throws Exception {
+        Worker w = worker(FAST.withHeartbeat(Duration.ofMillis(100), Duration.ofSeconds(1)).withSharedMemoryThreshold(1 << 10)
+                .withJvmArgs("-Dfornax.worker.copyInDelayMs=2000"));
+        var svc = w.open(SERVICE, null);
+        var sentCall = new CountDownLatch(1);
+        w.written = t -> { if (t == Frames.CALL) sentCall.countDown(); };
+        var spin = CompletableFuture.supplyAsync(() -> svc.invoke("spin", TestService.pattern(1 << 20), null, b -> {}));
+        assertTrue(sentCall.await(20, TimeUnit.SECONDS));
+        svc.cancel();   // written at once, while the worker still copies the call in
+        assertEquals("stopped", new Wire.In(spin.get(30, TimeUnit.SECONDS)).string());
+        assertEquals(1, w.starts());
+    }
+
+    /**
+     * A worker that goes deletes the shared folder: a big call being copied into it then fails as the worker's crash,
+     * not as one that couldn't be sent.
+     */
+    @Test
+    void aCallWhoseSharedFolderIsGoneFailsAsTheCrash() throws Exception {
+        var before = workerDirs();
+        Worker w = worker(FAST.withHeartbeat(Duration.ofMillis(100), Duration.ofSeconds(1)).withSharedMemoryThreshold(1 << 10));
+        var svc = w.open(SERVICE, null);
+        long pid = pid(svc);
+        var mine = workerDirs();
+        mine.removeAll(before);
+        assertFalse(mine.isEmpty());
+        assertEquals(0, new ProcessBuilder("kill", "-STOP", Long.toString(pid)).start().waitFor());   // as it exits, say
+        for (var d : mine) try (var s = Files.walk(d)) { for (var p : s.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(p); }
+        var e = assertThrows(WorkerCrashedException.class, () -> svc.invoke("echo", TestService.pattern(1 << 20)));   // a new slot: no folder
+        assertTrue(e.getMessage().contains("stopped answering"), e.toString());
+    }
+
+    /** A shared folder deleted under a worker that goes on (a temp cleaner, say): a big call fails, rather than wait for good. */
+    @Test
+    void aCallWhoseSharedFolderIsGoneUnderALiveWorkerFails() throws Exception {
+        var before = workerDirs();
+        Worker w = worker(FAST.withHeartbeat(Duration.ofMillis(100), Duration.ofSeconds(1)).withSharedMemoryThreshold(1 << 10));
+        var svc = w.open(SERVICE, null);
+        var mine = workerDirs();
+        mine.removeAll(before);
+        assertFalse(mine.isEmpty());
+        for (var d : mine) try (var s = Files.walk(d)) { for (var p : s.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(p); }
+        var call = CompletableFuture.supplyAsync(() -> svc.invoke("echo", TestService.pattern(1 << 20)));
+        var e = assertThrows(ExecutionException.class, () -> call.get(30, TimeUnit.SECONDS));
+        assertInstanceOf(IllegalStateException.class, e.getCause(), e.toString());
+        assertEquals("a", new Wire.In(svc.invoke("echo", str("a"))).string(), "the worker goes on");
+    }
+
+    /** The worker dies while a big call is in shared memory, its frame not yet made: the call fails as the crash. */
+    @Test
+    void aWorkerThatDiesMidCopyFailsTheCallAsTheCrash() throws Exception {
+        Worker w = worker(FAST.withSharedMemoryThreshold(1 << 10));
+        var svc = w.open(SERVICE, null);
+        long pid = pid(svc);
+        w.afterShared = () -> {
+            w.afterShared = () -> {};
+            ProcessHandle.of(pid).ifPresent(ProcessHandle::destroyForcibly);
+            long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+            while (w.isRunning() && System.nanoTime() < end) pause(10);   // until it is found dead, its slots unmapped
+            assertFalse(w.isRunning());
+        };
+        var e = assertThrows(WorkerCrashedException.class, () -> svc.invoke("echo", TestService.pattern(1 << 20)));
+        assertTrue(e.getMessage().contains("crashed") || e.getMessage().contains("closed its connection"), e.toString());
+    }
+
+    /** A cancel that comes while its call is still being copied goes after the call, and stops it. */
+    @Test
+    void aCancelDuringItsCallsCopyStopsTheCall() throws Exception {
+        Worker w = worker(FAST);
+        var svc = w.open(SERVICE, null);
+        var copying = new CountDownLatch(1);
+        var go = new CountDownLatch(1);
+        w.beforeCopy = p -> { if (copying.getCount() > 0) { copying.countDown(); await(go); } };
+        var spin = CompletableFuture.supplyAsync(() -> svc.invoke("spin", null, null, b -> {}));
+        assertTrue(copying.await(20, TimeUnit.SECONDS));
+        svc.cancel();   // spin is being copied: not queued yet
+        go.countDown();
+        assertEquals("stopped", new Wire.In(spin.get(20, TimeUnit.SECONDS)).string());
+    }
+
+    /** A worker's start isn't silence, however long it takes: the start timeout has that. */
+    @Test
+    void aSlowStartIsNotSilence() throws Exception {
+        Worker w = worker(FAST.withHeartbeat(Duration.ofMillis(100), Duration.ofSeconds(1)));
+        w.afterConnect = () -> pause(1500);   // a start longer than the heartbeat's timeout
+        var svc = w.open(SERVICE, str("slow-open:500"));   // and nothing heard by the first beat: the load takes longer
+        assertEquals("a", new Wire.In(svc.invoke("echo", str("a"))).string());
+        assertEquals(1, w.starts(), "it wasn't killed for its start");
+    }
+
+    /** A timeout too long to count in nanoseconds is a long one, and the heartbeat goes on. */
+    @Test
+    void aHugeTimeoutKeepsTheHeartbeat() throws Exception {
+        Worker w = worker(FAST.withHeartbeat(Duration.ofMillis(50), Duration.ofSeconds(Long.MAX_VALUE)));
+        var pings = new CountDownLatch(3);
+        w.written = t -> { if (t == Frames.PING) pings.countDown(); };
+        var svc = w.open(SERVICE, null);
+        assertTrue(pings.await(20, TimeUnit.SECONDS), "pings go on: " + pings.getCount() + " short of three");
+        assertEquals("a", new Wire.In(svc.invoke("echo", str("a"))).string());
+    }
+
+    /** A heartbeat too long to count in milliseconds, with a timeout longer still, is a long one: the worker starts. */
+    @Test
+    void aHugeHeartbeatStarts() throws Exception {
+        Worker w = worker(FAST.withHeartbeat(Duration.ofSeconds(Long.MAX_VALUE - 1), Duration.ofSeconds(Long.MAX_VALUE)));
+        var svc = w.open(SERVICE, null);
+        assertEquals("a", new Wire.In(svc.invoke("echo", str("a"))).string());
+    }
+
+    @Test
+    void aHeartbeatMustBeShorterThanItsTimeout() {
+        for (var d : List.of(List.of(Duration.ofSeconds(5), Duration.ofSeconds(5)), List.of(Duration.ofSeconds(10), Duration.ofSeconds(5)),
+                List.of(Duration.ZERO, Duration.ofSeconds(5)), List.of(Duration.ofMillis(-1), Duration.ofSeconds(5)),
+                List.of(Duration.ofMillis(10), Duration.ofSeconds(-5))))
+            assertThrows(IllegalArgumentException.class, () -> FAST.withHeartbeat(d.get(0), d.get(1)), d.toString());
+        FAST.withHeartbeat(Duration.ofMillis(1), Duration.ofMillis(2));
+    }
+
+    /** A copy doesn't hide a worker that has stopped: it is killed while the copy goes on. */
+    @Test
+    void aStoppedWorkerIsKilledWhileACopyGoesOn() throws Exception {
+        Worker w = worker(FAST.withHeartbeat(Duration.ofMillis(100), Duration.ofSeconds(1)));
+        var svc = w.open(SERVICE, null);
+        long pid = pid(svc);
+        var copying = new CountDownLatch(1);
+        var go = new CountDownLatch(1);
+        w.beforeCopy = p -> { if (p != null) { copying.countDown(); await(go); } };
+        var echo = CompletableFuture.supplyAsync(() -> svc.invoke("echo", str("a")));
+        assertTrue(copying.await(20, TimeUnit.SECONDS));
+        assertEquals(0, new ProcessBuilder("kill", "-STOP", Long.toString(pid)).start().waitFor());
         long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-        while (!threads.stream().allMatch(WorkerTest::awaitsItsAnswer)) {
-            assertTrue(System.nanoTime() < end, "calls are sent");
-            Thread.sleep(10);
+        while (ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false)) {
+            assertTrue(System.nanoTime() < end, "killed while the copy goes on");
+            Thread.sleep(50);
         }
-        return calls;
-    }
-
-    private static boolean awaitsItsAnswer(Thread t) {
-        return java.util.Arrays.stream(t.getStackTrace()).anyMatch(f -> f.getClassName().endsWith("Worker$Pending") && f.getMethodName().equals("await"));
+        go.countDown();
+        var e = assertThrows(ExecutionException.class, () -> echo.get(30, TimeUnit.SECONDS));
+        assertTrue(e.getCause().getMessage().contains("stopped answering"), e.toString());
     }
 
     private static void await(CountDownLatch l) {
@@ -468,21 +1247,8 @@ class WorkerTest {
         Worker w = worker(FAST.withHeartbeat(Duration.ofMillis(100), Duration.ofSeconds(1)).withSharedMemoryThreshold(16 << 20));
         var svc = w.open(SERVICE, str("lanes:2"), 2);
         long pid = pid(svc);
-        var go = new CountDownLatch(1);
-        w.beforeCopy = p -> { if (p != null) await(go); };
-        var call = new CompletableFuture<byte[]>();
-        Thread t = new Thread(() -> {
-            try { call.complete(svc.invoke("echo", TestService.pattern(8 << 20))); } catch (Throwable e) { call.completeExceptionally(e); }
-        });
-        t.setDaemon(true);
-        t.start();
-        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-        while (!awaitsItsAnswer(t)) {
-            assertTrue(System.nanoTime() < end, "the call is sent");
-            Thread.sleep(10);
-        }
         assertEquals(0, new ProcessBuilder("kill", "-STOP", Long.toString(pid)).start().waitFor());
-        go.countDown();
+        var call = CompletableFuture.supplyAsync(() -> svc.invoke("echo", TestService.pattern(8 << 20)));   // the writer blocks on it
         var e = assertThrows(ExecutionException.class, () -> call.get(30, TimeUnit.SECONDS));
         assertTrue(e.getCause().getMessage().contains("stopped answering"), e.toString());
     }
@@ -496,11 +1262,27 @@ class WorkerTest {
         var spin = CompletableFuture.supplyAsync(() -> svc.invoke("spin", null, null, b -> started.countDown()));
         assertTrue(started.await(20, TimeUnit.SECONDS));
         var failed = new CountDownLatch(1);
-        w.beforeCopy = p -> { w.beforeCopy = q -> {}; failed.countDown(); throw new OutOfMemoryError("for the test"); };
-        svc.cancel();
-        assertTrue(failed.await(20, TimeUnit.SECONDS));
-        svc.cancel();   // behind the first: that has been dealt with when this is
-        assertEquals("stopped", new Wire.In(spin.get(20, TimeUnit.SECONDS)).string());
+        var said = java.util.Collections.synchronizedList(new ArrayList<String>());
+        var log = java.util.logging.Logger.getLogger(Worker.class.getName());
+        var h = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord r) {
+                said.add(r.getLevel() + " " + r.getMessage());
+                throw new OutOfMemoryError("for the test, as it is logged");   // the writer goes on all the same
+            }
+            @Override public void flush() {}
+            @Override public void close() {}
+        };
+        log.addHandler(h);
+        try {
+            w.beforeCopy = p -> { w.beforeCopy = q -> {}; failed.countDown(); throw new OutOfMemoryError("for the test"); };
+            svc.cancel();
+            assertTrue(failed.await(20, TimeUnit.SECONDS));
+            svc.cancel();   // behind the first: that has been dealt with when this is
+            assertEquals("stopped", new Wire.In(spin.get(20, TimeUnit.SECONDS)).string());
+        } finally {
+            log.removeHandler(h);
+        }
+        assertTrue(said.stream().anyMatch(m -> m.startsWith("WARNING ") && m.contains("cancel") && m.contains("OutOfMemoryError")), said::toString);
     }
 
     private static void pause(long ms) {
@@ -687,7 +1469,7 @@ class WorkerTest {
             assertTrue(WorkerEnvironment.passes(n, false), n);
         for (String n : List.of("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HF_TOKEN_PATH", "FORNAX_API_KEY", "FORNAX_STUDIO_SECRET", "AWS_SECRET_ACCESS_KEY",
                 "GITHUB_TOKEN", "DATABASE_URL", "PGPASSWORD", "NVIDIA_API_KEY", "LLAMA_API_KEY", "LLAMA_ARG_HF_TOKEN", "AMD_PASSWORD", "INTEL_CREDENTIALS",
-                "http_proxy", "SSH_AUTH_SOCK", "JAVA_TOOL_OPTIONS", "FORNAX_ANYTHING_ELSE", "FORNAX_ISOLATION", "HF_ANYTHING_ELSE", "GGML_my_token", "path", "NGC_CLI"))
+                "http_proxy", "SSH_AUTH_SOCK", "JAVA_TOOL_OPTIONS", "FORNAX_ANYTHING_ELSE", "FORNAX_ISOLATION", "FORNAX_CORE_DUMPS", "HF_ANYTHING_ELSE", "GGML_my_token", "path", "NGC_CLI"))
             assertFalse(WorkerEnvironment.passes(n, false), n);
         assertTrue(WorkerEnvironment.passes("SystemRoot", true));
         assertTrue(WorkerEnvironment.passes("Path", true));
@@ -703,7 +1485,7 @@ class WorkerTest {
             assertFalse(WorkerEnvironment.passes(n, false, true), n);
     }
 
-    /** A limit of 1 and not 0: see WorkerMain. */
+    /** A limit of 1 and not 0: see CoreDumps. */
     @Test
     @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
     void aWorkerTurnsItsCoreDumpsOff() throws Exception {
@@ -769,7 +1551,8 @@ class WorkerTest {
         Worker w = worker(FAST.withJvmArgs("no\0argument"));   // ProcessBuilder's IOException
         var before = workerDirs();
         assertThrows(RuntimeException.class, () -> w.open(SERVICE, null));
-        Worker v = worker(FAST.withHeartbeat(Duration.ofSeconds(Long.MAX_VALUE), Duration.ofSeconds(30)));   // ArithmeticException, after it connected
+        Worker v = worker(FAST);
+        v.afterConnect = () -> { throw new ArithmeticException("test"); };   // after it connected
         assertThrows(ArithmeticException.class, () -> v.open(SERVICE, null));
         assertFalse(v.isRunning());
         java.util.Set<java.nio.file.Path> left = workerDirs();
@@ -789,5 +1572,32 @@ class WorkerTest {
         for (var d : List.of(java.nio.file.Path.of(System.getProperty("java.io.tmpdir")), java.nio.file.Path.of("/dev/shm")))
             if (Files.isDirectory(d)) try (var s = Files.list(d)) { s.filter(f -> f.getFileName().toString().startsWith("fornax-worker-") && Files.isDirectory(f)).forEach(dirs::add); }
         return dirs;
+    }
+
+    @Test void aModelThatCantBeFreedEndsItsWorker() throws Exception {
+        Worker w = worker(FAST);
+        var other = w.open(SERVICE, null);
+        long first = pid(other);
+        var svc = w.open(SERVICE, str("failingClose"));
+        svc.invoke("echo", new byte[] {1});
+        svc.close();
+        assertFalse(w.isRunning(), "it keeps the model's memory until it ends");
+        assertNotEquals(first, pid(other), "the other is loaded anew");
+    }
+
+    @Test void aModelThatCantBeFreedLetsAnothersCallFinish() throws Exception {
+        Worker w = worker(FAST);
+        var other = w.open(SERVICE, null);
+        var svc = w.open(SERVICE, str("failingClose"));
+        var old = ProcessHandle.of(pid(svc)).orElseThrow();
+        var started = new java.util.concurrent.CountDownLatch(1);
+        var spin = java.util.concurrent.CompletableFuture.supplyAsync(() -> other.invoke("spin", null, null, e -> started.countDown()));
+        assertTrue(started.await(10, java.util.concurrent.TimeUnit.SECONDS));
+        svc.close();
+        assertTrue(old.isAlive(), "another model's call is running in it");
+        assertFalse(w.isRunning(), "retired: nothing new goes to it");
+        other.cancel();
+        assertEquals("stopped", new Wire.In(spin.get(10, java.util.concurrent.TimeUnit.SECONDS)).string());
+        old.onExit().get(10, java.util.concurrent.TimeUnit.SECONDS);
     }
 }

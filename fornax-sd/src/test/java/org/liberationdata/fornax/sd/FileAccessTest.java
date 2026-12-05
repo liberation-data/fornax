@@ -83,6 +83,15 @@ class FileAccessTest {
         assertFalse(diffusers.allows(d + "/../other.safetensors", MODEL));
     }
 
+    /** An index nested a million deep names nothing, as a broken one doesn't: no StackOverflowError. */
+    @Test
+    void aDeeplyNestedIndexNamesNothing() throws Exception {
+        Path deep = Files.writeString(dir.resolve("model.safetensors.index.json"), "{\"weight_map\": " + "[".repeat(1_000_000));
+        var files = new FileAccess(Map.of("model_path", deep.toString()));
+        assertTrue(files.allows(deep.toString(), MODEL));
+        assertFalse(files.allows(model.toString(), MODEL));
+    }
+
     @Test
     void aTokenizerIsAConfiguredFile() {
         assertTrue(new FileAccess(Map.of("tokenizer", model.toString())).allows(model.toString(), MODEL));

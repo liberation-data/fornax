@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.server;
 
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.ModelFailedException;
 import org.liberationdata.fornax.ModelPool;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelFacts;
@@ -269,6 +270,7 @@ final class PooledEngines implements Engines {
                 }
             }
             try { return ((LlamaModel) lease.model()).embeddings(texts, LlamaModel.EmbedOptions.DEFAULT); }
+            catch (ModelFailedException e) { throw e; }
             catch (IllegalStateException e) { throw ApiError.badRequest(e.getMessage(), "input"); }   // a text longer than the context
         }
     }

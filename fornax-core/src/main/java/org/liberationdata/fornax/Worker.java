@@ -62,6 +62,17 @@ import java.util.stream.Stream;
  *   <li><b>Restart.</b> After a crash the next call starts a new worker, waiting first for a backoff that doubles with
  *   each crash in a row (from {@link Options#backoff} to {@link Options#maxBackoff}) and resets after a call succeeds.
  *   A model that crashes the worker as it loads can't make it spin.</li>
+ *   <li><b>A failed model.</b> One whose computation failed part-way ({@link ModelFailedException}) can't be used again;
+ *   when its device was lost, no model can load on that device in the worker's process, and should its close keep its
+ *   memory, only the end of that process gives it back. A new process is the one remedy for all three, and it counts as
+ *   a crash: the next call to any of the worker's models loads it in a new one. The failed call, or the load, says so. A
+ *   lost device is said to be the worker's, not with the backend's words to restart the application, which would make a
+ *   {@link ModelPool} here load nothing more: those are the exception's cause. When nothing else runs in the worker
+ *   (another model's call, load or close), it is ended before the failed call returns. Otherwise it is retired: nothing
+ *   new is sent to it, not even the failed model's next call, which goes with every other to a new process (no call is
+ *   refused), and it is ended, on a thread of its own, once those other calls have returned; the failed model's own
+ *   calls still in it fail with it. Models whose calls never stop for long can't keep a failed one out of use. Until it
+ *   ends it holds what it held, beside the new one.</li>
  *   <li><b>Reaping.</b> The worker exits when its standard input or its socket closes: when this JVM closes it, or
  *   dies.</li>
  * </ul>
@@ -71,9 +82,10 @@ public final class Worker implements AutoCloseable {
      * How a worker is launched and watched.
      * @param jvmArgs               more JVM options for the worker ({@code -Xmx2g}, ...), after Fornax's own
      * @param classPath             the worker's class path: this JVM's {@code java.class.path} by default
-     * @param heartbeat             how often to ping the worker
-     * @param heartbeatTimeout      how long the worker may stay silent before it is killed, not counting what this JVM takes
-     *                              to copy the calls it sends
+     * @param heartbeat             how often to ping the worker: longer than 0, and shorter than heartbeatTimeout
+     * @param heartbeatTimeout      how long the worker may stay silent before it is killed, not counting its start
+     *                              (startTimeout has that). Pings don't wait for this JVM's copies of the calls it
+     *                              sends. One too long to count in nanoseconds (some 292 years) is taken as never
      * @param startTimeout          how long the worker has to start and connect
      * @param sharedMemoryThreshold payloads bigger than this many bytes go through shared memory
      * @param backoff               the wait before the first restart after a crash; it doubles with each crash in a row
@@ -103,6 +115,10 @@ public final class Worker implements AutoCloseable {
             Objects.requireNonNull(backoff);
             Objects.requireNonNull(maxBackoff);
             if (sharedMemoryThreshold < 0) throw new IllegalArgumentException("sharedMemoryThreshold must be at least 0");
+            if (!heartbeat.isPositive() || !heartbeatTimeout.isPositive())
+                throw new IllegalArgumentException("the heartbeat and its timeout must be longer than 0");
+            if (heartbeat.compareTo(heartbeatTimeout) >= 0)
+                throw new IllegalArgumentException("the heartbeat (" + heartbeat + ") must be shorter than its timeout (" + heartbeatTimeout + ")");
         }
 
         public Options withJvmArgs(String... args) { return new Options(List.of(args), classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput, environment); }
@@ -140,12 +156,23 @@ public final class Worker implements AutoCloseable {
     private final java.util.concurrent.locks.Condition changed = lock.newCondition();
     private final AtomicLong ids = new AtomicLong();
     private final Map<Long, Instance> instances = new ConcurrentHashMap<>();
-    volatile Consumer<byte[]> beforeCopy = payload -> {};   // for tests: a copy that takes long
-    private Incarnation current;          // guarded by lock
+    volatile Consumer<byte[]> beforeCopy = payload -> {};   // for tests: a copy that takes long, on the sender's thread
+    volatile Consumer<Byte> written = type -> {};           // for tests: each frame's type, as it is written
+    volatile Runnable afterShared = () -> {};               // for tests: a big payload is in shared memory, its frame not yet made
+    volatile Runnable afterConnect = () -> {};               // for tests: a start that takes long, or fails once connected
+    private Incarnation current;          // guarded by lock: the one new calls go to
+    private final List<Incarnation> retiring = new ArrayList<>();   // guarded by lock: ones a model failed in, ended once their other calls return
     private int generation;               // guarded by lock: the number of workers started
     private int crashesInARow;            // guarded by lock
     private long lastCrashNanos;          // guarded by lock
+    private Process undead;               // guarded by lock: one that was killed and didn't end, as one stuck in a driver may not
     private boolean closed;               // guarded by lock
+
+    /** What a model whose worker lost its device fails with: never the backend's "restart the application", as the worker restarts itself. */
+    static final String DEVICE_LOST = "the GPU device was lost in this model's worker; the next call loads it in a new one";
+
+    /** Run between what must be one step to callers and what could come between: "found" a worker to call, "ending" one. For tests. */
+    volatile Consumer<String> at = where -> {};
 
     public Worker() { this("worker", Options.DEFAULT); }
 
@@ -177,7 +204,7 @@ public final class Worker implements AutoCloseable {
         } catch (RuntimeException | Error e) {
             instances.remove(i.id);
             throw e;
-        }
+        } finally { endIfIdle(); }
         return i;
     }
 
@@ -196,13 +223,13 @@ public final class Worker implements AutoCloseable {
         }
     }
 
-    /** Whether a worker process is running now. */
+    /** Whether a worker process is running now that new calls go to: not one that is retired, as a model failed in it. */
     public boolean isRunning() {
         lock.lock();
         try { return current != null && !current.dead; } finally { lock.unlock(); }
     }
 
-    /** The running worker's process id, or -1. */
+    /** The process id of the running worker that new calls go to, or -1. */
     public long pid() {
         lock.lock();
         try { return current != null && !current.dead ? current.process.pid() : -1; } finally { lock.unlock(); }
@@ -233,19 +260,29 @@ public final class Worker implements AutoCloseable {
     }
 
     /**
-     * Stops the worker: its models are freed with the process, and calls in flight fail with an
-     * {@link IllegalStateException}. Idempotent.
+     * Stops the worker, and any retired one that hasn't ended yet: its models are freed with the process, and calls in
+     * flight fail with an {@link IllegalStateException}. Idempotent.
      */
     @Override public void close() {
-        Incarnation inc;
+        List<Incarnation> going = new ArrayList<>();
         lock.lock();
         try {
             closed = true;
-            inc = current;
+            if (current != null) going.add(current);
+            going.addAll(retiring);
             current = null;
+            retiring.clear();
             changed.signalAll();
         } finally { lock.unlock(); }
-        if (inc != null) inc.stop();
+        RuntimeException failure = null;
+        for (Incarnation inc : going) {
+            try { inc.stop(); }
+            catch (RuntimeException e) {
+                if (failure == null) failure = e;
+                else failure.addSuppressed(e);
+            }
+        }
+        if (failure != null) throw failure;
     }
 
     // ---- one worker process ----
@@ -256,7 +293,14 @@ public final class Worker implements AutoCloseable {
         try {
             while (true) {
                 if (closed) throw new IllegalStateException("worker " + name + " is closed");
-                if (current != null && !current.dead) return current;
+                if (current != null && !current.dead) {
+                    if (!current.ending) return current;
+                    changed.await();   // it has been killed, and died() says when it has gone
+                    continue;
+                }
+                if (undead != null && undead.isAlive())
+                    throw new ModelFailedException("a computation failed in worker " + name + ", and its process (pid " + undead.pid()
+                            + ") has been killed but has not ended: it still holds its memory, so no other is started");
                 long wait = crashesInARow == 0 ? 0 : backoffNanos() - (System.nanoTime() - lastCrashNanos);
                 if (wait <= 0) break;
                 changed.awaitNanos(wait);
@@ -281,6 +325,70 @@ public final class Worker implements AutoCloseable {
         return Math.min(max, first << doublings < 0 ? max : first << doublings);
     }
 
+    /**
+     * Notes that the model of instance failed in inc. If nothing else runs there, inc is to be ended at once (by
+     * {@link #endIfIdle}), and calls wait for that ({@link #running}); otherwise it is retired: the next call starts a new
+     * worker, and inc is ended when the last of its other calls returns. Under the lock that a call, a load or a free
+     * starts in a worker under ({@link Incarnation#admits}), so none is cut off, and none is sent to it after.
+     */
+    private void modelFailedIn(Incarnation inc, long instance) {
+        lock.lock();
+        try {
+            inc.modelFailed = true;
+            inc.failedModels.add(instance);
+            if (inc != current || inc.ending) return;   // gone, closed, retired, or being ended already
+            if (idle(inc)) {
+                inc.ending = true;   // by endIfIdle, before the failed call returns
+                return;
+            }
+            inc.retired = true;
+            current = null;
+            retiring.add(inc);
+            crashed();   // as an end would be: a model that fails as it loads can't make new workers spin
+            changed.signalAll();
+        } finally { lock.unlock(); }
+    }
+
+    /**
+     * Ends a worker that a model failed in once nothing else runs in it: the current one, which calls are waiting for, on
+     * this thread, returning once it has gone; a retired one on a thread of its own, as nothing waits for it. Called after
+     * every call, load and close, with none of their locks held, so that whichever is the last sees it.
+     */
+    private void endIfIdle() {
+        Incarnation now = null;
+        List<Incarnation> retired = new ArrayList<>();
+        lock.lock();
+        try {
+            if (current != null && current.ending && !current.dead && !current.stopping) now = current;
+            for (Incarnation inc : retiring) {
+                if (inc.ending || inc.dead || inc.stopping || !idle(inc)) continue;
+                inc.ending = true;
+                retired.add(inc);
+            }
+        } finally { lock.unlock(); }
+        for (Incarnation inc : retired) {
+            at.accept("ending");
+            try { Thread.ofPlatform().name("fornax-worker-end-" + name).daemon(true).start(inc::endFailed); }
+            catch (RuntimeException | Error noThread) { inc.endFailed(); }   // no memory for a thread: here, then
+        }
+        if (now != null) {
+            at.accept("ending");
+            now.endFailed();
+        }
+    }
+
+    /**
+     * Caller holds lock. Whether no call runs in inc, and no model loads or is freed there, but those of a model that
+     * failed in it: all its calls there fail. Not whether a model is opening: that may be a load waiting for a worker.
+     */
+    private boolean idle(Incarnation inc) {
+        for (Instance i : instances.values()) {
+            if (inc.failedModels.contains(i.id)) continue;
+            if (i.busyIn == inc || i.inFlight.containsValue(inc)) return false;
+        }
+        return true;
+    }
+
     /** Caller holds lock. */
     private void crashed() {
         crashesInARow++;
@@ -297,6 +405,12 @@ public final class Worker implements AutoCloseable {
         return Path.of(System.getProperty("java.io.tmpdir"), "fornax-worker-" + java.util.UUID.randomUUID() + "-hs_err_pid%p.log");
     }
 
+    /** A duration in units of a long, or Long.MAX_VALUE for one too long for them. */
+    private static long saturated(java.util.function.LongSupplier units) {
+        try { return units.getAsLong(); }
+        catch (ArithmeticException tooLong) { return Long.MAX_VALUE; }
+    }
+
     private final class Incarnation {
         final int gen;
         final Process process;
@@ -311,8 +425,14 @@ public final class Worker implements AutoCloseable {
         final AtomicBoolean pingWaits = new AtomicBoolean();
         final ScheduledFuture<?> heartbeat;
         final Silence silence = new Silence(System::nanoTime);
-        volatile boolean dead, stopping, unresponsive;
+        /** The heartbeat's timeout: one too long for nanoseconds (some 292 years) is as long as there are. */
+        private final long timeoutNanos = saturated(options.heartbeatTimeout::toNanos);
+        volatile boolean dead, stopping, unresponsive, modelFailed, ending, retired;
+        final java.util.Set<Long> failedModels = ConcurrentHashMap.newKeySet();   // the instances whose model failed in it
         volatile RuntimeException death;
+
+        /** Caller holds lock. Whether a call, a load or a free may start in it: it is neither being ended nor retired. */
+        boolean admits() { return !ending && !retired; }
 
         Incarnation(int gen) {
             this.gen = gen;
@@ -351,9 +471,11 @@ public final class Worker implements AutoCloseable {
             ScheduledFuture<?> beats = null;
             try {
                 this.writer = new Frames.Writer(channel, sharedDir, options.sharedMemoryThreshold, "p");
+                writer.afterShared = () -> afterShared.run();
                 Thread.ofPlatform().name("fornax-worker-writer-" + name).daemon(true).start(this::writeFrames);
+                afterConnect.run();
                 silence.heard();   // its start isn't silence: the start timeout has that
-                long every = Math.max(1, options.heartbeat.toMillis());
+                long every = Math.max(1, saturated(options.heartbeat::toMillis));
                 this.heartbeat = beats = HEARTBEATS.scheduleWithFixedDelay(this::beat, every, every, TimeUnit.MILLISECONDS);
                 // after the heartbeat is set: a worker that dies at once has the reader call died(), which cancels it
                 Thread.ofPlatform().name("fornax-worker-reader-" + name).daemon(true).start(this::readFrames);
@@ -443,7 +565,9 @@ public final class Worker implements AutoCloseable {
             Throwable failure = null;
             try (Frames.Reader reader = new Frames.Reader(channel, sharedDir)) {
                 while (true) {
-                    Frames.Frame f = reader.read();
+                    Frames.Head h = reader.readHead();
+                    silence.heard();   // as soon as it says anything: a big answer's copy here is this JVM's time
+                    Frames.Frame f = new Frames.Frame(h.type(), h.id(), h.ref(), h.name(), reader.payload(h));
                     silence.heard();
                     Pending p = pending.get(f.id());
                     if (p != null) p.queue.add(f);
@@ -456,44 +580,75 @@ public final class Worker implements AutoCloseable {
 
         private void beat() {
             if (dead) return;
-            if (silence.nanos() > options.heartbeatTimeout.toNanos()) {
+            if (silence.nanos() > timeoutNanos) {
                 unresponsive = true;
                 process.destroyForcibly();  // the reader sees the socket close, and reports the crash
                 return;
             }
-            if (pingWaits.compareAndSet(false, true)) outbox.addFirst(PING);   // ahead of calls: their copies take what they take
+            if (pingWaits.compareAndSet(false, true)) outbox.addFirst(PING);   // ahead of what waits to be written
         }
 
         /**
-         * Sends a frame, without waiting for it to go. One that can't fails the call it is for; a cancel
-         * that can't is lost, and its call goes on to its end. Nothing bounds what waits to
-         * be sent but that its callers wait for their answers: a frame with a payload and nobody waiting would need a bound.
+         * Sends a frame, without waiting for it to be written. Its payload is copied here, on the sender's thread, into
+         * the frame (into shared memory, if it is big), and only a frame that is whole is queued: so the writer never
+         * waits for a copy, and a ping or a cancel goes out however long another call's copy takes. A frame that can't be
+         * made throws, having sent nothing and kept no shared memory (unless the worker died meanwhile: then its call fails
+         * with why); a cancel that can't is logged as a warning instead,
+         * and its call goes on to its end. What waits to be written is as much as the callers have: each waits for its
+         * answer, and the shared memory for big ones is a few slots, then a file each.
          */
         void send(byte type, long id, long ref, String method, byte[] payload) {
-            outbox.add(new Outgoing(type, id, ref, method, payload));
+            java.nio.ByteBuffer[] frame;
+            boolean interrupted = Thread.interrupted();   // a file channel for shared memory would close on it, failing the copy
+            try {
+                while (true) {
+                    try {
+                        beforeCopy.accept(payload);
+                        frame = writer.prepare(type, id, ref, method, payload);
+                        break;
+                    } catch (java.nio.channels.ClosedByInterruptException e) {   // one that came during the copy, which gave back its memory
+                        interrupted = true;
+                        Thread.interrupted();
+                    }
+                }
+            } catch (Throwable e) {   // no room in shared memory, or on the heap
+                // It died meanwhile, unmapping its slots, or deleting the shared folder as it went: the reader fails the call with why
+                // (a folder deleted under a worker that goes on, by a temp cleaner say, fails the call as below: it would wait for good)
+                if (!channel.isOpen() || e instanceof java.nio.file.NoSuchFileException && goesSoon()) return;
+                if (type != Frames.CANCEL) throw new IllegalStateException("could not send the call to worker " + name, e);
+                try {
+                    System.getLogger(Worker.class.getName()).log(System.Logger.Level.WARNING,
+                            "a cancel could not be sent to worker " + name + ", so its call runs to its end: " + e);
+                } catch (Throwable ignored) { /* no memory to say it with */ }
+                return;
+            } finally {
+                if (interrupted) Thread.currentThread().interrupt();
+            }
+            outbox.add(new Outgoing(type, frame));
+        }
+
+        /** Whether it is gone within the time a going worker takes: its heartbeat's timeout (10 s at most), and 5 s more. */
+        private boolean goesSoon() {
+            long nanos = Math.min(timeoutNanos, TimeUnit.SECONDS.toNanos(10)) + TimeUnit.SECONDS.toNanos(5);
+            try { return gone.await(nanos, TimeUnit.NANOSECONDS); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); return dead; }
         }
 
         /**
-         * Writes what callers send, on a thread of its own: an interrupt of the thread that writes to a channel, even one
-         * from before, closes the channel, and a caller's interrupt must not end the worker under everyone else's calls. What
-         * waits here is as much as the callers have: each waits for its answer, and its bytes aren't copied until it is written.
+         * Writes the frames callers made, on a thread of its own: an interrupt of the thread that writes to a channel, even
+         * one from before, closes the channel, and a caller's interrupt must not end the worker under everyone else's calls.
+         * It copies nothing but a ping.
          */
         private void writeFrames() {
             try {
                 for (Outgoing o; (o = outbox.take()) != END; ) {
-                    if (o == PING) pingWaits.set(false);
-                    java.nio.ByteBuffer[] frame;
-                    silence.begin();
-                    try {
-                        beforeCopy.accept(o.payload);
-                        frame = writer.prepare(o.type, o.id, o.ref, o.method, o.payload);
-                    } catch (Throwable e) {   // no room in shared memory, or on the heap: nothing has been sent
-                        Pending p = o.type != Frames.CANCEL && channel.isOpen() ? pending.get(o.id) : null;   // else the reader says why, or the call goes on
-                        if (p != null) p.queue.add(new IllegalStateException("could not send the call to worker " + name, e));
-                        continue;
-                    } finally {
-                        silence.end();
+                    java.nio.ByteBuffer[] frame = o.frame;
+                    if (o == PING) {
+                        pingWaits.set(false);
+                        try { frame = writer.prepare(Frames.PING, 0, 0, null, null); }
+                        catch (Throwable e) { continue; }   // no heap for it: the next beat tries again
                     }
+                    written.accept(o.type);
                     writer.write(frame);
                 }
             } catch (Throwable e) {
@@ -525,6 +680,8 @@ public final class Worker implements AutoCloseable {
                 why = new IllegalStateException("worker " + name + " was closed");
             } else {
                 String reason = unresponsive ? "stopped answering for " + options.heartbeatTimeout.toMillis() + " ms and was killed"
+                        : ending ? process.isAlive() ? "was killed, as a computation in its model failed, but has not ended"
+                                : "was ended: a computation in its model failed"
                         : process.isAlive() ? "closed its connection (" + cause + ")" : "crashed";
                 why = new WorkerCrashedException(name, process.pid(), exitCode(process), reason, tail());
             }
@@ -533,8 +690,11 @@ public final class Worker implements AutoCloseable {
             outbox.add(END);
             lock.lock();
             try {
-                if (current == this) current = null;
-                if (!stopping) crashed();
+                boolean wasCurrent = current == this;
+                if (wasCurrent) current = null;
+                retiring.remove(this);   // one retired was counted as a crash when it was
+                if (modelFailed && process.isAlive()) undead = process;
+                if (wasCurrent && !stopping) crashed();
                 changed.signalAll();
             } finally { lock.unlock(); }
             for (Pending p : pending.values()) p.queue.add(why);
@@ -556,6 +716,13 @@ public final class Worker implements AutoCloseable {
             }
         }
 
+        /** Kills the worker, and waits for it to have gone. What the caller has to return or throw is not this one's to replace. */
+        void endFailed() {
+            process.destroyForcibly();
+            try { channel.close(); } catch (IOException ignored) {}   // should the process not die, the reader still finds out
+            awaitGone();
+        }
+
         /** Closes the worker: EOF on its standard input and its socket makes it halt. */
         void stop() {
             stopping = true;
@@ -565,14 +732,16 @@ public final class Worker implements AutoCloseable {
         }
     }
 
-    private record Outgoing(byte type, long id, long ref, String method, byte[] payload) {}
+    /** A frame made and waiting to be written: a ping is made as it is written. */
+    private record Outgoing(byte type, java.nio.ByteBuffer[] frame) {}
 
-    private static final Outgoing PING = new Outgoing(Frames.PING, 0, 0, null, null);
-    private static final Outgoing END = new Outgoing((byte) 0, 0, 0, null, null);
+    private static final Outgoing PING = new Outgoing(Frames.PING, null);
+    private static final Outgoing END = new Outgoing((byte) 0, null);
 
     /** The frames (or the crash) for one call, which its caller waits for. */
     private final class Pending {
         final LinkedBlockingQueue<Object> queue = new LinkedBlockingQueue<>();
+        boolean modelFailed;   // the worker said so (or that its device was lost), rather than the caller's consumer (whose own model may have)
 
         /**
          * Waits for the result, handing events to the caller's consumer on the caller's thread. A consumer that
@@ -609,8 +778,14 @@ public final class Worker implements AutoCloseable {
                             return f.payload();
                         }
                         case Frames.ERROR -> {
-                            if (failed != null && call == null) throwUnchecked(failed);
-                            throw Frames.decodeError(f.payload());
+                            RuntimeException e = Frames.decodeError(f.payload());
+                            // a lost device's failure as a load finds it is an IllegalStateException, not one of a model
+                            modelFailed = e instanceof ModelFailedException || ModelFailedException.deviceLost(e.getMessage());
+                            if (failed != null && call == null) {
+                                if (!modelFailed) throwUnchecked(failed);
+                                e.addSuppressed(failed);   // the failed model comes first, but the consumer's exception isn't lost
+                            }
+                            throw e;
                         }
                         default -> throw new IllegalStateException("unexpected frame " + f.type());
                     }
@@ -648,7 +823,9 @@ public final class Worker implements AutoCloseable {
         private int openedIn = -1;              // guarded by opening: the worker generation it was created in
         private final Map<Long, Incarnation> inFlight = new ConcurrentHashMap<>();   // call id -> where it was sent
         private final Map<Call, Long> byCall = new ConcurrentHashMap<>();
+        private final Map<Long, Boolean> sending = new ConcurrentHashMap<>();   // calls being copied: true once a cancel came
         private volatile boolean closed;
+        private volatile Incarnation busyIn;   // the worker it is being loaded in or freed from, set under lock
 
         private Instance(long id, String serviceClass, byte[] config, int lanes) {
             this.id = id; this.serviceClass = serviceClass; this.config = config;
@@ -679,25 +856,62 @@ public final class Worker implements AutoCloseable {
             calls.acquireUninterruptibly();
             try {
                 if (closed) throw new IllegalStateException("this instance is closed");
-                Incarnation inc = ensureOpen();
                 long callId = ids.incrementAndGet();
+                Incarnation inc;
+                while (true) {
+                    inc = ensureOpen();
+                    at.accept("found");
+                    lock.lock();
+                    try {
+                        if (inc.admits()) {   // from here it won't be ended under the call, nor retired
+                            sending.put(callId, false);   // before a cancel can find the call, or it would go out ahead of the call
+                            inFlight.put(callId, inc);
+                            break;
+                        }
+                    } finally { lock.unlock(); }
+                    endIfIdle();   // its load may have been all that kept a retired one, and this call may be long in the next
+                }
                 Pending p = inc.register(callId);
-                inFlight.put(callId, inc);
                 if (call != null) byCall.put(call, callId);
                 try {
-                    inc.send(Frames.CALL, callId, id, method, args);
+                    boolean queued = false;
+                    try {
+                        inc.send(Frames.CALL, callId, id, method, args);
+                        queued = true;
+                    } finally {
+                        if (Boolean.TRUE.equals(sending.remove(callId)) && queued) cancel(callId, inc);   // one that came during its copy
+                    }
                     if (call != null && call.stopRequested()) cancel(call);  // a cancel that came before it was sent
                     byte[] result = p.await(events, call, inc);
                     succeeded();
                     return result;
+                } catch (RuntimeException e) {
+                    if (!p.modelFailed) throw e;
+                    throw failed(inc, e);
                 } finally {
+                    sending.remove(callId);
                     if (call != null) byCall.remove(call, callId);
                     inFlight.remove(callId);
                     inc.pending.remove(callId);
                 }
             } finally {
                 calls.release();
+                endIfIdle();
             }
+        }
+
+        /**
+         * Notes that this model failed in inc, which is then ended or retired ({@link #modelFailedIn}), and returns what its
+         * caller is to throw: one that says the worker is ended. A lost device is the worker's, not this process's: its
+         * message, which says to restart the application, would stop every load here ({@link ModelPool}), so it is only the
+         * cause.
+         */
+        private ModelFailedException failed(Incarnation inc, RuntimeException e) {
+            modelFailedIn(inc, id);
+            var ended = new ModelFailedException(e instanceof ModelFailedException m && !m.deviceLost()
+                    ? e.getMessage() + " (its worker is ended: the next call loads it in a new one)" : DEVICE_LOST);
+            ended.initCause(e);   // the worker's, with its stack
+            return ended;
         }
 
         /** Stops every call in flight, as the engine's own cancel does (an LLM returns the text so far). */
@@ -715,24 +929,41 @@ public final class Worker implements AutoCloseable {
 
         private void cancel(long callId, Incarnation inc) {
             if (inc.dead) return;
+            // A call still being copied isn't queued yet: its cancel would reach the worker first, which doesn't know the
+            // call and drops it. It is marked instead, and invoke sends it once the call is queued.
+            if (sending.computeIfPresent(callId, (k, v) -> true) != null) return;
             try { inc.send(Frames.CANCEL, callId, 0, null, null); } catch (RuntimeException ignored) { /* it died: the call fails anyway */ }
         }
 
-        /** The running worker, with this service created in it. */
+        /**
+         * The running worker, with this service created in it. One that is being ended or was retired meanwhile has the
+         * load go to the next.
+         */
         private Incarnation ensureOpen() {
             opening.lock();
             try {
-                Incarnation inc = running();
-                if (openedIn == inc.gen) return inc;
-                long callId = ids.incrementAndGet();
-                Pending p = inc.register(callId);
-                try {
-                    inc.send(Frames.OPEN, callId, id, serviceClass, config);
-                    p.await(null, null, inc);
-                    openedIn = inc.gen;
-                    return inc;
-                } finally {
-                    inc.pending.remove(callId);
+                while (true) {
+                    Incarnation inc = running();
+                    if (openedIn == inc.gen) return inc;
+                    lock.lock();
+                    try {
+                        if (!inc.admits()) continue;
+                        busyIn = inc;   // from here it won't be ended under the load, nor sent a new call
+                    } finally { lock.unlock(); }
+                    long callId = ids.incrementAndGet();
+                    Pending p = inc.register(callId);
+                    try {
+                        inc.send(Frames.OPEN, callId, id, serviceClass, config);
+                        p.await(null, null, inc);
+                        openedIn = inc.gen;
+                        return inc;
+                    } catch (RuntimeException e) {
+                        if (!p.modelFailed) throw e;
+                        throw failed(inc, e);   // a load that found the device lost, or failed in a compute: the worker is ended too
+                    } finally {
+                        inc.pending.remove(callId);
+                        busyIn = null;
+                    }
                 }
             } finally {
                 opening.unlock();
@@ -748,24 +979,32 @@ public final class Worker implements AutoCloseable {
             try {
                 if (closed) return;
                 closed = true;
-                instances.remove(id);
                 Incarnation inc;
                 lock.lock();
-                try { inc = current; } finally { lock.unlock(); }
-                if (inc == null || inc.dead || openedIn != inc.gen) return;
+                try {
+                    inc = current;
+                    // one being ended frees it as it goes (a retired one is not current)
+                    if (inc == null || inc.dead || !inc.admits() || openedIn != inc.gen) return;
+                    busyIn = inc;   // from here it won't be ended under the free
+                } finally { lock.unlock(); }
                 long callId = ids.incrementAndGet();
                 Pending p = inc.register(callId);
+                boolean kept = false;
                 try {
                     inc.send(Frames.FREE, callId, id, null, null);
                     p.await(null, null, inc);
-                } catch (WorkerCrashedException | IllegalStateException gone) {
-                    // the worker went with it
+                } catch (WorkerCrashedException | IllegalStateException e) {
+                    kept = p.modelFailed;   // it couldn't be freed there; otherwise the worker went with it
                 } finally {
                     inc.pending.remove(callId);
+                    busyIn = null;
                 }
+                if (kept) modelFailedIn(inc, id);
             } finally {
+                instances.remove(id);   // only now: it is in no worker's way once it is gone, and its free was in the way
                 opening.unlock();
                 calls.release(lanes);
+                endIfIdle();
             }
         }
     }

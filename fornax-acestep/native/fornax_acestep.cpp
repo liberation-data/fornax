@@ -3,6 +3,9 @@
 
 #include "fornax_acestep.h"
 #include "fornax_engine_support.h"
+#include "fornax_log.h"
+#include "ggml.h"
+#include "fornax_failed.h"
 
 #include "model-store.h"
 #include "pipeline-lm.h"
@@ -15,6 +18,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 
 using namespace fornax_engine;
@@ -26,9 +30,17 @@ struct fornax_acestep {
     // acestep keeps these const char* in its params and reads them lazily, so the handle owns copies
     std::string  lm_path, text_enc_path, dit_path, vae_path;
     std::atomic<bool> cancel{false};
+    fornax_failed::breaker failed;  // open once a run failed part-way: every later one is refused (fornax_failed.h)
 };
 
 namespace {
+// Frees what a handle holds, for a load that failed (in its scope: what a failed compute leaves is kept) or a close.
+void release(fornax_acestep * h) {
+    if (h->lm) ace_lm_free(h->lm);
+    if (h->synth) ace_synth_free(h->synth);
+    if (h->store) store_free(h->store);
+}
+
 bool cancelled(void * h) { return static_cast<fornax_acestep *>(h)->cancel.load(std::memory_order_relaxed); }
 // Why acestep.cpp can't take these numbers, or "": it checks none of them. It turns the duration into an int (25 frames a
 // second), and 600 s is the most its latents hold; under a frame of time there is nothing to diffuse.
@@ -53,8 +65,19 @@ extern "C" {
 const char * fornax_acestep_last_error(void) { return error().c_str(); }
 
 void * fornax_acestep_open(const char * config_json) {
+    if (const char * why = fornax_failed::load_scope::refusal()) { fail(why, 0); return nullptr; }
+    fornax_failed::load_scope loading;
     Json c(config_json);
     if (!c.ok()) { fail("the config isn't a JSON object", 0); return nullptr; }
+    // ggml's log (a GGUF's errors among it), all of it as ggml's own logger prints it, made printable (fornax_log.h).
+    // The engine's own lines go to stderr, made printable too (native/fornax_stderr.h, which build.sh forces in). Once per
+    // process: acestep.cpp's logger, set when its backend is first set up, sends each line on to this one, and setting this
+    // one again would put it in that logger's place.
+    static const bool logged = [] {
+        ggml_log_set([](ggml_log_level, const char * text, void *) { fornax_log::print(text); }, nullptr);
+        return true;
+    }();
+    (void) logged;
     auto * h  = new fornax_acestep();
     h->lm_path       = c.str("lm");
     h->text_enc_path = c.str("text_encoder");
@@ -72,7 +95,7 @@ void * fornax_acestep_open(const char * config_json) {
         p.model_path = h->lm_path.c_str();
         p.max_batch  = 1;
         h->lm        = ace_lm_load(h->store, &p);
-        if (!h->lm) { fail("ace_lm_load failed: " + h->lm_path, 0); fornax_acestep_close(h); return nullptr; }
+        if (!h->lm) { fail("ace_lm_load failed: " + h->lm_path, 0); release(h); delete h; return nullptr; }
     }
     AceSynthParams sp;
     ace_synth_default_params(&sp);
@@ -84,7 +107,7 @@ void * fornax_acestep_open(const char * config_json) {
     sp.vae_chunk = 512;
     if (const char * v = getenv("FORNAX_ACESTEP_VAE_CHUNK")) sp.vae_chunk = atoi(v);
     h->synth             = ace_synth_load(h->store, &sp);
-    if (!h->synth) { fail("ace_synth_load failed", 0); fornax_acestep_close(h); return nullptr; }
+    if (!h->synth) { fail("ace_synth_load failed", 0); release(h); delete h; return nullptr; }
     return h;
 }
 
@@ -94,8 +117,12 @@ int fornax_acestep_run(void * handle, const char * request_json, const fornax_en
                        fornax_engine_progress_cb, void *) {
     auto * h = static_cast<fornax_acestep *>(handle);
     clear_output(out);
-    // noexcept: what isn't caught here ends the process, as it did before any of it was
-    const int rc = [&]() noexcept -> int {
+    // A computation that fails part-way fails the run and every later one (FORNAX_ENGINE_DEAD, fornax_failed.h), whatever
+    // it returns; any other exception fails the run alone (1).
+    // Every graph of the LM, the DiT and the VAE is waited for as it is computed (ggml_backend_sched_graph_compute, or
+    // ggml_backend_graph_compute for a static graph), so the last one has been when the run returns. The two failures it
+    // catches itself are found before anything computes, and are the request's alone.
+    const int rc = fornax_failed::guarded_compute(h->failed, FORNAX_ENGINE_DEAD, 1, fail, [&]() -> int {
     try {
     AceRequest req;
     request_init(&req);
@@ -117,25 +144,23 @@ int fornax_acestep_run(void * handle, const char * request_json, const fornax_en
     }
 
     // Stage 2: DiT (flow matching over latents), then VAE decode to 48 kHz stereo.
-    AceSynthJob * job = ace_synth_job_run_dit(h->synth, &req, nullptr, 0, nullptr, 0, nullptr, 0, nullptr, 0, 1, cancelled, h);
+    // the job and the audio are freed however the call ends: the VAE's load, or memory that can't be had, throws from inside
+    std::unique_ptr<AceSynthJob, void (*)(AceSynthJob *)> job(
+        ace_synth_job_run_dit(h->synth, &req, nullptr, 0, nullptr, 0, nullptr, 0, nullptr, 0, 1, cancelled, h), ace_synth_job_free);
     if (!job) return stopped_or(h, 3, "ace_synth_job_run_dit failed");
     AceAudio audio{};
-    int      rc = ace_synth_job_run_vae(h->synth, job, &audio, cancelled, h);
-    ace_synth_job_free(job);
-    if (rc != 0 || !audio.samples) {
-        if (audio.samples) ace_audio_free(&audio);
-        return stopped_or(h, 4, "ace_synth_job_run_vae failed");
-    }
+    std::unique_ptr<AceAudio, void (*)(AceAudio *)> audio_freed(&audio, ace_audio_free);
+    int rc = ace_synth_job_run_vae(h->synth, job.get(), &audio, cancelled, h);
+    job.reset();
+    if (rc != 0 || !audio.samples) return stopped_or(h, 4, "ace_synth_job_run_vae failed");
 
-    const int made = guarded(12, [&] { set_output(out, audio.samples, audio.n_samples, 2, 48000, request_to_json(&req, true)); return 0; });
-    ace_audio_free(&audio);
-    return made;
+    return guarded(12, [&] { set_output(out, audio.samples, audio.n_samples, 2, 48000, request_to_json(&req, true)); return 0; });
     } catch (const lm_context_full & e) {
         return fail(e.what(), 6);  // a prompt or a song too long for the LM's context, found before it computes
     } catch (const engine_failed & e) {
-        return fail(e.what(), 9);  // a model file that isn't what it should be, found as it loads
+        return fail(e.what(), 9);  // a model file that isn't what it should be, or memory that can't be had: nothing computing
     }
-    }();
+    });
     if (rc != 0) drop_output(out);
     return rc;
 }
@@ -144,13 +169,13 @@ void fornax_acestep_cancel(void * h, int on) { if (h) static_cast<fornax_acestep
 
 void fornax_acestep_free(void * p) { free(p); }
 
-void fornax_acestep_close(void * handle) {
+int fornax_acestep_close(void * handle) {
     auto * h = static_cast<fornax_acestep *>(handle);
-    if (!h) return;
-    if (h->lm) ace_lm_free(h->lm);
-    if (h->synth) ace_synth_free(h->synth);
-    if (h->store) store_free(h->store);
+    if (!h) return 0;
+    // A failed model is freed too, unless its free fails part-way (fornax_failed.h's guarded_close).
+    if (!fornax_failed::guarded_close(h->failed, [&] { release(h); })) return fail(fornax_failed::KEPT, FORNAX_ENGINE_DEAD);
     delete h;
+    return 0;
 }
 
 }  // extern "C"

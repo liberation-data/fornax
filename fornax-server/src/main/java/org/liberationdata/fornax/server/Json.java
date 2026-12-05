@@ -13,10 +13,11 @@ final class Json {
     private Json() {}
 
     /**
-     * The deepest a request body's arrays and objects may nest. A request needs a few levels (a JSON schema a few
-     * dozen); the parser, and the engine's, recurse, so a body of a million {@code [} would overflow their stacks.
+     * The deepest a request body's arrays and objects may nest, {@link org.liberationdata.fornax.Json#MAX_DEPTH}. A
+     * request needs a few levels (a JSON schema a few dozen); it is checked before parsing because the engine's parser
+     * recurses too.
      */
-    static final int MAX_DEPTH = 128;
+    static final int MAX_DEPTH = org.liberationdata.fornax.Json.MAX_DEPTH;
 
     /** A request body as a JSON object, or a 400 saying why it isn't one. */
     @SuppressWarnings("unchecked")

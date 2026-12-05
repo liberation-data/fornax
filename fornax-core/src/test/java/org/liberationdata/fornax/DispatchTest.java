@@ -348,6 +348,23 @@ class DispatchTest {
         assertEquals(1, d.stats().rejected());
     }
 
+    /** Its memory is the worker's, so the worker goes, and what it held is loaded again on the next request. */
+    @Test
+    void aFailedModelTakesItsWorkerAndIsLoadedAgain() {
+        Dispatch d = dispatch(1, 4);
+        var a = model(d, "a");
+        var b = model(d, "b");
+        long first = pid(a);
+        assertEquals(first, pid(b));
+        assertThrows(ModelFailedException.class, () -> a.call(QoS.INTERACTIVE, i -> i.invoke("modelFailed", null)));
+        assertEquals(1, d.stats().crashes());
+        assertEquals(List.of(), d.entries());
+        assertNotEquals(first, pid(a));
+        assertEquals(pid(a), pid(b));
+        assertEquals(2, loadsOf.get("a"));
+        assertEquals(2, loadsOf.get("b"));
+    }
+
     @Test
     void aWorkerCrashDropsItsModelsAndTheNextRequestGoesToTheOtherWorker() {
         var d = dispatch(2, 10);

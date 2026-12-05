@@ -234,9 +234,13 @@ public final class NativeLibrary {
     }
 
     public MethodHandle function(String symbol, FunctionDescriptor descriptor) {
-        MemorySegment addr = lookup.find(symbol)
+        return optionalFunction(symbol, descriptor)
                 .orElseThrow(() -> new UnsatisfiedLinkError(symbol + " not found in " + name));
-        return LINKER.downcallHandle(addr, descriptor);
+    }
+
+    /** {@link #function}, or empty when the library hasn't the symbol: for one only some builds or versions export. */
+    public Optional<MethodHandle> optionalFunction(String symbol, FunctionDescriptor descriptor) {
+        return lookup.find(symbol).map(addr -> LINKER.downcallHandle(addr, descriptor));
     }
 
     public static Linker linker() { return LINKER; }

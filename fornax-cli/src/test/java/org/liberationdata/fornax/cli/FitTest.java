@@ -19,6 +19,14 @@ class FitTest {
     private final ByteArrayOutputStream err = new ByteArrayOutputStream();
     private final PrintStream to = new PrintStream(err, true);
 
+    @Test void aNoticeNamesFilesAsPrintable() {
+        var bytes = new java.io.ByteArrayOutputStream();
+        Fit.notice(new java.io.PrintStream(bytes, true, java.nio.charset.StandardCharsets.UTF_8)).accept("may not fit: evil\u001b]0;x\u0007.gguf");
+        String out = bytes.toString(java.nio.charset.StandardCharsets.UTF_8);
+        org.junit.jupiter.api.Assertions.assertFalse(out.contains("\u001b") || out.contains("\u0007"), out);
+        org.junit.jupiter.api.Assertions.assertTrue(out.startsWith("[fornax] may not fit: evil?]0;x?.gguf"), out);
+    }
+
     @Test void everyCommandThatLoadsAModelTakesForce() {
         for (var flags : List.of(Chat.FLAGS, See.FLAGS, Speak.FLAGS, Transcribe.FLAGS, Image.FLAGS, Song.FLAGS, SmokeTest.FLAGS))
             assertTrue(flags.contains("force"));

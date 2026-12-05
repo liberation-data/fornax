@@ -66,7 +66,7 @@ final class See {
                 : m.file("mmproj");
 
         Fit.llama(a, m.file("gguf"), mmproj, a.intOption("gpu-layers", -1), a.intOption("ctx", 8192), err);
-        err.println("[fornax] loading " + m.file("gguf"));
+        err.println("[fornax] loading " + Fmt.name(m.file("gguf").toString()));
         long t0 = System.nanoTime();
         try (var model = new LlamaModel(m.file("gguf").toString(), mmproj.toString(), a.intOption("gpu-layers", -1), a.intOption("ctx", 8192))) {
             err.printf(Locale.ROOT, "[fornax] loaded in %s%n", Fmt.seconds((System.nanoTime() - t0) / 1e9));

@@ -75,8 +75,8 @@ class LauncherTest {
     }
 
     /**
-     * HF_ENDPOINT may hold a user and password: fornax info shows the Hub without them, and of a value that isn't a URL
-     * says only that it is unusable, without failing.
+     * HF_ENDPOINT may hold a user and password: fornax info shows the Hub without them, and of a value it can't use
+     * says what is wrong with it, without repeating it or failing.
      */
     @Test
     void infoShowsNoPasswordOfTheEndpoint() throws Exception {
@@ -85,11 +85,13 @@ class LauncherTest {
         Run r = run(fornax, Map.of("HF_ENDPOINT", "https://someone:" + password + "@hub.example:8443/m/"), "info");
         assertEquals(0, r.code(), r.output());
         assertTrue(r.output().contains("Hub       https://hub.example:8443/m,"), r.output());
-        for (String bad : List.of("someone:" + password + "@hub.example", "https://someone:" + password + "@hub example")) {
-            r = run(fornax, Map.of("HF_ENDPOINT", bad), "info");
+        var refusals = Map.of("someone:" + password + "@hub.example", "Hub       unusable: HF_ENDPOINT has no host",
+                "https://someone:" + password + "@hub example", "Hub       unusable: HF_ENDPOINT isn't a URL");
+        for (var bad : refusals.entrySet()) {
+            r = run(fornax, Map.of("HF_ENDPOINT", bad.getKey()), "info");
             assertEquals(0, r.code(), r.output());
             assertFalse(r.output().contains(password), r.output());
-            assertTrue(r.output().contains("Hub       unusable: HF_ENDPOINT isn't a URL"), r.output());
+            assertTrue(r.output().contains(bad.getValue()), r.output());
         }
     }
 

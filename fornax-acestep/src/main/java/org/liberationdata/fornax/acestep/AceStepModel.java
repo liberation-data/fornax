@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.acestep;
 
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.FailableModel;
 import org.liberationdata.fornax.Json;
 import org.liberationdata.fornax.SingleModelEngine;
 import org.liberationdata.fornax.hub.ModelReferences;
@@ -18,7 +19,7 @@ import java.util.concurrent.CompletableFuture;
  * Request is acestep.cpp's JSON (caption, lyrics, bpm, duration, keyscale, seed, ...); output is 48 kHz stereo.
  * Calls run one at a time, from any thread; see {@link #generateAsync} for virtual threads.
  */
-public final class AceStepModel implements AutoCloseable {
+public final class AceStepModel implements FailableModel {
     /** resolvedRequestJson is the request after the LM filled in metadata, lyrics and seeds. */
     public record Result(Audio audio, String resolvedRequestJson) {}
 
@@ -76,6 +77,13 @@ public final class AceStepModel implements AutoCloseable {
     public Result generate(String requestJson) { return result(engine.run(requestJson)); }
 
     private static Result result(SingleModelEngine.Output out) { return new Result(out.audio(), out.json()); }
+
+    /** Whether a computation in this model failed part-way, so that every call throws ModelFailedException. */
+    @Override public boolean failed() { return engine.failed(); }
+
+    @Override public String failure() { return engine.failure(); }
+
+    @Override public boolean keepsMemory() { return engine.keepsMemory(); }
 
     /**
      * Frees the model. Idempotent, and safe while a call is in flight on another thread: it cancels that call, fails

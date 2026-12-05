@@ -700,7 +700,8 @@ public final class FornaxServer implements AutoCloseable {
         try {
             if (ex.getResponseCode() == -1) {
                 if (!drained(ex)) ex.getResponseHeaders().set("Connection", "close");
-                if (e.status == 503) ex.getResponseHeaders().set("Retry-After", "1");
+                if ("model_failed".equals(e.code)) ex.getResponseHeaders().set("x-should-retry", "false");   // it may fail the next one too
+                else if (e.status == 503) ex.getResponseHeaders().set("Retry-After", "1");
                 json(ex, e.status, e.body());
             }
         } catch (IOException ignored) { /* the client has gone */ }

@@ -391,4 +391,64 @@ class CommandsTest {
             if (before == null) System.clearProperty("fornax.tornadovm.home"); else System.setProperty("fornax.tornadovm.home", before);
         }
     }
+
+    @Test
+    void theModelBeingLoadedIsPrintedWithoutWhatATerminalActsOn() throws Exception {
+        Path gguf = Files.writeString(tmp.resolve("a\u001b[2Jb\nc.gguf"), "x"), png = tmp.resolve("p.png");
+        ImageIO.write(new BufferedImage(16, 16, BufferedImage.TYPE_INT_RGB), "png", png.toFile());
+        Path bin = Files.copy(gguf, tmp.resolve("a\u001b[2Jb\nc.bin")), wav = tmp.resolve("a.wav");
+        new Audio(new float[16000], new float[16000], 16000).writeWav(wav.toFile());
+        // --force: no memory check, which would need the engine's library, before the line
+        for (var argv : List.of(List.of("chat", gguf.toString(), "hello", "--force"), List.of("see", gguf.toString(), png.toString(), "--mmproj", gguf.toString(), "--force"),
+                List.of("test", gguf.toString(), "--force"), List.of("speak", "hello", "--model", gguf.toString(), "--mmproj", gguf.toString(), "--out", tmp + "/o.wav", "--force"),
+                List.of("transcribe", wav.toString(), "--model", bin.toString(), "--force"))) {
+            var printed = new StringBuilder();
+            var ps = new PrintStream(java.io.OutputStream.nullOutputStream()) {   // stops at the line, before the model would load
+                @Override public void println(String s) { printed.append(s); throw new Main.Failure("stopped"); }
+                @Override public PrintStream printf(String f, Object... a) { println(f.formatted(a)); return this; }
+            };
+            assertThrows(Main.Failure.class, () -> Main.run(argv.toArray(String[]::new), ps, ps), argv.get(0));
+            assertTrue(printed.toString().contains("a?[2Jb?c."), argv.get(0) + ": " + printed);
+            assertFalse(printed.toString().contains("\u001b"), argv.get(0));
+        }
+    }
+
+    @Test
+    void aModelsVoicesArePrintedWithoutWhatATerminalActsOn() {
+        var e = assertThrows(Main.Failure.class, () -> Speak.voice("bob", List.of("a\u001b[2Jb", "c\nd"), "some.gguf"));
+        assertEquals("some.gguf has no voice bob; its voices: a?[2Jb c?d", e.getMessage());
+    }
+
+    @Test
+    void aServersLogIsALinePerRequestWhateverThePath() throws Exception {
+        var hub = org.liberationdata.fornax.hub.FornaxHub.builder().cacheRoot(tmp.resolve("hub")).offline(true).build();
+        var o = new java.io.PipedOutputStream();
+        var lines = new java.io.BufferedReader(new java.io.InputStreamReader(new java.io.PipedInputStream(o)));
+        var ps = new PrintStream(err, true, StandardCharsets.UTF_8);
+        var t = new Thread(() -> {
+            try { Server.run(args(Set.of("port", "api-key"), "--port", "0", "--api-key", ""), hub, new PrintStream(o, true), ps); }
+            catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
+        });
+        t.start();
+        try (var s = new java.net.Socket("127.0.0.1", java.net.URI.create(lines.readLine()).getPort())) {
+            s.setSoTimeout(10_000);
+            s.getOutputStream().write("GET /a%0A%1B%5B2Jb HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+            s.getInputStream().readAllBytes();
+            for (int i = 0; i < 100 && !err.toString(StandardCharsets.UTF_8).contains("GET "); i++) Thread.sleep(50);   // logged after the reply
+        } finally {
+            t.interrupt();
+            t.join();
+        }
+        assertTrue(err.toString(StandardCharsets.UTF_8).contains("[fornax] GET /a??[2Jb "), err.toString());
+    }
+
+    @Test
+    void aListOfVoicesIsALineEach() {
+        var ps = new PrintStream(err, true, StandardCharsets.UTF_8);
+        var list = new ByteArrayOutputStream();
+        Speak.list(List.of("a\u001b[2Jb", "c\nd"), "some.gguf", new PrintStream(list, true, StandardCharsets.UTF_8), ps);
+        assertEquals(List.of("a?[2Jb", "c?d"), list.toString(StandardCharsets.UTF_8).lines().toList());
+        Speak.list(List.of(), "x\u001b.gguf", ps, ps);
+        assertEquals("[fornax] x?.gguf has no predefined voices", err.toString(StandardCharsets.UTF_8).strip());
+    }
 }
