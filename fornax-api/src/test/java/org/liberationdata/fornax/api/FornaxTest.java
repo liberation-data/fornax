@@ -243,7 +243,8 @@ class FornaxTest {
             assertEquals("hi", fornax.chat("echo").chat(List.of(Message.user("hi"))).text());
             assertEquals(List.of(new ModelInfo("echo", Set.of(Capability.CHAT))), fornax.models(Capability.CHAT));
             var e = assertThrows(IllegalStateException.class, () -> fornax.embedder("echo"));
-            assertEquals("No local provider for EMBEDDING: add org.fornax4j:fornax-llama, or set fornax.server to use a Fornax4j Server",
+            assertEquals("No local provider for EMBEDDING: add org.fornax4j:fornax-llama (or org.fornax4j:fornax, every engine), or set "
+                    + "fornax.server to use a Fornax4j Server",
                     e.getMessage());
             assertThrows(IllegalArgumentException.class, () -> fornax.open("nope"));
             var u = assertThrows(UnsupportedCapabilityException.class, () -> fornax.open("echo").as(Embedder.class));
@@ -260,7 +261,8 @@ class FornaxTest {
             t.setContextClassLoader(empty);
             try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
                 var e = assertThrows(IllegalStateException.class, () -> fornax.open("echo"));
-                assertTrue(e.getMessage().startsWith("No engine here to run a model in-process: add the engine's module"), e.getMessage());
+                assertTrue(e.getMessage().startsWith("No engine here to run a model in-process: add org.fornax4j:fornax (every engine)"),
+                        e.getMessage());
                 var c = assertThrows(IllegalStateException.class, () -> fornax.transcriber("whisper-base.en"));
                 assertTrue(c.getMessage().startsWith("No local provider for TRANSCRIPTION: add org.fornax4j:fornax-whisper"), c.getMessage());
             }
@@ -470,10 +472,11 @@ class FornaxTest {
         try (Fornax fornax = remote()) {
             assertThrows(IllegalArgumentException.class, () -> fornax.chat("qwen3-4b").chat(List.of()));
             assertThrows(IllegalArgumentException.class, () -> fornax.embedder("qwen3-embedding-0.6b").embed(List.of()));
+            assertThrows(IllegalArgumentException.class, () -> fornax.embedder("qwen3-embedding-0.6b").embed(List.of("")));
             Transcriber t = fornax.transcriber("whisper-base.en");
             assertThrows(IllegalArgumentException.class, () -> t.transcribe(new float[0], 16000));
             var e = assertThrows(IllegalArgumentException.class, () -> t.transcribe(new float[] {0}, 0));
-            assertEquals("sampleRate must be positive, not 0", e.getMessage());
+            assertEquals("sampleRate must be from 8000 to 384000 Hz, not 0", e.getMessage());
             assertFalse(seen.keySet().stream().anyMatch(p -> !p.startsWith("/v1/models") && !p.equals("auth")),
                     seen.keySet().toString());
         }
@@ -511,10 +514,12 @@ class FornaxTest {
         int before = FakeProvider.closed.get();
         try (var loader = new URLClassLoader(new java.net.URL[] {dir.toUri().toURL()}, old)) {
             t.setContextClassLoader(loader);
+            FakeProvider.events.clear();
             try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
                 var e = assertThrows(IllegalStateException.class, () -> fornax.open("echo"));
                 assertEquals("can't start", e.getMessage());
                 assertEquals(before + 1, FakeProvider.closed.get());
+                assertEquals(List.of("provider echo", "pool"), FakeProvider.events, "the shared state made already is closed too");
             }
             assertEquals(before + 1, FakeProvider.closed.get());
         } finally { t.setContextClassLoader(old); }
@@ -535,6 +540,59 @@ class FornaxTest {
         assertEquals("this Fornax is closed", e.getMessage());
     }
 
+    /** Registers {@link FakeProvider.Second} after the test's own factory, for {@code body}, then puts things back. */
+    static void withASecondEngine(Path dir, Runnable body) throws Exception {
+        Path services = dir.resolve("META-INF/services/" + LocalProvider.Factory.class.getName());
+        Files.createDirectories(services.getParent());
+        Files.writeString(services, FakeProvider.Second.class.getName() + "\n");
+        Thread t = Thread.currentThread();
+        ClassLoader old = t.getContextClassLoader();
+        try (var loader = new URLClassLoader(new java.net.URL[] {dir.toUri().toURL()}, old)) {
+            t.setContextClassLoader(loader);
+            body.run();
+        } finally { t.setContextClassLoader(old); }
+    }
+
+    static FakeProvider.Pool poolOf(Fornax fornax, String model) { return ((FakeProvider.Echo) fornax.open(model)).pool(); }
+
+    @Test
+    void theProvidersOfOneFornaxShareItsState(@TempDir Path dir) throws Exception {
+        withASecondEngine(dir, () -> {
+            try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
+                assertSame(poolOf(fornax, "echo"), poolOf(fornax, "echo2"));
+            }
+        });
+    }
+
+    @Test
+    void twoFornaxOpenedWithOneConfigHaveTheirOwnState() {
+        var config = FornaxConfig.local();
+        Fornax a = Fornax.open(config);
+        try (Fornax b = Fornax.open(config)) {
+            FakeProvider.Pool pa = poolOf(a, "echo"), pb = poolOf(b, "echo");
+            assertNotSame(pa, pb);
+            a.close();
+            assertTrue(pa.closed);
+            assertFalse(pb.closed, "closing one leaves the other's models loaded");
+        } finally { a.close(); }
+    }
+
+    @Test
+    void sharedStateClosesAfterTheProvidersEvenWhenOneFailsToClose(@TempDir Path dir) throws Exception {
+        withASecondEngine(dir, () -> {
+            Fornax fornax = Fornax.open(FornaxConfig.local());
+            FakeProvider.Pool pool = poolOf(fornax, "echo");
+            FakeProvider.events.clear();
+            var failure = new IllegalStateException("can't unload");
+            FakeProvider.closeFails = failure;
+            try {
+                assertSame(failure, assertThrows(IllegalStateException.class, fornax::close));
+            } finally { FakeProvider.closeFails = null; }
+            assertEquals(List.of("provider echo", "provider echo2", "pool"), FakeProvider.events);
+            assertTrue(pool.closed);
+        });
+    }
+
     @Test
     void aClosedFornaxRefusesNewModels() {
         Fornax fornax = remote();
@@ -550,17 +608,6 @@ class FornaxTest {
         assertThrows(IllegalArgumentException.class, () -> Capability.of(String.class));
         assertNull(Capability.fromWire("telepathy"));
         assertEquals(Capability.AUDIO_INPUT, Capability.fromWire("audio_input"));
-    }
-
-    @Test
-    void givesTheServersLanguageNamesAsCodes() {
-        assertEquals("fr", RemoteServer.languageCode("French"));
-        assertEquals("jw", RemoteServer.languageCode("javanese"));   // whisper's, not Java's jv
-        assertEquals("yue", RemoteServer.languageCode("cantonese"));
-        assertEquals("yi", RemoteServer.languageCode("yiddish"));    // not ji, the old code Java also lists
-        assertEquals("he", RemoteServer.languageCode("hebrew"));
-        assertEquals("id", RemoteServer.languageCode("indonesian"));
-        assertEquals("xx", RemoteServer.languageCode("xx"));         // a code the server didn't know a name for
     }
 
     @Test

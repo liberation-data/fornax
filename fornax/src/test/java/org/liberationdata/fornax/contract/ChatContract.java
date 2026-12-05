@@ -1,0 +1,74 @@
+package org.liberationdata.fornax.contract;
+
+import org.junit.jupiter.api.Test;
+import org.liberationdata.fornax.api.Chat;
+import org.liberationdata.fornax.api.Embedder;
+import org.liberationdata.fornax.api.Fornax;
+import org.liberationdata.fornax.api.Message;
+import org.liberationdata.fornax.api.Model;
+import org.liberationdata.fornax.api.Reply;
+import org.liberationdata.fornax.api.UnsupportedCapabilityException;
+
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * What a {@link Chat} does wherever its model runs: one suite, run in-process ({@link InProcessChatIT}) and on a
+ * Fornax4j Server ({@link RemoteChatIT}), so the two can't come to answer, cancel or fail differently.
+ */
+abstract class ChatContract {
+
+    /** The Fornax the model runs through, opened once for the class. */
+    abstract Fornax fornax();
+
+    Chat chat() { return fornax().chat(Sides.CHAT); }
+
+    static final List<Message> SUM = List.of(Message.user("What is 2+2? Answer with the number only."));
+
+    @Test
+    void answers() {
+        Reply r = chat().chat(SUM);
+        assertTrue(r.text().contains("4"), r.text());
+        assertEquals("stop", r.finishReason());
+        assertTrue(r.promptTokens() > 0 && r.completionTokens() > 0, r.toString());
+    }
+
+    @Test
+    void answersOffTheCallingThread() throws Exception {
+        Reply r = chat().chatAsync(SUM).get(5, TimeUnit.MINUTES);
+        assertTrue(r.text().contains("4"), r.text());
+        assertEquals("stop", r.finishReason());
+    }
+
+    @Test
+    void cancellingTheFutureStopsTheAnswerAndFreesTheModel() throws Exception {
+        var counting = chat().chatAsync(List.of(Message.user("Count from 1 to 2000, one number per line.")));
+        Thread.sleep(500);   // under way, or about to be
+        assertTrue(counting.cancel(true));
+        assertTrue(counting.isCancelled());
+        // the model takes one request at a time: this answers soon only if the count stopped
+        Reply next = chat().chatAsync(SUM).get(60, TimeUnit.SECONDS);
+        assertTrue(next.text().contains("4"), next.text());
+    }
+
+    @Test
+    void aPromptLongerThanTheContextIsABadRequest() {
+        String tooLong = "kiln ".repeat(20_000);   // past the 8192 tokens both load a model with
+        assertThrows(IllegalArgumentException.class, () -> chat().chat(List.of(Message.user(tooLong))));
+    }
+
+    @Test
+    void refusesNoMessages() {
+        assertEquals("messages can't be empty", assertThrows(IllegalArgumentException.class, () -> chat().chat(List.of())).getMessage());
+    }
+
+    @Test
+    void isAChatModelAndNoMore() {
+        Model m = fornax().open(Sides.CHAT);
+        assertTrue(m.is(Chat.class));
+        assertFalse(m.is(Embedder.class));
+        assertThrows(UnsupportedCapabilityException.class, () -> m.as(Embedder.class));
+    }
+}

@@ -1,0 +1,257 @@
+package org.liberationdata.fornax;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.LocalModels.Found;
+import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.Chat;
+import org.liberationdata.fornax.api.Embedder;
+import org.liberationdata.fornax.api.Message;
+import org.liberationdata.fornax.api.Model;
+import org.liberationdata.fornax.api.ModelInfo;
+import org.liberationdata.fornax.api.Reply;
+import org.liberationdata.fornax.api.UnsupportedCapabilityException;
+import org.liberationdata.fornax.api.internal.SharedState;
+import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.GgufHeaderTest;
+import org.liberationdata.fornax.hub.ModelFolders;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** The engine-free part of the in-process providers, with an engine that echoes: no native library, no network. */
+class InProcessProviderTest {
+    @TempDir Path dir;
+    /** The state a Fornax would give its providers, closed after them. */
+    final SharedState shared = new SharedState();
+
+    @AfterEach
+    void closeShared() { shared.close(); }
+
+    FornaxHub hub() {
+        return FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(true).token(null).build();
+    }
+
+    /** A GGUF header with no pooling type: the name decides, and these names say chat. */
+    Path chatGguf(String name) throws Exception {
+        return Files.write(dir.resolve(name), GgufHeaderTest.gguf("general.architecture", "qwen3"));
+    }
+
+    Path embeddingGguf(String name) throws Exception {
+        return Files.write(dir.resolve(name), GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L));
+    }
+
+    @Test
+    void opensNothingItDoesntRun() {
+        try (var p = new Echo(shared, hub())) {
+            assertNull(p.open("no such model"), "names nothing: not an alias, a reference or a path");
+            assertNull(p.open("whisper-base.en"), "a transcription model: another engine's");
+            assertNull(p.open("flux2-klein"), "an image model: another engine's");
+            assertNull(p.open(dir.resolve("gone.gguf").toString()), "a path with no file there");
+        }
+    }
+
+    @Test
+    void aModelHasTheTraitsItsKindGives() throws Exception {
+        try (var p = new Echo(shared, hub())) {
+            assertEquals(Set.of(Capability.CHAT), p.open("qwen3-4b").capabilities());
+            assertEquals(Set.of(Capability.CHAT, Capability.VISION), p.open("qwen3-vl-4b").capabilities());
+            assertEquals(Set.of(Capability.CHAT), p.open(chatGguf("model.gguf").toString()).capabilities());
+            Model e = p.open(embeddingGguf("bge-m3.gguf").toString());
+            assertEquals(Set.of(Capability.EMBEDDING), e.capabilities(), "an embedding GGUF, by its header");
+            assertEquals(Set.of(Capability.EMBEDDING), p.open("tiny-embedding").capabilities(), "known by name");
+            var u = assertThrows(UnsupportedCapabilityException.class, () -> e.as(Chat.class));
+            assertEquals(Capability.CHAT, u.asked());
+            assertEquals(Set.of(Capability.CHAT, Capability.VISION, Capability.EMBEDDING), p.capabilities());
+        }
+    }
+
+    @Test
+    void aHandleCastPastItsTraitsIsRefused() throws Exception {
+        try (var p = new Echo(shared, hub())) {
+            Chat c = (Chat) p.open(embeddingGguf("e5-embed.gguf").toString());   // the handle implements Chat for every model
+            assertThrows(UnsupportedCapabilityException.class, () -> c.chat(List.of(Message.user("hi"))));
+            assertTrue(p.loaded.isEmpty(), "refused before anything loaded");
+        }
+    }
+
+    @Test
+    void loadsOnceAndListsWhatIsLoaded() throws Exception {
+        String path = chatGguf("model.gguf").toString();
+        try (var p = new Echo(shared, hub())) {
+            assertEquals(List.of(), p.models(), "nothing downloaded or loaded");
+            Chat chat = p.open(path).as(Chat.class);
+            assertEquals("hi", chat.chat(List.of(Message.user("hi"))).text());
+            assertEquals("again", chat.chat(List.of(Message.user("again"))).text());
+            assertEquals(1, p.loaded.size(), "kept in the pool between calls");
+            assertEquals(List.of(new ModelInfo(path, Set.of(Capability.CHAT))), p.models());
+        }
+    }
+
+    @Test
+    void theProvidersOfOneFornaxShareOnePoolThatClosesWithIt() throws Exception {
+        var a = new Echo(shared, hub());
+        var b = new Echo(shared, hub());
+        try (var otherFornax = new SharedState(); var other = new Echo(otherFornax, hub())) {
+            assertSame(a.pool(), b.pool());
+            assertNotSame(a.pool(), other.pool(), "another Fornax, another budget");
+        }
+        String path = chatGguf("model.gguf").toString();
+        a.open(path).as(Chat.class).chat(List.of(Message.user("hi")));
+        assertEquals(List.of(new ModelInfo(path, Set.of(Capability.CHAT))), b.models(), "loaded by a, in the pool b lists");
+        a.close();
+        assertEquals("still", b.open(path).as(Chat.class).chat(List.of(Message.user("still"))).text(), "a's close stops only a");
+        assertEquals(1, a.loaded.size() + b.loaded.size(), "loaded once for both");
+        b.close();
+        assertFalse(a.loaded.getFirst().closed, "the pool is the Fornax's: it outlives its providers");
+        shared.close();
+        assertTrue(a.loaded.getFirst().closed, "and unloads with it");
+        assertThrows(IllegalStateException.class, () -> a.pool().acquire("k", 1, () -> () -> {}));
+    }
+
+    @Test
+    void closeCutsOffACallUnderWayAndRefusesTheRest() throws Exception {
+        var p = new Echo(shared, hub());
+        Chat chat = p.open(chatGguf("model.gguf").toString()).as(Chat.class);
+        p.blockUntilStopped = true;
+        var call = CompletableFuture.supplyAsync(() -> chat.chat(List.of(Message.user("take your time"))));
+        assertTrue(p.started.await(10, TimeUnit.SECONDS));
+        p.close();
+        var e = assertThrows(ExecutionException.class, () -> call.get(10, TimeUnit.SECONDS));
+        assertEquals("this Fornax is closed", e.getCause().getMessage());
+        assertTrue(p.loaded.getFirst().stopped, "the engine was told to stop");
+        assertFalse(p.loaded.getFirst().closed, "unloaded by the Fornax, after its providers");
+        shared.close();
+        assertTrue(p.loaded.getFirst().closed);
+        assertEquals("this Fornax is closed", assertThrows(IllegalStateException.class, () -> chat.chat(List.of(Message.user("hi")))).getMessage());
+        assertThrows(IllegalStateException.class, () -> chat.chatAsync(List.of(Message.user("hi"))));
+        assertThrows(IllegalStateException.class, () -> p.open("qwen3-4b"));
+        assertThrows(IllegalStateException.class, p::models);
+        p.close();   // again: nothing more to do
+    }
+
+    @Test
+    void anAsyncCallRunsOffTheCallingThread() throws Exception {
+        try (var p = new Echo(shared, hub())) {
+            Chat chat = p.open(chatGguf("model.gguf").toString()).as(Chat.class);
+            Reply r = chat.chatAsync(List.of(Message.user("later"))).get(10, TimeUnit.SECONDS);
+            assertEquals("later", r.text());
+            assertTrue(p.threads.getFirst().startsWith("fornax-in-process"), p.threads.toString());
+        }
+    }
+
+    @Test
+    void cancellingAnAsyncCallStopsTheEngineAndFreesTheModel() throws Exception {
+        try (var p = new Echo(shared, hub())) {
+            Chat chat = p.open(chatGguf("model.gguf").toString()).as(Chat.class);
+            p.blockUntilStopped = true;
+            var f = chat.chatAsync(List.of(Message.user("take your time")));
+            assertTrue(p.started.await(10, TimeUnit.SECONDS));
+            assertTrue(f.cancel(true));
+            assertTrue(f.isCancelled());
+            p.blockUntilStopped = false;
+            // the lease is given back once the engine stops: another call gets the model
+            assertEquals("next", chat.chatAsync(List.of(Message.user("next"))).get(10, TimeUnit.SECONDS).text());
+            assertTrue(p.loaded.getFirst().stopped);
+        }
+    }
+
+    @Test
+    void anAsyncCallFailsWithTheExceptionItself() throws Exception {
+        try (var p = new Echo(shared, hub())) {
+            Chat chat = p.open(chatGguf("model.gguf").toString()).as(Chat.class);
+            var e = assertThrows(ExecutionException.class, () -> chat.chatAsync(List.of(Message.user("fail"))).get(10, TimeUnit.SECONDS));
+            assertInstanceOf(IllegalArgumentException.class, e.getCause());
+        }
+    }
+
+    @Test
+    void anAsyncCallAfterTheFornaxClosedIsRefused() throws Exception {
+        var p = new Echo(shared, hub());
+        Chat chat = p.open(chatGguf("model.gguf").toString()).as(Chat.class);
+        shared.close();   // the Fornax closes its shared state after its providers; this one was left open
+        assertEquals("this Fornax is closed", assertThrows(IllegalStateException.class,
+                () -> chat.chatAsync(List.of(Message.user("hi")))).getMessage());
+    }
+
+    @Test
+    void aVisionModelChatsWithImagesToo() {
+        assertEquals(Set.of(Capability.CHAT, Capability.VISION), InProcessProvider.traits(Capability.CHAT,
+                org.liberationdata.fornax.hub.ModelCatalog.byName("qwen3-vl-4b").orElseThrow()));
+        assertEquals(Set.of(Capability.CHAT), InProcessProvider.traits(Capability.CHAT, null));
+        assertEquals(Set.of(Capability.TRANSCRIPTION), InProcessProvider.traits(Capability.TRANSCRIPTION, null));
+    }
+
+    /** An engine whose chat answers with the last message, and whose embeddings are never called. */
+    static final class Echo extends InProcessProvider {
+        final List<Engine> loaded = new CopyOnWriteArrayList<>();
+        final List<String> threads = new CopyOnWriteArrayList<>();
+        final CountDownLatch started = new CountDownLatch(1);
+        volatile boolean blockUntilStopped;
+
+        Echo(Shared shared, FornaxHub hub) {
+            super(shared, EnumSet.of(Capability.CHAT, Capability.VISION, Capability.EMBEDDING),
+                    Map.of("tiny-embedding", "org/tiny-embedding-GGUF:tiny.gguf"), hub);
+        }
+
+        @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits); }
+
+        @Override protected AutoCloseable load(Found found) {
+            var e = new Engine();
+            loaded.add(e);
+            return e;
+        }
+
+        @Override protected void stop(AutoCloseable model) { ((Engine) model).stopped = true; }
+
+        Reply answer(Engine e, List<Message> messages) {
+            threads.add(Thread.currentThread().getName());
+            started.countDown();
+            while (blockUntilStopped && !e.stopped) LockSupport.parkNanos(1_000_000);
+            String text = messages.getLast().content();
+            if (text.equals("fail")) throw new IllegalArgumentException("a request the engine refuses");
+            return new Reply(text, "stop", 1, 1);
+        }
+
+        final class Handle extends InProcessProvider.Handle implements Chat, Embedder {
+            Handle(String id, Set<Capability> traits) { super(id, traits); }
+
+            @Override public Reply chat(List<Message> messages) {
+                need(Capability.CHAT);
+                return call(id(), Capability.CHAT, (Engine e) -> answer(e, messages));
+            }
+
+            @Override public CompletableFuture<Reply> chatAsync(List<Message> messages) {
+                need(Capability.CHAT);
+                return callAsync(id(), Capability.CHAT, (Engine e, CompletableFuture<Reply> out) -> {
+                    out.whenComplete((r, x) -> { if (out.isCancelled()) stop(e); });
+                    return answer(e, messages);
+                });
+            }
+
+            @Override public org.liberationdata.fornax.api.Embeddings embed(List<String> texts) {
+                need(Capability.EMBEDDING);
+                throw new UnsupportedOperationException();
+            }
+        }
+    }
+
+    static final class Engine implements AutoCloseable {
+        volatile boolean stopped, closed;
+
+        @Override public void close() { closed = true; }
+    }
+}

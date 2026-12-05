@@ -5,6 +5,8 @@ import com.sun.net.httpserver.HttpServer;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.ModelPool;
 import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.internal.Languages;
+import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.PullListener;
 import org.liberationdata.fornax.server.Engines.ImageJob;
@@ -527,8 +529,8 @@ public final class FornaxServer implements AutoCloseable {
 
     // ---- /v1/audio ----
 
-    /** The sample rates a WAV to transcribe may have: telephone audio's to studio audio's. */
-    static final int MIN_SAMPLE_RATE = 8000, MAX_SAMPLE_RATE = 384_000;
+    /** The sample rates a WAV to transcribe may have: telephone audio's to studio audio's, as fornax-api's clients check. */
+    static final int MIN_SAMPLE_RATE = Requests.MIN_SAMPLE_RATE, MAX_SAMPLE_RATE = Requests.MAX_SAMPLE_RATE;
 
     /** The most characters {@code /v1/audio/speech} speaks in one request, as OpenAI's. */
     static final int MAX_SPEECH_INPUT = 4096;
@@ -607,20 +609,10 @@ public final class FornaxServer implements AutoCloseable {
     }
 
     /**
-     * A language's English name in lower case, as OpenAI's verbose_json has it ("english" for "en"); the code itself
-     * when Java doesn't know it, and null for null. Where Java's name isn't whisper's, whisper's wins.
+     * A language's English name in lower case, as OpenAI's verbose_json has it ("english" for "en"): fornax-api's
+     * table ({@link Languages#name}), which its client reads back as a code.
      */
-    static String languageName(String code) {
-        if (code == null) return null;
-        String whisper = WHISPER_NAMES.get(code);
-        if (whisper != null) return whisper;
-        String name = Locale.forLanguageTag(code).getDisplayLanguage(Locale.ENGLISH);
-        return name.isEmpty() || name.equalsIgnoreCase(code) ? code : name.toLowerCase(Locale.ROOT);
-    }
-
-    /** Whisper's names where Java's differ ("bangla", "māori", "burmese"), or Java has none (whisper's own "jw"). */
-    private static final Map<String, String> WHISPER_NAMES = Map.of(
-            "bn", "bengali", "jw", "javanese", "mi", "maori", "my", "myanmar", "nn", "nynorsk");
+    static String languageName(String code) { return Languages.name(code); }
 
     // ---- requests and replies ----
 
@@ -749,8 +741,8 @@ public final class FornaxServer implements AutoCloseable {
         private int port = DEFAULT_PORT;
         private String apiKey;
         private final Set<String> cors = new LinkedHashSet<>();
-        private long budgetBytes = 24L << 30;
-        private Duration idleTimeout = Duration.ofMinutes(15);
+        private long budgetBytes = ModelPool.DEFAULT_BUDGET_BYTES;
+        private Duration idleTimeout = ModelPool.DEFAULT_IDLE_TIMEOUT;
         private int contextSize = 8192;
         private int parallel = 1;
         private FornaxHub hub;

@@ -1,0 +1,77 @@
+package org.liberationdata.fornax.whisper;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.Fornax;
+import org.liberationdata.fornax.api.FornaxConfig;
+import org.liberationdata.fornax.api.Transcriber;
+import org.liberationdata.fornax.api.Transcription;
+import org.liberationdata.fornax.api.internal.SharedState;
+import org.liberationdata.fornax.api.spi.LocalProvider;
+import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.ModelFolders;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.ServiceLoader;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** fornax-whisper's provider without a model or the native library: what it opens, refuses and gives back. */
+class WhisperProviderTest {
+    @TempDir Path dir;
+    /** The state a Fornax would give its providers, closed after them. */
+    final SharedState shared = new SharedState();
+
+    @AfterEach
+    void closeShared() { shared.close(); }
+
+    WhisperProvider provider() {
+        return new WhisperProvider(shared,
+                FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(true).token(null).build());
+    }
+
+    @Test
+    void isFoundThroughServiceLoader() {
+        assertTrue(ServiceLoader.load(LocalProvider.Factory.class).stream().anyMatch(p -> p.type() == WhisperProvider.Factory.class));
+        try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
+            assertEquals(Set.of(Capability.TRANSCRIPTION), fornax.transcriber("whisper-base.en").capabilities());
+        }
+    }
+
+    @Test
+    void opensWhisperModelsOnly() throws Exception {
+        try (var p = provider()) {
+            assertEquals(Set.of(Capability.TRANSCRIPTION), p.capabilities());
+            assertEquals(Set.of(Capability.TRANSCRIPTION), p.open("ggerganov/whisper.cpp:ggml-base.en.bin").capabilities());
+            Path file = Files.writeString(dir.resolve("my-whisper.bin"), "not loaded");
+            assertEquals(Set.of(Capability.TRANSCRIPTION), p.open(file.toString()).capabilities());
+            assertNull(p.open("qwen3-4b"));
+            assertNull(p.open("no such model"));
+            var asr = assertThrows(IllegalArgumentException.class, () -> p.open("qwen3-asr-0.6b"));
+            assertTrue(asr.getMessage().contains("transcribes through llama.cpp"), asr.getMessage());
+        }
+    }
+
+    @Test
+    void refusesAudioBeforeLoadingAnything() {
+        try (var p = provider()) {
+            // no native library here: a call that got as far as loading would fail with UnsatisfiedLinkError
+            Transcriber t = p.open("whisper-base.en").as(Transcriber.class);
+            assertThrows(IllegalArgumentException.class, () -> t.transcribe(new float[0], 16000));
+            assertThrows(IllegalArgumentException.class, () -> t.transcribe(new float[] {0}, 4000));
+            assertThrows(IllegalArgumentException.class, () -> t.transcribe(new float[] {0}, 16000, "en\0"));
+        }
+    }
+
+    @Test
+    void givesTheTextAndLanguageAsAServersClientDoes() {
+        assertEquals(new Transcription("Hello there.", "en"), WhisperProvider.transcription(new Transcript(" Hello there. ", "en", List.of())));
+        assertEquals("jw", WhisperProvider.transcription(new Transcript("", "jw", List.of())).language());   // whisper's own code
+        assertNull(WhisperProvider.transcription(new Transcript("", null, List.of())).language());   // no speech, none asked for
+    }
+}

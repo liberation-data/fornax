@@ -1,0 +1,60 @@
+package org.liberationdata.fornax.api.internal;
+
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class SharedStateTest {
+    final List<String> closed = new ArrayList<>();
+
+    final class A implements AutoCloseable {
+        @Override public void close() { closed.add("A"); }
+    }
+
+    final class B implements AutoCloseable {
+        final A a;
+
+        B(A a) { this.a = a; }
+
+        @Override public void close() throws IOException {
+            closed.add("B");
+            throw new IOException("B won't close");
+        }
+    }
+
+    @Test
+    void makesEachTypeOnce() {
+        var s = new SharedState();
+        var made = new AtomicInteger();
+        A a = s.get(A.class, () -> { made.incrementAndGet(); return new A(); });
+        assertSame(a, s.get(A.class, () -> { made.incrementAndGet(); return new A(); }));
+        assertEquals(1, made.get());
+    }
+
+    @Test
+    void closesTheLastMadeFirstPastOneThatFails() {
+        var s = new SharedState();
+        B b = s.get(B.class, () -> new B(s.get(A.class, A::new)));   // a maker may ask for what it needs
+        assertSame(b.a, s.get(A.class, A::new));
+        var e = assertThrows(IllegalStateException.class, s::close);
+        assertEquals("B won't close", e.getCause().getMessage());
+        assertEquals(List.of("B", "A"), closed, "A was made first, inside B's maker");
+        s.close();   // again: nothing more
+        assertEquals(List.of("B", "A"), closed);
+        assertThrows(IllegalStateException.class, () -> s.get(A.class, A::new));
+    }
+
+    @Test
+    void aMakerThatFailsLeavesNothingMade() {
+        var s = new SharedState();
+        assertThrows(IllegalArgumentException.class, () -> s.get(A.class, () -> { throw new IllegalArgumentException("no"); }));
+        A a = s.get(A.class, A::new);
+        assertNotNull(a);
+        assertThrows(NullPointerException.class, () -> s.get(B.class, () -> null));
+    }
+}

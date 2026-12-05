@@ -1,6 +1,8 @@
 package org.liberationdata.fornax.api;
 
 import org.liberationdata.fornax.api.internal.Json;
+import org.liberationdata.fornax.api.internal.Languages;
+import org.liberationdata.fornax.api.internal.Requests;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -20,7 +22,6 @@ import java.util.EnumSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
@@ -188,10 +189,7 @@ final class RemoteServer {
         }
 
         private Map<String, Object> chatBody(List<Message> messages) {
-            if (messages.isEmpty()) throw new IllegalArgumentException("messages can't be empty");
-            List<Object> ms = new ArrayList<>();
-            for (Message m : messages) ms.add(Map.of("role", m.role(), "content", m.content()));
-            return Map.of("model", id, "messages", ms);
+            return Map.of("model", id, "messages", Requests.messages(messages));
         }
 
         private static Reply reply(Object json) {
@@ -206,8 +204,7 @@ final class RemoteServer {
 
         @Override public Embeddings embed(List<String> texts) {
             need(Capability.EMBEDDING);
-            if (texts.isEmpty()) throw new IllegalArgumentException("texts can't be empty");
-            Map<String, Object> r = Json.map(json(post("embeddings", Map.of("model", id, "input", List.copyOf(texts)))));
+            Map<String, Object> r = Json.map(json(post("embeddings", Map.of("model", id, "input", Requests.texts(texts)))));
             List<Object> data = Json.list(r.get("data"));
             float[][] vectors = new float[texts.size()][];
             for (Object o : data) {
@@ -223,8 +220,8 @@ final class RemoteServer {
 
         @Override public Transcription transcribe(float[] samples, int sampleRate, String language) {
             need(Capability.TRANSCRIPTION);
-            if (samples.length == 0) throw new IllegalArgumentException("samples can't be empty");
-            if (sampleRate <= 0) throw new IllegalArgumentException("sampleRate must be positive, not " + sampleRate);
+            Requests.audio(samples, sampleRate);
+            language = Requests.language(language);
             Map<String, String> fields = new LinkedHashMap<>();
             fields.put("model", id);
             fields.put("response_format", "verbose_json");
@@ -234,29 +231,8 @@ final class RemoteServer {
                     .POST(HttpRequest.BodyPublishers.ofByteArray(multipart(boundary, fields, wav(samples, sampleRate)))).build();
             Map<String, Object> r = Json.map(json(req));
             return new Transcription(r.get("text") instanceof String t ? t.strip() : "",
-                    r.get("language") instanceof String l ? languageCode(l) : null);
+                    r.get("language") instanceof String l ? Languages.code(l) : null);
         }
-    }
-
-    /**
-     * The code ({@code en}) for a language's name as a server's {@code verbose_json} gives it ({@code english}), so a
-     * transcription says the same on a server as in-process; a name it doesn't know (or a code) is given as it is.
-     */
-    static String languageCode(String name) {
-        String code = LANGUAGE_CODES.get(name.toLowerCase(Locale.ROOT));
-        return code != null ? code : name;
-    }
-
-    /** The server's names (FornaxServer.languageName): Java's in English, except where whisper's differ. */
-    private static final Map<String, String> LANGUAGE_CODES = languageCodes();
-
-    private static Map<String, String> languageCodes() {
-        Map<String, String> codes = new LinkedHashMap<>();
-        for (String c : Locale.getISOLanguages())   // getLanguage(): the current code for an old one Java lists too (ji, iw, in)
-            codes.putIfAbsent(Locale.of(c).getDisplayLanguage(Locale.ENGLISH).toLowerCase(Locale.ROOT), Locale.of(c).getLanguage());
-        codes.putAll(Map.of("bengali", "bn", "javanese", "jw", "maori", "mi", "myanmar", "my", "nynorsk", "nn",
-                "hawaiian", "haw", "cantonese", "yue"));
-        return Map.copyOf(codes);
     }
 
     private static int whole(Object n) { return n instanceof Number x ? x.intValue() : 0; }

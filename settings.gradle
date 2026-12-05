@@ -20,6 +20,7 @@ include 'fornax-yue2'     // yue2.cpp: YuE2 songs
 include 'fornax-whisper'  // whisper.cpp: speech to text with word timings
 include 'fornax-demucs'   // stems.cpp: HTDemucs stem separation (vocals and backing)
 include 'fornax-onnx'     // ONNX models through ONNX Runtime: embeddings, detection, segmentation (spike, not published)
+include 'fornax'          // every engine at once, for Fornax.open() in-process: dependencies only
 include 'fornax-bom'      // the BOM: every published module's version, imported once
 include 'fornax-natives'  // the natives jar for the host: Maven picks it by OS profile
 include 'fornax-onnxruntime' // ONNX Runtime's natives jar for the host, for fornax-onnx: Maven picks it by OS profile
