@@ -296,7 +296,7 @@ fornax server keys revoke laptop --file ~/.config/fornax/keys  # refused within 
 key as `Authorization: Bearer <key>`, which an OpenAI client does with `api_key="fxk_..."`.
 
 - **Making one.** `add NAME` makes a key, `fxk_` and 32 random bytes (base64url), adds its line to the file (making
-  the file if it's missing), and prints the key to stdout, once, with "Shown once: store it now." on stderr. Nothing
+  the file, and its directory, if missing), and prints the key to stdout, once, with "Shown once: store it now." on stderr. Nothing
   keeps the key: lost, revoke it and add another. A key that can't be printed (stdout closed) isn't added. A name is 1 to 64 of `a-z 0-9 . _ -`, starting with a letter or
   digit, and is unique in the file; `default` is `--api-key`'s.
 - **The file** holds one line per key, `NAME sha256:<hash> created=<date>`, with blank lines and `#` comments
@@ -304,7 +304,7 @@ key as `Authorization: Bearer <key>`, which an OpenAI client does with `api_key=
   key of 256 random bits, where a slow one, as a password needs, would protect nothing and cost every request.
   `add` and `revoke` write it through a temporary file and a rename, so a server never reads half of one, under a
   lock file (`FILE.lock`) so that two at once keep both their changes. A file they make is readable by its owner
-  alone (0600, on POSIX); one they rewrite keeps its permissions, so run them as a user that may write it.
+  alone (0600, and a directory `add` makes for it 0700, on POSIX); one they rewrite keeps its permissions, so run them as a user that may write it.
 - **Names are labels, not permissions.** Every key may do everything. A name says in the log who called, and is what
   `revoke` takes.
 - **Revoking** takes effect without a restart: the server looks at the file again at most once a second (comparing

@@ -159,6 +159,19 @@ class ApiKeysTest {
         }
     }
 
+    /** As the guide's {@code keys add laptop --file ~/.config/fornax/keys} on a machine with no such directory yet. */
+    @Test void addMakesAMissingDirectoryOwnerOnly() throws Exception {
+        Path f = dir.resolve("config").resolve("fornax").resolve("keys");
+        ApiKeys.add(f, "laptop");
+        assertEquals(List.of("laptop"), ApiKeys.list(f).stream().map(ApiKeys.Entry::name).toList());
+        if (ApiKeys.posix()) {
+            assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(f.getParent())));
+            assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(f.getParent().getParent())));
+        }
+        assertThrows(NoSuchFileException.class, () -> ApiKeys.revoke(dir.resolve("none").resolve("keys"), "a"), "revoke makes nothing");
+        assertFalse(Files.exists(dir.resolve("none")));
+    }
+
     @Test void aLinkedFileIsWrittenThroughTheLink() throws Exception {
         assumeTrue(ApiKeys.posix(), "POSIX links");
         Path real = Files.createDirectories(dir.resolve("etc")).resolve("keys"), link = dir.resolve("keys");

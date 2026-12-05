@@ -54,7 +54,8 @@ import java.util.regex.Pattern;
  * <p>{@link #add} and {@link #revoke} rewrite the file through a temporary file in its directory and a rename, so the
  * server, which re-reads it while it runs, sees the old file or the new one, never half of one; and they hold a lock
  * ({@code FILE.lock}, next to it) while they read and write, so two at once can't lose each other's line. A file they
- * create is readable by its owner alone (0600) on POSIX systems; one they rewrite keeps its permissions.
+ * create is readable by its owner alone (0600, and a directory {@code add} makes for it 0700) on POSIX systems; one they
+ * rewrite keeps its permissions.
  */
 public final class ApiKeys {
     private ApiKeys() {}
@@ -93,7 +94,7 @@ public final class ApiKeys {
     }
 
     /**
-     * Makes a key named {@code name} and adds its line to the file, creating the file if it is missing.
+     * Makes a key named {@code name} and adds its line to the file, creating the file, and its directories, if missing.
      *
      * @return the key, which isn't kept anywhere: the caller shows it once
      * @throws IllegalArgumentException for a name that isn't {@link #validName valid}, one the file already has, or a
@@ -107,6 +108,8 @@ public final class ApiKeys {
         RANDOM.nextBytes(random);
         String key = PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(random);
         String line = name + " " + TAG + ":" + HexFormat.of().formatHex(digest(key)) + " created=" + LocalDate.now();
+        // a first key's directory (~/.config/fornax) is often missing too: made, readable by its owner alone
+        Files.createDirectories(target.getParent(), ownerOnly(true));
         locked(target, () -> {
             String old = Files.exists(target) ? decode(Files.readAllBytes(target)) : "";
             for (Line l : lines(old))
@@ -248,7 +251,7 @@ public final class ApiKeys {
     private static void locked(Path file, Edit edit) throws IOException {
         Path lock = file.toAbsolutePath().resolveSibling(file.getFileName() + ".lock");
         WRITING.lock();
-        try (FileChannel ch = FileChannel.open(lock, Set.of(StandardOpenOption.CREATE, StandardOpenOption.WRITE), ownerOnly())) {
+        try (FileChannel ch = FileChannel.open(lock, Set.of(StandardOpenOption.CREATE, StandardOpenOption.WRITE), ownerOnly(false))) {
             ch.lock();   // released as the channel closes
             edit.run();
         } finally {
@@ -265,7 +268,7 @@ public final class ApiKeys {
     private static void write(Path file, String content) throws IOException {
         Path dir = file.toAbsolutePath().getParent();
         Set<PosixFilePermission> keep = posix() && Files.exists(file) ? Files.getPosixFilePermissions(file) : null;
-        Path tmp = Files.createTempFile(dir, "." + file.getFileName() + ".", ".tmp", ownerOnly());
+        Path tmp = Files.createTempFile(dir, "." + file.getFileName() + ".", ".tmp", ownerOnly(false));
         try {
             try (FileChannel ch = FileChannel.open(tmp, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
                 ByteBuffer b = ByteBuffer.wrap(content.getBytes(StandardCharsets.UTF_8));
@@ -285,9 +288,10 @@ public final class ApiKeys {
 
     static boolean posix() { return FileSystems.getDefault().supportedFileAttributeViews().contains("posix"); }
 
-    /** 0600 as the file is created, on POSIX: never a moment when others could open it. None elsewhere. */
-    private static FileAttribute<?>[] ownerOnly() {
-        return posix() ? new FileAttribute<?>[]{PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))}
-                : new FileAttribute<?>[0];
+    /** 0600 (0700 for a directory) as it is created, on POSIX: never a moment when others could open it. None elsewhere. */
+    private static FileAttribute<?>[] ownerOnly(boolean directory) {
+        if (!posix()) return new FileAttribute<?>[0];
+        String mode = directory ? "rwx------" : "rw-------";
+        return new FileAttribute<?>[]{PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString(mode))};
     }
 }
