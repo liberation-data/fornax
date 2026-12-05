@@ -57,9 +57,13 @@ public final class WhisperProvider extends InProcessProvider implements Transcri
      * language and prompt as the route checked them: whisper refuses a language it doesn't know.
      */
     @Override public Transcript transcript(String model, Audio audio, String language, String prompt) {
-        var inLanguage = WhisperModel.Options.DEFAULT.withLanguage(language);
-        var options = prompt == null ? inLanguage : inLanguage.withInitialPrompt(prompt);
+        var options = options(language, prompt);
         return call(model, Capability.TRANSCRIPTION, (WhisperModel m) -> m.transcribe(audio, options));
+    }
+
+    /** whisper's defaults with the route's language and prompt (null for none): apart, to be checked without a model. */
+    static WhisperModel.Options options(String language, String prompt) {
+        return WhisperModel.Options.DEFAULT.withLanguage(language).withInitialPrompt(prompt);
     }
 
     /**

@@ -94,6 +94,16 @@ class WhisperProviderTest {
                 assertThrows(IllegalStateException.class, () -> p.transcript("whisper-base.en", audio, "en", "a prompt")).getMessage());
     }
 
+    /** The route's language and prompt reach whisper's options; left out, they are whisper's defaults. */
+    @Test
+    void transcriptPassesTheLanguageAndPrompt() {
+        var o = WhisperProvider.options("en", "Fornax4j, kiln");
+        assertEquals("en", o.language());
+        assertEquals("Fornax4j, kiln", o.initialPrompt());
+        assertEquals(WhisperModel.Options.DEFAULT.withLanguage("en").withInitialPrompt("Fornax4j, kiln"), o);
+        assertEquals(WhisperModel.Options.DEFAULT, WhisperProvider.options(null, null));
+    }
+
     @Test
     void givesTheTextAndLanguageAsAServersClientDoes() {
         assertEquals(new Transcription("Hello there.", "en"), WhisperProvider.transcription(new Transcript(" Hello there. ", "en", List.of())));
