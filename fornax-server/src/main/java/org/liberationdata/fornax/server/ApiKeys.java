@@ -344,7 +344,8 @@ public final class ApiKeys {
         try {
             probe = Files.createTempFile(dir, ".fornax-keys.", ".tmp", ownerOnly(false));
         } catch (AccessDeniedException e) {   // not this user's: say whose, unless it is this user's and only read-only
-            if (a.owner().getName().equals(System.getProperty("user.name"))) throw e;
+            // named as the directory: the probe's own name is of a file that was never made
+            if (a.owner().getName().equals(System.getProperty("user.name"))) throw new AccessDeniedException(dir.toString());
             throw notTheOwner("the keys file's directory " + dir, a.owner());
         }
         UserPrincipal writer;

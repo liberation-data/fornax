@@ -9,6 +9,7 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -18,6 +19,7 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** {@code fornax server keys add|revoke|list}: what each prints, where, its exit code, and that no key or hash is shown twice. */
 class KeysCommandTest {
@@ -170,6 +172,53 @@ class KeysCommandTest {
         assertFalse(err().contains("0".repeat(64)), "the hash isn't repeated");
         assertEquals(2, run("server", "--keys", "", "--port", "0"));
         assertTrue(err().contains("--keys needs a file"), err());
+    }
+
+    /**
+     * The refusals for an unsafe file or directory, by add, revoke and the server's start: each said in words, with
+     * the fix, exit code 1, no key printed and nothing written.
+     */
+    @Test void unsafeFilesAndDirectoriesAreRefusedInWords() throws Exception {
+        assumeTrue(java.nio.file.FileSystems.getDefault().supportedFileAttributeViews().contains("posix"),
+                "POSIX links and permissions");
+        Path real = Files.writeString(dir.resolve("real"), "");
+        Path link = Files.createSymbolicLink(dir.resolve("keys"), real);
+        String linked = "fornax server keys: the keys file " + link + " is a symbolic link: pass the file it points to, as "
+                + "links to a keys file are refused (a link could send this rewrite to any file)";
+        assertEquals(1, run("server", "keys", "add", "a", "--file", link.toString()));
+        assertEquals(linked, err().strip());
+        assertEquals("", out(), "no key printed");
+        assertEquals(1, run("server", "keys", "revoke", "a", "--file", link.toString()));
+        assertEquals(linked, err().strip());
+        assertEquals("", Files.readString(real));
+
+        Path shared = Files.createDirectories(dir.resolve("shared"));
+        Path f = shared.resolve("keys");
+        assertEquals(0, run("server", "keys", "add", "a", "--file", f.toString()));
+        String before = Files.readString(f);
+        Files.setPosixFilePermissions(shared, PosixFilePermissions.fromString("rwxrwx---"));
+        try {
+            Path r = shared.toRealPath();
+            String refused = "fornax server keys: the keys file's directory " + r + " can be written by group, who could put a "
+                    + "link or a file of their own in it: keep the keys file in a directory only its owner can write, such as "
+                    + "~/.config/fornax (0700), or chmod g-w " + r;
+            assertEquals(1, run("server", "keys", "add", "b", "--file", f.toString()));
+            assertEquals(refused, err().strip());
+            assertEquals("", out(), "no key printed");
+            assertEquals(1, run("server", "keys", "revoke", "a", "--file", f.toString()));
+            assertEquals(refused, err().strip());
+            assertEquals(before, Files.readString(f));
+            assertEquals(1, run("server", "--keys", f.toString(), "--port", "0"));
+            assertEquals("fornax server: the API keys file " + f + " is in a directory writable by group (" + r + "), who could "
+                    + "put a file of their own in its place: keep the keys file in a directory only its owner can write, such as "
+                    + "~/.config/fornax (0700), or chmod g-w " + r, err().strip());
+        } finally {
+            Files.setPosixFilePermissions(shared, PosixFilePermissions.fromString("rwx------"));
+        }
+        Files.setPosixFilePermissions(f, PosixFilePermissions.fromString("rw--w----"));
+        assertEquals(1, run("server", "--keys", f.toString(), "--port", "0"));
+        assertEquals("fornax server: the API keys file " + f + " can be written by group, who could add a key of their own: "
+                + "chmod g-w " + f.toRealPath(), err().strip());
     }
 
     @Test void theOpenServerWarningIsQuietWithAnyKey() {

@@ -328,6 +328,27 @@ class ApiKeysTest {
     }
 
     /**
+     * A directory of the writer's own that they can't write (0500) isn't someone else's: it is a plain permission
+     * error, and names that directory, not the probe file that couldn't be made in it, for the file and for one add
+     * would make a missing directory in.
+     */
+    @Test void aDirectoryOfTheWritersThatTheyCantWriteIsNamed() throws Exception {
+        assumeTrue(ApiKeys.posix(), "POSIX permissions");
+        Path ro = Files.createDirectories(dir.resolve("ro"));
+        Files.setPosixFilePermissions(ro, PosixFilePermissions.fromString("r-x------"));
+        try {
+            assumeTrue(!Files.isWritable(ro), "root writes anything");
+            var e = assertThrows(java.nio.file.AccessDeniedException.class, () -> ApiKeys.add(ro.resolve("keys"), "a"));
+            assertEquals(ro.toRealPath().toString(), e.getFile());
+            e = assertThrows(java.nio.file.AccessDeniedException.class, () -> ApiKeys.add(ro.resolve("sub").resolve("keys"), "a"));
+            assertEquals(ro.toRealPath().toString(), e.getFile());
+            try (var left = Files.list(ro)) { assertEquals(0, left.count()); }
+        } finally {
+            Files.setPosixFilePermissions(ro, PosixFilePermissions.fromString("rwx------"));
+        }
+    }
+
+    /**
      * The directory's own path may hold a link ({@code ~/.config} into a dotfiles repository): it is resolved once and
      * the real directory checked and written in, so the link stays a link and its directory's rules still hold.
      */

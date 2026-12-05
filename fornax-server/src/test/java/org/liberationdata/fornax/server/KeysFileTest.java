@@ -235,6 +235,18 @@ class KeysFileTest {
         assertTrue(logged.isEmpty(), "nothing logged as if it had started");
     }
 
+    /** A relative path (--keys keys, from the server's directory) is checked as its real file and directory. */
+    @Test void aRelativePathIsCheckedAsItsRealFile() throws Exception {
+        assumeTrue(ApiKeys.posix(), "POSIX only");
+        Path f = write(dir.resolve("keys"), ApiKeysTest.line("a", "ka") + "\n");
+        Path relative = Path.of("").toAbsolutePath().relativize(f.toAbsolutePath());
+        assertFalse(relative.isAbsolute());
+        assertEquals("a", open(relative).current().match("ka"));
+        Files.setPosixFilePermissions(f, PosixFilePermissions.fromString("rw--w----"));
+        assertEquals("the API keys file " + relative + " can be written by group, who could add a key of their own: chmod g-w "
+                + f.toRealPath(), startError(relative));
+    }
+
     /** A link is followed by the server, and both directories count: the file's, and the link's, which can repoint it. */
     @Test void aLinkedFilesTwoDirectoriesAreChecked() throws Exception {
         assumeTrue(ApiKeys.posix(), "POSIX only");
