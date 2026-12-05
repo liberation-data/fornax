@@ -212,4 +212,155 @@ class KeysFileTest {
         looker.join(5000);
         assertFalse(looker.isAlive());
     }
+    /** Whoever may write the file or its directory could add a key of their own: the server doesn't start. */
+    @Test void aFileOrDirectoryOthersMayWriteIsAStartupError() throws Exception {
+        assumeTrue(ApiKeys.posix(), "POSIX only");
+        Path f = write(dir.resolve("keys"), ApiKeysTest.line("a", "ka") + "\n");
+        Path real = f.toRealPath();
+        for (var c : List.of(List.of("rw--w----", "group", "g-w"), List.of("rw-----w-", "others", "o-w"),
+                List.of("rw--w--w-", "group and others", "go-w"))) {
+            Files.setPosixFilePermissions(f, PosixFilePermissions.fromString(c.get(0)));
+            assertEquals("the API keys file " + f + " can be written by " + c.get(1) + ", who could add a key of their own: chmod "
+                    + c.get(2) + " " + real, startError(f));
+        }
+        Files.setPosixFilePermissions(f, PosixFilePermissions.fromString("rw-------"));
+        Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwxrwx---"));
+        try {
+            assertEquals("the API keys file " + f + " is in a directory writable by group (" + real.getParent() + "), who could "
+                    + "put a file of their own in its place: keep the keys file in a directory only its owner can write, such "
+                    + "as ~/.config/fornax (0700), or chmod g-w " + real.getParent(), startError(f));
+        } finally {
+            Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwx------"));
+        }
+        assertTrue(logged.isEmpty(), "nothing logged as if it had started");
+    }
+
+    /** A link is followed by the server, and both directories count: the file's, and the link's, which can repoint it. */
+    @Test void aLinkedFilesTwoDirectoriesAreChecked() throws Exception {
+        assumeTrue(ApiKeys.posix(), "POSIX only");
+        Path shared = Files.createDirectories(dir.resolve("shared")), safe = Files.createDirectories(dir.resolve("safe"));
+        Path inShared = write(shared.resolve("keys"), ApiKeysTest.line("a", "ka") + "\n");
+        Path linkFromSafe = Files.createSymbolicLink(safe.resolve("keys"), inShared);
+        Path inSafe = write(safe.resolve("real"), ApiKeysTest.line("a", "ka") + "\n");
+        Path linkFromShared = Files.createSymbolicLink(shared.resolve("link"), inSafe);
+        assertEquals("a", open(linkFromSafe).current().match("ka"), "followed, and both directories are 0700");
+        Files.setPosixFilePermissions(shared, PosixFilePermissions.fromString("rwx---rwx"));
+        try {
+            String e = startError(linkFromSafe);
+            assertTrue(e.contains("writable by others (" + shared.toRealPath() + ")"), e);
+            e = startError(linkFromShared);
+            assertTrue(e.contains("writable by others (" + shared.toRealPath() + ")"), e);
+        } finally {
+            Files.setPosixFilePermissions(shared, PosixFilePermissions.fromString("rwx------"));
+        }
+    }
+
+    /** Write bits that appear while it runs fail closed, as a malformed file does: a 503, logged once, until fixed. */
+    @Test void aFileThatTurnsWritableByOthersRefusesEverythingUntilFixed() throws Exception {
+        assumeTrue(ApiKeys.posix(), "POSIX only");
+        Path f = write(dir.resolve("keys"), ApiKeysTest.line("a", "ka") + "\n");
+        KeysFile k = open(f);
+        Files.setPosixFilePermissions(f, PosixFilePermissions.fromString("rw-rw----"));
+        for (int i = 0; i < 3; i++) { tick(); assertNull(k.current(), "every request a 503"); }
+        assertEquals(List.of("API keys: 1 (a)", "the API keys file " + f + " can be written by group, who could add a key of "
+                + "their own: chmod g-w " + f.toRealPath() + "; every request is refused (503) until it is fixed"), logged);
+        Files.setPosixFilePermissions(f, PosixFilePermissions.fromString("rw-------"));
+        tick();
+        assertEquals("a", k.current().match("ka"));
+        Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwx---rwx"));
+        try {
+            tick();
+            assertNull(k.current(), "its directory too");
+        } finally {
+            Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwx------"));
+        }
+        tick();
+        assertEquals("a", k.current().match("ka"));
+    }
+
+    /** Over 1 MiB isn't a keys file: refused at start, a 503 at reload. */
+    @Test void aFileOver1MiBIsMalformed() throws Exception {
+        Path f = dir.resolve("keys");
+        String huge = "#".repeat(ApiKeys.MAX_BYTES) + "\n";
+        write(f, huge);
+        assertEquals("the API keys file " + f + " is malformed: it is over 1 MiB, too big to be a keys file", startError(f));
+        write(f, ApiKeysTest.line("a", "ka") + "\n");
+        KeysFile k = open(f);
+        write(f, huge);
+        tick();
+        assertNull(k.current());
+        assertEquals("the API keys file " + f + " is malformed: it is over 1 MiB, too big to be a keys file; every request is "
+                + "refused (503) until it is fixed", logged.get(1));
+    }
+
+    /**
+     * A look stuck in a read (a hung NFS or FUSE mount) holds the lock: the other requests go on with the keys there are
+     * for a while, but once those are {@link KeysFile#STALE_NANOS} old they are refused (503), and it is logged once.
+     */
+    @Test void aStalledLookRefusesEveryRequestOnceTheKeysAreStale() throws Exception {
+        Path f = write(dir.resolve("keys"), ApiKeysTest.line("a", "ka") + "\n");
+        var inRead = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        KeysFile k = new KeysFile(f, null, logged::add, now::get, p -> {
+            if (Thread.currentThread().getName().equals("looker")) {
+                inRead.countDown();
+                try { release.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            }
+            return ApiKeys.read(p);
+        });
+        tick();
+        Thread looker = new Thread(k::current, "looker");
+        looker.start();
+        assertTrue(inRead.await(5, java.util.concurrent.TimeUnit.SECONDS));
+        now.addAndGet(KeysFile.STALE_NANOS - KeysFile.INTERVAL_NANOS - 1);
+        assertEquals("a", k.current().match("ka"), "not stale yet: the keys there are");
+        now.addAndGet(1);
+        assertNull(k.current(), "stale: a 503");
+        assertNull(k.current());
+        assertEquals(List.of("API keys: 1 (a)", "the API keys file " + f + " has been read for over 5 s without an answer (a "
+                + "stalled file system?); every request is refused (503) until it answers"), logged);
+        release.countDown();
+        looker.join(5000);
+        assertFalse(looker.isAlive());
+        assertEquals("a", k.current().match("ka"), "answered: the keys again");
+    }
+
+    /**
+     * A look that fails other than by a bad file (a RuntimeException, an Error) fails closed too, logged once, and
+     * the next look still comes: before, it went up through the request, and the look time never moved on.
+     */
+    @Test void aLookThatThrowsFailsClosedAndTheNextOneRuns() throws Exception {
+        Path f = write(dir.resolve("keys"), ApiKeysTest.line("a", "ka") + "\n");
+        var failures = new java.util.concurrent.atomic.AtomicInteger();
+        var reads = new java.util.concurrent.atomic.AtomicInteger();
+        KeysFile k = new KeysFile(f, null, logged::add, now::get, p -> {
+            reads.incrementAndGet();
+            if (failures.getAndUpdate(n -> Math.max(0, n - 1)) > 0) throw new IllegalStateException("boom");
+            return ApiKeys.read(p);
+        });
+        failures.set(2);
+        tick();
+        assertNull(assertDoesNotThrow(k::current), "no keys");
+        assertNull(k.current(), "within the second: the same, no new look");
+        assertEquals(2, reads.get());
+        tick();
+        assertNull(k.current(), "the next look ran, and failed the same way");
+        assertEquals(3, reads.get());
+        assertEquals(List.of("API keys: 1 (a)", "the API keys file " + f + " can't be read (IllegalStateException: boom); every "
+                + "request is refused (503) until it is fixed"), logged, "logged once for the same reason");
+        tick();
+        assertEquals("a", k.current().match("ka"), "recovers");
+        assertEquals(4, reads.get());
+        var error = new java.util.concurrent.atomic.AtomicBoolean();
+        k = new KeysFile(f, null, logged::add, now::get, p -> {
+            if (error.get()) throw new StackOverflowError();
+            return ApiKeys.read(p);
+        });
+        error.set(true);
+        tick();
+        assertNull(assertDoesNotThrow(k::current), "an Error too");
+        error.set(false);
+        tick();
+        assertEquals("a", k.current().match("ka"));
+    }
 }

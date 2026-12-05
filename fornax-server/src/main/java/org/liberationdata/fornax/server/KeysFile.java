@@ -7,7 +7,10 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.HexFormat;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
@@ -16,57 +19,83 @@ import java.util.function.LongSupplier;
  * A server's keys file ({@link ApiKeys}), read at start and looked at again while it runs, so that a key revoked
  * stops working without a restart.
  *
- * <p>At start, a file that can't be read or is malformed is an {@link IllegalArgumentException} with the reason: the
- * server doesn't start. An empty file, or one of comments only, is a server no key opens, never one left open.
+ * <p>At start, a file that can't be read or is malformed (over {@link ApiKeys#MAX_BYTES} included) is an
+ * {@link IllegalArgumentException} with the reason: the server doesn't start. So, on POSIX, is one that its group or
+ * others may write, or that is in a directory they may write ({@link #othersMayWrite}): they could add a key of their
+ * own. An empty file, or one of comments only, is a server no key opens, never one left open.
  *
  * <p>While it runs, a request looks at the file at most once a second ({@link #current}): it reads it, and compares
  * a hash of its content with the last one's, re-parsing only if it changed. Content rather than the modified time or
  * the size, as an editor can save twice in one second at the same size. One request does the look; the others
  * meanwhile go on with the keys they have rather than wait for it ({@link ReentrantLock#tryLock}), so no request waits
- * on another, and none longer than one read of the file. A file that turns unreadable or malformed leaves no keys:
- * every request is refused (503) until it is good again, and the reason is logged once per change of the file, not
- * per request. A request already under way when its key is revoked runs to its end: a long streaming chat outlives it.
+ * on another, and none longer than one read of the file. But not for ever: once the keys are {@link #STALE_NANOS} old
+ * and a look still hasn't finished (a stalled network or FUSE file system), every request is refused (503), as a key
+ * revoked meanwhile would otherwise keep working as long as the file system hangs. A file that turns unreadable,
+ * malformed or writable by others, or a look that fails in any other way, leaves no keys: every request is refused
+ * (503) until it is good again, and the reason is logged once per change of the file, not per request; the write
+ * bits are checked at each look, as they cost a stat or two next to the read. A request already under way when its
+ * key is revoked runs to its end: a long streaming chat outlives it.
  */
 final class KeysFile {
     /** How often a request may look at the file. */
     static final long INTERVAL_NANOS = 1_000_000_000L;
 
+    /** How old the keys may be, while a look is under way, before requests are refused rather than given them. */
+    static final long STALE_NANOS = 5 * INTERVAL_NANOS;
+
+    /** How the file is read: {@link ApiKeys#read}, bounded; a test's may block. */
+    interface Reader { byte[] read(Path path) throws IOException; }
+
     private final Path path;
     private final byte[] defaultDigest;
     private final Consumer<String> log;
     private final LongSupplier nanos;
+    private final Reader reader;
     private final ReentrantLock looking = new ReentrantLock();
+    /** Whether a stalled look has been logged: once a stall, cleared when a look finishes. */
+    private final AtomicBoolean stallLogged = new AtomicBoolean();
     /** When the file was last looked at, by {@link #nanos}. */
     private volatile long lookedAt;
     /** The keys, or null while the file can't be read or is malformed. */
     private volatile KeySet keys;
-    /** What the last look found: the content's hash, or the reason it couldn't be read. Under {@link #looking}. */
+    /** What the last look found: the content's hash, or the reason it couldn't be used. Under {@link #looking}. */
     private String seen;
+
+    KeysFile(Path path, byte[] defaultDigest, Consumer<String> log, LongSupplier nanos) {
+        this(path, defaultDigest, log, nanos, p -> ApiKeys.read(p));
+    }
 
     /**
      * Reads the file, and logs its keys (and a warning when others may read it).
      *
      * @param defaultDigest the SHA-256 of {@link FornaxServer.Builder#apiKey}'s key, or null
-     * @throws IllegalArgumentException when it can't be read or is malformed: its path and the reason
+     * @throws IllegalArgumentException when it can't be read, is malformed, or others may write it: its path and the
+     *                                  reason
      */
-    KeysFile(Path path, byte[] defaultDigest, Consumer<String> log, LongSupplier nanos) {
+    KeysFile(Path path, byte[] defaultDigest, Consumer<String> log, LongSupplier nanos, Reader reader) {
         this.path = path;
         this.defaultDigest = defaultDigest == null ? null : defaultDigest.clone();
         this.log = log;
         this.nanos = nanos;
+        this.reader = reader;
         byte[] content;
-        try { content = Files.readAllBytes(path); }
+        try { content = reader.read(path); }
         catch (IOException e) { throw new IllegalArgumentException("the API keys file " + path + " " + reason(e)); }
+        catch (IllegalArgumentException e) { throw malformed(e); }
         try { keys = KeySet.of(this.defaultDigest, ApiKeys.parse(content)); }
-        catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException("the API keys file " + path + " is malformed: " + e.getMessage());
-        }
+        catch (IllegalArgumentException e) { throw malformed(e); }
+        String writable = othersMayWrite(path);
+        if (writable != null) throw new IllegalArgumentException("the API keys file " + path + " " + writable);
         seen = fingerprint(content);
         lookedAt = nanos.getAsLong();
         log.accept(summary(keys));
         String others = othersMayRead(path);
         if (others != null)
             log.accept("warning: the API keys file " + path + " is readable by " + others + "; " + fix(others));
+    }
+
+    private IllegalArgumentException malformed(IllegalArgumentException e) {
+        return new IllegalArgumentException("the API keys file " + path + " is malformed: " + e.getMessage());
     }
 
     /**
@@ -84,43 +113,62 @@ final class KeysFile {
 
     /**
      * The keys to check a request against, the file looked at first if a second has passed since the last look; null
-     * while the file can't be read or is malformed.
+     * while the file can't be read or is malformed, and while another request's look has kept the keys from being
+     * looked at for {@link #STALE_NANOS}.
      */
     KeySet current() {
-        if (nanos.getAsLong() - lookedAt >= INTERVAL_NANOS && looking.tryLock()) {
-            try {
-                if (nanos.getAsLong() - lookedAt >= INTERVAL_NANOS) {
-                    look();
-                    lookedAt = nanos.getAsLong();
+        long since = nanos.getAsLong() - lookedAt;
+        if (since >= INTERVAL_NANOS) {
+            if (looking.tryLock()) {
+                try {
+                    if (nanos.getAsLong() - lookedAt >= INTERVAL_NANOS) {
+                        try { look(); }
+                        finally { lookedAt = nanos.getAsLong(); stallLogged.set(false); }
+                    }
+                } finally {
+                    looking.unlock();
                 }
-            } finally {
-                looking.unlock();
+            } else if (since >= STALE_NANOS) {
+                if (stallLogged.compareAndSet(false, true))
+                    log.accept("the API keys file " + path + " has been read for over " + STALE_NANOS / INTERVAL_NANOS
+                            + " s without an answer (a stalled file system?); every request is refused (503) until it answers");
+                return null;
             }
         }
         return keys;
     }
 
+    /** Under {@link #looking}. Anything that goes wrong leaves no keys: a revoked key never outlives a failed look. */
     private void look() {
-        byte[] content;
-        try { content = Files.readAllBytes(path); }
-        catch (IOException e) {
-            String why = reason(e);
-            if (why.equals(seen)) return;
-            seen = why;
-            keys = null;
-            log.accept(failed(why));
-            return;
-        }
-        String now = fingerprint(content);
-        if (now.equals(seen)) return;
-        seen = now;
         try {
-            keys = KeySet.of(defaultDigest, ApiKeys.parse(content));
-            log.accept(summary(keys));
-        } catch (IllegalArgumentException e) {
-            keys = null;
-            log.accept(failed("is malformed: " + e.getMessage()));
+            byte[] content;
+            try { content = reader.read(path); }
+            catch (IOException e) { fail(reason(e)); return; }
+            catch (IllegalArgumentException e) { fail("is malformed: " + e.getMessage()); return; }
+            String writable = othersMayWrite(path);
+            if (writable != null) { fail(writable); return; }
+            String now = fingerprint(content);
+            if (now.equals(seen)) return;
+            try {
+                KeySet next = KeySet.of(defaultDigest, ApiKeys.parse(content));
+                seen = now;
+                keys = next;
+                log.accept(summary(next));
+            } catch (IllegalArgumentException e) {
+                fail("is malformed: " + e.getMessage());
+                seen = now;   // the same bad content isn't parsed or logged again
+            }
+        } catch (RuntimeException | Error e) {
+            fail("can't be read (" + e.getClass().getSimpleName() + (e.getMessage() != null ? ": " + e.getMessage() : "") + ")");
         }
+    }
+
+    /** No keys, and the reason logged if it isn't the last look's. */
+    private void fail(String why) {
+        keys = null;
+        if (why.equals(seen)) return;
+        seen = why;
+        log.accept(failed(why));
     }
 
     /** A hash of the content: tagged, so no reason a read failed can equal one. */
@@ -141,6 +189,33 @@ final class KeysFile {
     static String summary(KeySet keys) {
         return "API keys: " + keys.size()
                 + (keys.size() == 0 ? " (none: every request is refused)" : " (" + String.join(", ", keys.names()) + ")");
+    }
+
+    /**
+     * Why the file isn't safe to take keys from, when its group or others may write it or the directory it is in (and,
+     * for a link, the link's directory too, where whoever may write it could point it elsewhere), with the chmod that
+     * fixes it; null when they can't, when it doesn't exist (the read says so), or off POSIX. Directories further up
+     * aren't checked.
+     */
+    static String othersMayWrite(Path path) {
+        if (!ApiKeys.posix()) return null;
+        try {
+            Path real = path.toRealPath();
+            String who = ApiKeys.othersMayWrite(Files.getPosixFilePermissions(real));
+            if (who != null)
+                return "can be written by " + who + ", who could add a key of their own: chmod "
+                        + (who.equals("group") ? "g" : who.equals("others") ? "o" : "go") + "-w " + real;
+            Set<Path> dirs = new LinkedHashSet<>(List.of(real.getParent(), path.toAbsolutePath().getParent().toRealPath()));
+            for (Path dir : dirs) {
+                who = ApiKeys.othersMayWrite(Files.getPosixFilePermissions(dir));
+                if (who != null)
+                    return "is in a directory writable by " + who + " (" + dir + "), who could put a file of their own in "
+                            + "its place: " + ApiKeys.directoryAdvice(dir, who);
+            }
+            return null;
+        } catch (IOException | UnsupportedOperationException e) {
+            return null;
+        }
     }
 
     /** "group", "others" or "group and others" when they may read the file, on POSIX; null when not, or elsewhere. */

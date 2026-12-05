@@ -13,6 +13,7 @@ import java.nio.file.Path;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -23,10 +24,12 @@ class KeysServerTest {
     final StubEngines engines = new StubEngines();
     final List<String> logged = new CopyOnWriteArrayList<>();
     final HttpClient http = HttpClient.newHttpClient();
+    /** The keys file's clock, which {@link #waitForALook} moves on instead of sleeping. */
+    final AtomicLong now = new AtomicLong(1_000_000_000_000L);
     FornaxServer server;
 
     FornaxServer start(FornaxServer.Builder b) throws Exception {
-        server = b.port(0).engines(engines).log(logged::add).build().start();
+        server = b.port(0).engines(engines).log(logged::add).nanos(now::get).build().start();
         return server;
     }
 
@@ -39,7 +42,7 @@ class KeysServerTest {
     }
 
     /** Past the reload window, so the next request looks at the file again. */
-    static void waitForALook() throws InterruptedException { Thread.sleep(KeysFile.INTERVAL_NANOS / 1_000_000 + 150); }
+    void waitForALook() { now.addAndGet(KeysFile.INTERVAL_NANOS); }
 
     /** The request lines logged for the chat route. */
     List<String> chatLines() { return logged.stream().filter(l -> l.startsWith("POST /v1/chat/completions ")).toList(); }
@@ -95,7 +98,7 @@ class KeysServerTest {
 
     @Test void anEmptyOrCommentsOnlyFileRefusesEveryRequest() throws Exception {
         for (String content : List.of("", "# no keys yet\n")) {
-            Path f = Files.writeString(dir.resolve("keys"), content);
+            Path f = KeysFileTest.write(dir.resolve("keys"), content);
             start(FornaxServer.builder().keysFile(f));
             for (String a : new String[]{null, "Bearer ", "Bearer x", "Bearer fxk_" + "A".repeat(43)})
                 assertEquals(401, chat(a).statusCode(), content + ": " + a);

@@ -131,7 +131,8 @@ public final class FornaxServer implements AutoCloseable {
     private FornaxServer(Builder b) throws IOException {
         InetAddress address = InetAddress.getByName(b.host);
         this.log = b.log;
-        this.guard = new Guard(address.isLoopbackAddress(), b.cors, keys(b.apiKey, b.keysFile, log));   // a bad keys file: before the port is taken
+        // a bad keys file: before the port is taken
+        this.guard = new Guard(address.isLoopbackAddress(), b.cors, keys(b.apiKey, b.keysFile, log, b.nanos));
         this.maxBody = Math.min(b.maxBodyBytes, Integer.MAX_VALUE - 8);   // an array's most
         if (b.maxBufferedBytes < b.maxBodyBytes)
             throw new IllegalArgumentException("maxBufferedBytes (" + b.maxBufferedBytes + ") must be at least maxBodyBytes ("
@@ -163,9 +164,10 @@ public final class FornaxServer implements AutoCloseable {
      * What a request's key is checked against: the API key's SHA-256 as {@value ApiKeys#DEFAULT_NAME} (the key itself
      * isn't kept), and the keys file's, looked at again as requests come ({@link KeysFile}); null for neither.
      */
-    private static java.util.function.Supplier<KeySet> keys(String apiKey, java.nio.file.Path file, Consumer<String> log) {
+    private static java.util.function.Supplier<KeySet> keys(String apiKey, java.nio.file.Path file, Consumer<String> log,
+            java.util.function.LongSupplier nanos) {
         byte[] main = apiKey == null || apiKey.isBlank() ? null : ApiKeys.digest(apiKey.strip());
-        if (file != null) return new KeysFile(file, main, log, System::nanoTime)::current;
+        if (file != null) return new KeysFile(file, main, log, nanos)::current;
         if (main == null) return null;
         KeySet fixed = KeySet.of(main, List.of());
         return () -> fixed;
@@ -796,6 +798,7 @@ public final class FornaxServer implements AutoCloseable {
         private boolean allowDownloads;
         private LanguageEngine languageEngine = LanguageEngine.LLAMA_CPP;
         private Engines engines;
+        private java.util.function.LongSupplier nanos = System::nanoTime;
 
         private Builder() {}
 
@@ -819,13 +822,18 @@ public final class FornaxServer implements AutoCloseable {
         /**
          * A file of named keys ({@link ApiKeys}, written by {@code fornax server keys add}), any of which a request may
          * carry as {@code Authorization: Bearer <key>}; null for none (the default). Its request lines are logged
-         * with {@code key=NAME}. {@link #build} fails if it can't be read or is malformed; an empty one lets no
-         * request in. While the server runs, a request looks at the file again at most once a second, so a key
-         * revoked is refused from then on (a request under way, such as a long streaming chat, runs to its end); a
-         * file that turns unreadable or malformed makes every request a 503 until it is good again. On POSIX, a file
-         * that its group or others may read is warned of in the log.
+         * with {@code key=NAME}. {@link #build} fails if it can't be read or is malformed (over 1 MiB included), or, on
+         * POSIX, if its group or others may write it or its directory; an empty one lets no request in. While the
+         * server runs, a request looks at the file again at most once a second, so a key revoked is refused from then
+         * on (a request under way, such as a long streaming chat, runs to its end); a file that turns unreadable,
+         * malformed or writable by others makes every request a 503 until it is good again, as does a look at it that
+         * hasn't finished after 5 seconds (a stalled file system). On POSIX, a file that its group or others may read
+         * is warned of in the log.
          */
         public Builder keysFile(java.nio.file.Path file) { this.keysFile = file; return this; }
+
+        /** The clock the keys file's looks are timed by ({@link KeysFile}): for tests, which move it rather than sleep. */
+        Builder nanos(java.util.function.LongSupplier nanos) { this.nanos = Objects.requireNonNull(nanos, "nanos"); return this; }
 
         /**
          * An origin a web page may call from ({@code https://app.example}, or {@code http://localhost:5173}), which then

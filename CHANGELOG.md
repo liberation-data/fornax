@@ -9,8 +9,12 @@
   is refused without a restart (a request under way runs to its end). An authorised request's log line ends with
   `key=NAME`, and a refused one logs `refused: invalid API key` with the caller's address; the header, the key and its
   hash are never logged. It fails closed: an empty file refuses every request, a bad one stops the server at start
-  with the reason, and one that turns bad while it runs makes every request a 503 until it is fixed. On POSIX, the
-  server warns when others may read the file. `--api-key` still works, alone or with `--keys`, as a key named
+  with the reason, and one that turns bad while it runs makes every request a 503 until it is fixed, as does a look at
+  it that hangs for 5 seconds; a file over 1 MiB is malformed. On POSIX, the server refuses to start with a file, or
+  its directory, that its group or others may write, and warns when they may read it. `add` and `revoke` flush the
+  directory after their rename, refuse a keys file that is a symbolic link, open their lock file without following a
+  link, and, on POSIX, work only in a directory the user running them owns and no one else may write (keep the file in
+  one such as `~/.config/fornax`, 0700). `--api-key` still works, alone or with `--keys`, as a key named
   `default`, now held only as its SHA-256. New public type: `ApiKeys`. Not yet: expiry, scopes, throttling of wrong
   keys, and cutting off a request under way when its key is revoked.
 

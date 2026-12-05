@@ -199,26 +199,176 @@ class ApiKeysTest {
         var me = Files.getOwner(dir);
         var root = users.lookupPrincipalByName("root");
         assumeTrue(!me.equals(root), "not run as root");
-        ApiKeys.sameOwner(me, me);
-        var e = assertThrows(IllegalArgumentException.class, () -> ApiKeys.sameOwner(me, root));
-        assertTrue(e.getMessage().contains("belongs to root") && e.getMessage().contains("sudo -u root"), e.getMessage());
+        ApiKeys.sameOwner(me, me, "the keys file");
+        var e = assertThrows(IllegalArgumentException.class, () -> ApiKeys.sameOwner(me, root, "the keys file"));
+        assertEquals("the keys file belongs to root: run this as that user (sudo -u root fornax server keys ...), so that the "
+                + "file stays theirs and the server can read it", e.getMessage());
+        // root running it in a user's directory, which only root reaches (a user can't write a directory root owns)
+        e = assertThrows(IllegalArgumentException.class, () -> ApiKeys.sameOwner(root, me, "the keys file's directory /home/x"));
+        assertTrue(e.getMessage().startsWith("the keys file's directory /home/x belongs to " + me.getName() + ": run this as that "
+                + "user (sudo -u " + me.getName() + " "), e.getMessage());
     }
 
     /**
-     * The refusal comes before the lock file is made, and leaves nothing in the directory: a lock file of the refused
-     * writer's would lock the owner out. A link in a directory of mine to a file root owns stands in for that file.
+     * A keys file that is a link is refused, for add and revoke, before the lock is taken: what it points to is left as
+     * it was, with no {@code .lock} beside it, and nothing is left beside the link either. (Before, the link was
+     * followed: root's rewrite went to whatever it named, say a file of comments in /etc, and left a lock file there.)
      */
-    @Test void aFileSomeoneElseOwnsIsRefusedLeavingNothingBehind() throws Exception {
+    @Test void aLinkedKeysFileIsRefusedAndItsTargetLeftAlone() throws Exception {
+        Path etc = Files.createDirectories(dir.resolve("etc"));
+        Path target = Files.writeString(etc.resolve("motd"), "# only comments\n");
+        Path link = Files.createSymbolicLink(dir.resolve("keys"), target);
+        var e = assertThrows(IllegalArgumentException.class, () -> ApiKeys.add(link, "a"));
+        assertEquals("the keys file " + link + " is a symbolic link: pass the file it points to, as links to a keys file "
+                + "are refused (a link could send this rewrite to any file)", e.getMessage());
+        Files.writeString(target, line("a", "k") + "\n");
+        assertThrows(IllegalArgumentException.class, () -> ApiKeys.revoke(link, "a"));
+        assertEquals(line("a", "k") + "\n", Files.readString(target));
+        try (var left = Files.list(etc)) { assertEquals(List.of(target), left.toList()); }
+        try (var left = Files.list(dir)) {
+            assertEquals(List.of("etc", "keys"), left.map(p -> p.getFileName().toString()).sorted().toList());
+        }
+        // a dangling link too: add would otherwise make its target
+        Path dangling = Files.createSymbolicLink(dir.resolve("other"), etc.resolve("new"));
+        assertThrows(IllegalArgumentException.class, () -> ApiKeys.add(dangling, "a"));
+        assertFalse(Files.exists(etc.resolve("new")));
+    }
+
+    /**
+     * A {@code keys.lock} that is a link, dangling or not, is refused, and what it points to isn't made or opened:
+     * planted by someone who could write the directory, it would otherwise have root make {@code /etc/nologin}.
+     */
+    @Test void aLinkedLockFileIsRefusedNotFollowed() throws Exception {
+        Path f = dir.resolve("keys");
+        Path missing = dir.resolve("nologin");
+        Files.createSymbolicLink(dir.resolve("keys.lock"), missing);
+        assertThrows(java.io.IOException.class, () -> ApiKeys.add(f, "a"));
+        assertFalse(Files.exists(missing, java.nio.file.LinkOption.NOFOLLOW_LINKS), "the dangling link's target isn't made");
+        assertFalse(Files.exists(f), "nothing written without the lock");
+
+        Files.delete(dir.resolve("keys.lock"));
+        Path victim = Files.writeString(dir.resolve("victim"), "x");
+        Files.createSymbolicLink(dir.resolve("keys.lock"), victim);
+        assertThrows(java.io.IOException.class, () -> ApiKeys.add(f, "a"));
+        assertEquals("x", Files.readString(victim));
+        assertFalse(Files.exists(f));
+    }
+
+    /**
+     * A directory its group or others may write is refused, before anything is made in it: they could put a link
+     * there for root to follow. Its file is refused for revoke too, and the advice names the bits to take away.
+     */
+    @Test void aDirectoryOthersMayWriteIsRefused() throws Exception {
+        assumeTrue(ApiKeys.posix(), "POSIX permissions");
+        for (var c : List.of(List.of("rwxrwx---", "group", "chmod g-w"), List.of("rwx---rwx", "others", "chmod o-w"),
+                List.of("rwxrwxrwx", "group and others", "chmod go-w"))) {
+            Path shared = Files.createDirectories(dir.resolve(c.get(1).replace(' ', '-')));
+            Path f = shared.resolve("keys");
+            ApiKeys.add(f, "a");   // while it is still 0700
+            Files.setPosixFilePermissions(shared, PosixFilePermissions.fromString(c.get(0)));
+            String before = Files.readString(f);
+            var e = assertThrows(IllegalArgumentException.class, () -> ApiKeys.add(f, "b"));
+            assertEquals("the keys file's directory " + shared.toRealPath() + " can be written by " + c.get(1) + ", who could "
+                    + "put a link or a file of their own in it: keep the keys file in a directory only its owner can write, "
+                    + "such as ~/.config/fornax (0700), or " + c.get(2) + " " + shared.toRealPath(), e.getMessage());
+            assertThrows(IllegalArgumentException.class, () -> ApiKeys.revoke(f, "a"));
+            assertEquals(before, Files.readString(f));
+            try (var left = Files.list(shared)) { assertEquals(2, left.count(), "keys and keys.lock, nothing new"); }
+            Files.setPosixFilePermissions(shared, PosixFilePermissions.fromString("rwx------"));
+        }
+    }
+
+    /** /tmp: others may write it, and it is sticky, so the advice is to move the file, never to chmod /tmp. */
+    @Test void aSharedStickyDirectoryIsRefusedAndNothingIsMadeInIt() throws Exception {
+        assumeTrue(ApiKeys.posix(), "POSIX permissions");
+        Path tmp = Path.of("/tmp");
+        assumeTrue(Files.isDirectory(tmp) && Files.getPosixFilePermissions(tmp).contains(
+                java.nio.file.attribute.PosixFilePermission.OTHERS_WRITE), "a /tmp others may write");
+        Path f = tmp.resolve("fornax-keys-test-" + java.util.UUID.randomUUID());
+        var e = assertThrows(IllegalArgumentException.class, () -> ApiKeys.add(f, "a"));
+        assertTrue(e.getMessage().startsWith("the keys file's directory " + tmp.toRealPath() + " can be written by "), e.getMessage());
+        assertTrue(e.getMessage().endsWith("such as ~/.config/fornax (0700)"), "no chmod of /tmp: " + e.getMessage());
+        assertFalse(Files.exists(f, java.nio.file.LinkOption.NOFOLLOW_LINKS));
+        assertFalse(Files.exists(Path.of(f + ".lock"), java.nio.file.LinkOption.NOFOLLOW_LINKS), "no lock file made in it");
+    }
+
+    /**
+     * The directory add makes a missing one in needs only to be the writer's: its write bits don't matter, as the
+     * directory made (0700) is what holds the file, and with a user's private group ~/.config is often 0775.
+     */
+    @Test void aMissingDirectoryMayBeMadeInAGroupWritableDirectoryOfTheWriters() throws Exception {
+        assumeTrue(ApiKeys.posix(), "POSIX permissions");
+        Path config = Files.createDirectories(dir.resolve("config"));
+        Files.setPosixFilePermissions(config, PosixFilePermissions.fromString("rwxrwxr-x"));
+        Path f = config.resolve("fornax").resolve("keys");
+        ApiKeys.add(f, "laptop");
+        assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(f.getParent())));
+        assertEquals(List.of("laptop"), ApiKeys.list(f).stream().map(ApiKeys.Entry::name).toList());
+        Files.setPosixFilePermissions(config, PosixFilePermissions.fromString("rwx------"));
+    }
+
+    /**
+     * A directory someone else owns is refused, for an existing directory and for the one add would make a missing
+     * one in: so {@code sudo fornax server keys add} can't make a root-owned file a service can't read. As a user,
+     * root's /usr stands in for that directory (as root, the other way round, a user's).
+     */
+    @Test void aDirectorySomeoneElseOwnsIsRefused() throws Exception {
         assumeTrue(ApiKeys.posix(), "POSIX owners");
-        Path roots = Path.of("/etc/passwd");
-        assumeTrue(Files.exists(roots) && !Files.getOwner(roots).equals(Files.getOwner(dir)), "a file someone else owns");
-        Path link = Files.createSymbolicLink(dir.resolve("keys"), roots);
-        assertThrows(IllegalArgumentException.class, () -> ApiKeys.ownedByWriter(link));
-        try (var left = Files.list(dir)) { assertEquals(List.of(link), left.toList()); }
-        ApiKeys.ownedByWriter(dir.resolve("missing"));   // add's first key: nothing to check
-        Path mine = Files.writeString(dir.resolve("mine"), "");
-        ApiKeys.ownedByWriter(mine);
-        try (var left = Files.list(dir)) { assertEquals(2, left.count()); }
+        Path usr = Path.of("/usr");
+        assumeTrue(Files.isDirectory(usr) && !Files.isWritable(usr) && !Files.getOwner(usr).equals(Files.getOwner(dir)),
+                "a directory someone else owns that this user can't write");
+        String owner = Files.getOwner(usr).getName();
+        Path missing = usr.resolve("fornax-keys-test-" + java.util.UUID.randomUUID());
+        var e = assertThrows(IllegalArgumentException.class, () -> ApiKeys.add(missing.resolve("keys"), "a"));
+        assertEquals("the keys file's directory " + usr.toRealPath() + " belongs to " + owner + ": run this as that user (sudo -u "
+                + owner + " fornax server keys ...), so that the file stays theirs and the server can read it", e.getMessage());
+        assertFalse(Files.exists(missing));
+        assertThrows(IllegalArgumentException.class, () -> ApiKeys.add(usr.resolve("keys"), "a"));
+        assertThrows(IllegalArgumentException.class, () -> ApiKeys.revoke(usr.resolve("keys"), "a"));
+    }
+
+    /**
+     * The directory's own path may hold a link ({@code ~/.config} into a dotfiles repository): it is resolved once and
+     * the real directory checked and written in, so the link stays a link and its directory's rules still hold.
+     */
+    @Test void aLinkedDirectoryIsResolvedAndItsRealDirectoryChecked() throws Exception {
+        assumeTrue(ApiKeys.posix(), "POSIX links");
+        Path real = Files.createDirectories(dir.resolve("dotfiles"));
+        Path link = Files.createSymbolicLink(dir.resolve("config"), real);
+        ApiKeys.add(link.resolve("keys"), "a");
+        assertTrue(Files.isSymbolicLink(link));
+        assertEquals(List.of("a"), ApiKeys.list(real.resolve("keys")).stream().map(ApiKeys.Entry::name).toList());
+        Files.setPosixFilePermissions(real, PosixFilePermissions.fromString("rwxrwx---"));
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> ApiKeys.add(link.resolve("keys"), "b")).getMessage()
+                .contains(real.toRealPath() + " can be written by group"));
+    }
+
+    /** A record's own toString would print the line and its digest: a key's hash into any log that prints one. */
+    @Test void aLineShowsItsNameAndDateNeverItsHash() {
+        var lines = ApiKeys.parse((line("laptop", "k") + "\n# note\n").getBytes(StandardCharsets.UTF_8));
+        assertEquals("Line[laptop, created 2026-12-06]", lines.get(0).toString());
+        assertEquals("Line[no key]", lines.get(1).toString());
+        assertFalse(lines.toString().contains(hex("k")));
+    }
+
+    /** A file over 1 MiB isn't a keys file: refused after reading that much, so an endless one is refused too. */
+    @Test void aFileOver1MiBIsRefusedWithoutBeingReadWhole() throws Exception {
+        Path f = dir.resolve("keys");
+        Files.write(f, ("#".repeat(ApiKeys.MAX_BYTES - 1) + "\n").getBytes(StandardCharsets.UTF_8));
+        assertEquals(List.of(), ApiKeys.list(f), "1 MiB exactly is read");
+        Files.write(f, ("#".repeat(ApiKeys.MAX_BYTES) + "\n").getBytes(StandardCharsets.UTF_8));
+        String why = "it is over 1 MiB, too big to be a keys file";
+        assertEquals(why, assertThrows(IllegalArgumentException.class, () -> ApiKeys.list(f)).getMessage());
+        assertEquals(why, assertThrows(IllegalArgumentException.class, () -> ApiKeys.add(f, "a")).getMessage());
+        Path zero = Path.of("/dev/zero");
+        assumeTrue(Files.isReadable(zero), "an endless file");
+        assertEquals(why, assertThrows(IllegalArgumentException.class, () -> ApiKeys.read(zero)).getMessage());
+    }
+
+    /** The directory is flushed after the rename where it can be opened; a path that can't be opened is skipped. */
+    @Test void syncingTheDirectorySkipsWhatItCantOpen() throws Exception {
+        ApiKeys.syncDirectory(dir);
+        ApiKeys.syncDirectory(dir.resolve("missing"));
     }
 
     /** A file's attributes as {@code keepAccess} reads the old file's: these group and permissions, the rest its own. */
@@ -275,18 +425,6 @@ class ApiKeysTest {
         }
         assertThrows(NoSuchFileException.class, () -> ApiKeys.revoke(dir.resolve("none").resolve("keys"), "a"), "revoke makes nothing");
         assertFalse(Files.exists(dir.resolve("none")));
-    }
-
-    @Test void aLinkedFileIsWrittenThroughTheLink() throws Exception {
-        assumeTrue(ApiKeys.posix(), "POSIX links");
-        Path real = Files.createDirectories(dir.resolve("etc")).resolve("keys"), link = dir.resolve("keys");
-        Files.writeString(real, "");
-        Files.createSymbolicLink(link, real);
-        ApiKeys.add(link, "a");
-        ApiKeys.add(link, "b");
-        ApiKeys.revoke(link, "a");
-        assertTrue(Files.isSymbolicLink(link), "still a link");
-        assertEquals(List.of("b"), ApiKeys.list(real).stream().map(ApiKeys.Entry::name).toList());
     }
 
     @Test void concurrentAddsLoseNoLine() throws Exception {

@@ -1,17 +1,20 @@
 package org.liberationdata.fornax.server;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
+import java.nio.file.OpenOption;
 import java.nio.file.Path;
 import java.nio.file.SecureDirectoryStream;
 import java.nio.file.StandardCopyOption;
@@ -62,8 +65,12 @@ import java.util.regex.Pattern;
  * server, which re-reads it while it runs, sees the old file or the new one, never half of one; and they hold a lock
  * ({@code FILE.lock}, next to it) while they read and write, so two at once can't lose each other's line. A file they
  * create is readable by its owner alone (0600, and a directory {@code add} makes for it 0700) on POSIX systems; one they
- * rewrite keeps its permissions, and its group where the writer may set it; a file someone else owns is refused
- * ({@link #sameOwner}).
+ * rewrite keeps its permissions, and its group where the writer may set it.
+ *
+ * <p>They are often run as root ({@code sudo}), so they trust nothing in the file's directory that someone else could
+ * have put there ({@link #checked}): on POSIX they work only in a directory the writer owns and no one else may write,
+ * refuse a keys file that is a symbolic link or that someone else owns, and open the lock file without following a
+ * link. A file over {@link #MAX_BYTES} isn't a keys file, and is refused without being read whole.
  */
 public final class ApiKeys {
     private ApiKeys() {}
@@ -73,6 +80,12 @@ public final class ApiKeys {
 
     /** The name {@link FornaxServer.Builder#apiKey}'s key goes by: refused in a file, where it would be ambiguous. */
     public static final String DEFAULT_NAME = "default";
+
+    /**
+     * The most a keys file may hold, 1 MiB: some ten thousand keys. More is a file that isn't a keys file (a log, a
+     * device, a FIFO someone keeps writing), and reading it whole would let it stall the server or fill its memory.
+     */
+    static final int MAX_BYTES = 1 << 20;
 
     /**
      * A key's name: what is logged, so nothing a terminal or a log reader would act on (no spaces, no control
@@ -95,7 +108,12 @@ public final class ApiKeys {
     }
 
     /** A line of a file: its text as it was, and the key on it (null for a blank line or a comment). */
-    record Line(String text, String name, byte[] digest, LocalDate created) {}
+    record Line(String text, String name, byte[] digest, LocalDate created) {
+        /** The name and date only: a record's own would print the text and the digest, a key's hash, into a log. */
+        @Override public String toString() {
+            return name == null ? "Line[no key]" : "Line[" + name + ", created " + created + "]";
+        }
+    }
 
     /**
      * Whether a key may be called this: 1 to 64 of {@code a-z 0-9 . _ -}, starting with a letter or digit but not with
@@ -109,22 +127,30 @@ public final class ApiKeys {
      * Makes a key named {@code name} and adds its line to the file, creating the file, and its directories, if missing.
      *
      * @return the key, which isn't kept anywhere: the caller shows it once
-     * @throws IllegalArgumentException for a name that isn't {@link #validName valid}, one the file already has, or a
-     *                                  file that is malformed (its reason) or someone else's ({@link #sameOwner})
+     * @throws IllegalArgumentException for a name that isn't {@link #validName valid}, one the file already has, a
+     *                                  file that is malformed (its reason), or one this user may not write
+     *                                  ({@link #checked}: a link, someone else's, or in an unsafe directory)
      * @throws IOException              when the file can't be read or written
      */
     public static String add(Path file, String name) throws IOException {
         checkName(name);
-        Path target = real(file);
+        Path parent = file.toAbsolutePath().getParent();
+        if (parent != null && !Files.isDirectory(parent)) {
+            // a first key's directory (~/.config/fornax) is often missing too: made, readable by its owner alone, but
+            // only in a directory of this user's, so root can't make one, and a file in it, that the server can't read.
+            // Its write bits don't matter: the directory made is checked as any other, and with a user's private group
+            // (umask 002) ~/.config is often 0775
+            ownedByWriter(nearest(parent).toRealPath());
+            Files.createDirectories(parent, ownerOnly(true));
+        }
+        Path target = checked(file);
         byte[] random = new byte[32];
         RANDOM.nextBytes(random);
         String key = PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(random);
         String line = name + " " + TAG + ":" + HexFormat.of().formatHex(digest(key)) + " created=" + LocalDate.now();
-        // a first key's directory (~/.config/fornax) is often missing too: made, readable by its owner alone
-        Files.createDirectories(target.getParent(), ownerOnly(true));
-        ownedByWriter(target);
         locked(target, () -> {
-            String old = Files.exists(target) ? decode(Files.readAllBytes(target)) : "";
+            boolean there = Files.exists(target, LinkOption.NOFOLLOW_LINKS);
+            String old = there ? decode(read(target, LinkOption.NOFOLLOW_LINKS)) : "";
             for (Line l : lines(old))
                 if (name.equals(l.name())) throw new IllegalArgumentException("there is already a key of that name in " + file);
             write(target, old + (old.isEmpty() || old.endsWith("\n") ? "" : "\n") + line + "\n");
@@ -136,16 +162,15 @@ public final class ApiKeys {
      * Removes the key named {@code name}, leaving every other line as it was. A server reading the file refuses the key
      * from its next look at the file, within a second, though a request already under way runs to its end.
      *
-     * @throws IllegalArgumentException when the file has no key of that name, is malformed, or is someone else's
-     *                                  ({@link #sameOwner})
+     * @throws IllegalArgumentException when the file has no key of that name, is malformed, or is one this user may
+     *                                  not write ({@link #checked})
      * @throws IOException              when the file can't be read or written (a missing one: {@link NoSuchFileException})
      */
     public static void revoke(Path file, String name) throws IOException {
         Objects.requireNonNull(name, "name");
-        Path target = real(file);
-        ownedByWriter(target);
+        Path target = checked(file);
         locked(target, () -> {
-            List<Line> lines = lines(decode(Files.readAllBytes(target)));
+            List<Line> lines = lines(decode(read(target, LinkOption.NOFOLLOW_LINKS)));
             StringBuilder kept = new StringBuilder();
             boolean found = false;
             for (Line l : lines) {
@@ -160,13 +185,27 @@ public final class ApiKeys {
     /**
      * The keys in the file, in its order: names and dates, never hashes.
      *
-     * @throws IllegalArgumentException when the file is malformed (its reason)
+     * @throws IllegalArgumentException when the file is malformed (its reason, or over {@link #MAX_BYTES})
      * @throws IOException              when it can't be read (a missing one: {@link NoSuchFileException})
      */
     public static List<Entry> list(Path file) throws IOException {
         List<Entry> out = new ArrayList<>();
-        for (Line l : parse(Files.readAllBytes(file))) if (l.name() != null) out.add(new Entry(l.name(), l.created()));
+        for (Line l : parse(read(file))) if (l.name() != null) out.add(new Entry(l.name(), l.created()));
         return out;
+    }
+
+    /**
+     * The file's bytes, at most {@link #MAX_BYTES} of them, so that a huge or endless file ({@code /dev/zero}) is
+     * refused after that much rather than read whole; {@code options} may add {@link LinkOption#NOFOLLOW_LINKS}.
+     *
+     * @throws IllegalArgumentException when it holds more: not a keys file
+     */
+    static byte[] read(Path file, OpenOption... options) throws IOException {
+        try (InputStream in = Files.newInputStream(file, options)) {
+            byte[] content = in.readNBytes(MAX_BYTES + 1);
+            if (content.length > MAX_BYTES) throw new IllegalArgumentException("it is over 1 MiB, too big to be a keys file");
+            return content;
+        }
     }
 
     // ---- the format ----
@@ -247,23 +286,117 @@ public final class ApiKeys {
     // ---- writing ----
 
     /**
-     * The file a link points to, when it is one: the rename then replaces the file, not the link (so a keys file
-     * linked from where a server looks stays linked), and every path to it shares one lock.
+     * The file to write, in its directory's real path, once it is known to be safe to: on POSIX, in a directory the
+     * writer owns and no one else may write ({@link #safeDirectory}), and owned by the writer ({@link #sameOwner}); and,
+     * everywhere, not a symbolic link.
+     *
+     * <p>The writer is often root, and whoever else could write the directory could otherwise point root's rewrite, its
+     * lock file or a later check at any file on the machine through a link. A directory only the writer may write has
+     * no one else's links in it, and nothing in it changes between these checks and the write. The keys file itself
+     * may not be a link even there: a rewrite would replace the link with a file, or, followed, write wherever it
+     * points, and saying "use the file itself" is simpler and safer than deciding which links are harmless. The
+     * directory's own path is resolved once, links in it followed ({@code ~/.config} may be a link into a dotfiles
+     * repository), and everything after works in the real directory, so a link swapped later in the path changes
+     * nothing; the directory a link resolves to is checked as any other.
+     *
+     * @throws IllegalArgumentException when it isn't safe: why, and what to do instead
      */
-    private static Path real(Path file) throws IOException {
-        return Files.exists(file) ? file.toRealPath() : file.toAbsolutePath();
+    static Path checked(Path file) throws IOException {
+        Path abs = file.toAbsolutePath();
+        if (abs.getParent() == null) throw new IllegalArgumentException("the keys file " + file + " is a directory");
+        Path dir = abs.getParent().toRealPath();
+        UserPrincipal writer = safeDirectory(dir);
+        Path target = dir.resolve(abs.getFileName().toString());
+        if (Files.isSymbolicLink(target))
+            throw new IllegalArgumentException("the keys file " + file + " is a symbolic link: pass the file it points to, "
+                    + "as links to a keys file are refused (a link could send this rewrite to any file)");
+        if (writer != null && Files.exists(target, LinkOption.NOFOLLOW_LINKS))
+            sameOwner(writer, Files.getOwner(target, LinkOption.NOFOLLOW_LINKS), "the keys file");
+        return target;
+    }
+
+    /**
+     * Refuses a directory that its group or others may write or that the writer doesn't own ({@link #ownedByWriter}),
+     * on POSIX, and gives the writer; null off POSIX, where nothing is checked. The sticky bit ({@code /tmp})
+     * changes nothing: a sticky directory others may write is refused as others' (they can still make a
+     * {@code keys.lock} link before the first {@code add}), and one only its owner may write needs no sticky bit to be
+     * safe. Through the real path, never a link ({@link #checked}).
+     */
+    static UserPrincipal safeDirectory(Path dir) throws IOException {
+        if (!posix()) return null;
+        var mode = Files.readAttributes(dir, PosixFileAttributes.class, LinkOption.NOFOLLOW_LINKS).permissions();
+        String who = othersMayWrite(mode);
+        if (who != null)
+            throw new IllegalArgumentException("the keys file's directory " + dir + " can be written by " + who
+                    + ", who could put a link or a file of their own in it: " + directoryAdvice(dir, who));
+        return ownedByWriter(dir);
+    }
+
+    /**
+     * Refuses a directory the writer doesn't own, on POSIX, and gives the writer, as a file it makes there shows; null
+     * off POSIX. This also keeps {@code sudo fornax server keys add} from making a file, or a directory for one, that
+     * the service whose directory it is couldn't read: root is refused, and told to run it as the directory's owner.
+     */
+    static UserPrincipal ownedByWriter(Path dir) throws IOException {
+        if (!posix()) return null;
+        PosixFileAttributes a = Files.readAttributes(dir, PosixFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        Path probe;
+        try {
+            probe = Files.createTempFile(dir, ".fornax-keys.", ".tmp", ownerOnly(false));
+        } catch (AccessDeniedException e) {   // not this user's: say whose, unless it is this user's and only read-only
+            if (a.owner().getName().equals(System.getProperty("user.name"))) throw e;
+            throw notTheOwner("the keys file's directory " + dir, a.owner());
+        }
+        UserPrincipal writer;
+        try { writer = Files.getOwner(probe, LinkOption.NOFOLLOW_LINKS); }
+        finally { Files.deleteIfExists(probe); }
+        sameOwner(writer, a.owner(), "the keys file's directory " + dir);   // root in a user's directory, say
+        return writer;
+    }
+
+    /** The nearest of {@code dir} and its parents that exists: where {@link #add} would make the first directory. */
+    private static Path nearest(Path dir) {
+        Path p = dir;
+        while (p.getParent() != null && !Files.exists(p)) p = p.getParent();
+        return p;
+    }
+
+    /** "group", "others" or "group and others" when they may write; null when neither may. */
+    static String othersMayWrite(Set<PosixFilePermission> p) {
+        boolean group = p.contains(PosixFilePermission.GROUP_WRITE), others = p.contains(PosixFilePermission.OTHERS_WRITE);
+        return group && others ? "group and others" : group ? "group" : others ? "others" : null;
+    }
+
+    /**
+     * What to do about a directory others may write: take their write away, unless it is a shared one, sticky as
+     * {@code /tmp} is, where that would break everyone else's use of it, and the file belongs elsewhere.
+     */
+    static String directoryAdvice(Path dir, String who) {
+        String move = "keep the keys file in a directory only its owner can write, such as ~/.config/fornax (0700)";
+        return sticky(dir) ? move : move + ", or chmod " + (who.equals("group") ? "g" : who.equals("others") ? "o" : "go")
+                + "-w " + dir;
+    }
+
+    /** Whether the directory has the sticky bit: shared, as {@code /tmp} is. False where the platform doesn't say. */
+    private static boolean sticky(Path dir) {
+        try { return (((Integer) Files.getAttribute(dir, "unix:mode", LinkOption.NOFOLLOW_LINKS)) & 01000) != 0; }
+        catch (IOException | RuntimeException e) { return false; }
     }
 
     private interface Edit { void run() throws IOException; }
 
     /**
      * Runs an edit under {@code FILE.lock}: this JVM's writers one at a time, then the file lock against other
-     * processes (another {@code fornax server keys add}), so a read-then-write can't lose another's line.
+     * processes (another {@code fornax server keys add}), so a read-then-write can't lose another's line. The lock is
+     * opened without following a link ({@code O_NOFOLLOW}), dangling or not: a {@code keys.lock} link to
+     * {@code /etc/nologin} would otherwise have root create that file. {@link #checked}'s directory already has no one
+     * else's links; this is the second line.
      */
     private static void locked(Path file, Edit edit) throws IOException {
         Path lock = file.toAbsolutePath().resolveSibling(file.getFileName() + ".lock");
         WRITING.lock();
-        try (FileChannel ch = FileChannel.open(lock, Set.of(StandardOpenOption.CREATE, StandardOpenOption.WRITE), ownerOnly(false))) {
+        try (FileChannel ch = FileChannel.open(lock, Set.of(StandardOpenOption.CREATE, StandardOpenOption.WRITE,
+                LinkOption.NOFOLLOW_LINKS), ownerOnly(false))) {
             ch.lock();   // released as the channel closes
             edit.run();
         } finally {
@@ -273,16 +406,18 @@ public final class ApiKeys {
 
     /**
      * Replaces the file's content all at once: a temporary file in the same directory, flushed to disk, renamed over
-     * it. {@code ATOMIC_MOVE} where the file system has it (POSIX rename, Windows MoveFileEx); where it doesn't, a plain
-     * replace, which a reader may catch between the old file's removal and the new one's arrival (the server then
-     * answers 503 for that second, and recovers at its next look).
+     * it, then the directory flushed too ({@link #syncDirectory}). {@code ATOMIC_MOVE} where the file system has it
+     * (POSIX rename, Windows MoveFileEx); where it doesn't, a plain replace, which a reader may catch between the old
+     * file's removal and the new one's arrival (the server then answers 503 for that second, and recovers at its next
+     * look).
      */
     private static void write(Path file, String content) throws IOException {
         Path dir = file.toAbsolutePath().getParent();
-        PosixFileAttributes keep = posix() && Files.exists(file) ? Files.readAttributes(file, PosixFileAttributes.class) : null;
+        PosixFileAttributes keep = posix() && Files.exists(file, LinkOption.NOFOLLOW_LINKS)
+                ? Files.readAttributes(file, PosixFileAttributes.class, LinkOption.NOFOLLOW_LINKS) : null;
         Path tmp = Files.createTempFile(dir, "." + file.getFileName() + ".", ".tmp", ownerOnly(false));
         try {
-            if (keep != null) sameOwner(Files.getOwner(tmp, LinkOption.NOFOLLOW_LINKS), keep.owner());
+            if (keep != null) sameOwner(Files.getOwner(tmp, LinkOption.NOFOLLOW_LINKS), keep.owner(), "the keys file");
             try (FileChannel ch = FileChannel.open(tmp, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
                 ByteBuffer b = ByteBuffer.wrap(content.getBytes(StandardCharsets.UTF_8));
                 while (b.hasRemaining()) ch.write(b);
@@ -294,37 +429,40 @@ public final class ApiKeys {
             } catch (AtomicMoveNotSupportedException e) {
                 Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
             }
+            syncDirectory(dir);
         } finally {
             Files.deleteIfExists(tmp);
         }
     }
 
     /**
-     * Refuses to rewrite a keys file someone else owns. A rewrite is a new file, owned by whoever writes it; run as
-     * another user (root, say, through {@code sudo}), it would take the file from a server reading it as its owner, and
-     * every request would be a 503. Giving it back with chown would mean root changing ownership in a directory
-     * others may write, where a swapped link turns that into a chown of any file on the machine. So the owner runs it.
+     * Flushes the directory, so the rename is on disk before {@code revoke} says the key is gone: without it, a crash
+     * soon after could bring back the old file, and the revoked key with it. Skipped, quietly, where a directory can't
+     * be opened (Windows); a directory that opens but can't be flushed is an error, as the revocation may not last.
      */
-    static void sameOwner(UserPrincipal writer, UserPrincipal owner) {
-        if (!writer.equals(owner))   // an IAE, as a bad name is: the caller's to fix, said in words
-            throw new IllegalArgumentException("the keys file belongs to " + owner.getName() + ": run this as that user (sudo -u "
-                    + owner.getName() + " fornax server keys ...)");
+    static void syncDirectory(Path dir) throws IOException {
+        FileChannel ch;
+        try { ch = FileChannel.open(dir, StandardOpenOption.READ); }
+        catch (IOException | UnsupportedOperationException e) { return; }
+        try (ch) { ch.force(true); }
     }
 
     /**
-     * {@link #sameOwner}, before the lock is taken: a refused writer must leave nothing behind, and a {@code FILE.lock}
-     * it made would be its own, 0600, which the file's owner, running the command the refusal names, could then not
-     * open. Through a file made in the directory, as {@link #write}'s check is: its owner is who is writing. Nothing
-     * to check for a file not there yet ({@link #add}'s first key), or off POSIX.
+     * Refuses to write a keys file, or in a directory ({@code what}), that someone else owns. A rewrite is a new file,
+     * owned by whoever writes it; run as another user (root, say, through {@code sudo}), it would take the file from a
+     * server reading it as its owner, and every request would be a 503. Giving it back with chown would mean root
+     * changing ownership in a directory others may write, where a swapped link turns that into a chown of any file on
+     * the machine. So the owner runs it. Refused before the lock is taken: a refused writer must leave nothing behind,
+     * and a {@code FILE.lock} it made would be its own, 0600, which the owner, running the command this names, could
+     * then not open. An IAE, as a bad name is: the caller's to fix, said in words.
      */
-    static void ownedByWriter(Path file) throws IOException {
-        if (!posix() || !Files.exists(file)) return;
-        Path probe = Files.createTempFile(file.getParent(), "." + file.getFileName() + ".", ".tmp", ownerOnly(false));
-        try {
-            sameOwner(Files.getOwner(probe, LinkOption.NOFOLLOW_LINKS), Files.getOwner(file));
-        } finally {
-            Files.deleteIfExists(probe);
-        }
+    static void sameOwner(UserPrincipal writer, UserPrincipal owner, String what) {
+        if (!writer.equals(owner)) throw notTheOwner(what, owner);
+    }
+
+    private static IllegalArgumentException notTheOwner(String what, UserPrincipal owner) {
+        return new IllegalArgumentException(what + " belongs to " + owner.getName() + ": run this as that user (sudo -u "
+                + owner.getName() + " fornax server keys ...), so that the file stays theirs and the server can read it");
     }
 
     /**

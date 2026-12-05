@@ -31,7 +31,9 @@ final class Keys {
             The API keys a server started with --keys FILE takes. The file holds each key's name, its SHA-256 and
             the day it was made, never the key: add prints the key once, to stdout. A server re-reads the file at most
             once a second, so a key added or revoked works or stops within a second, with no restart (a request
-            already under way, such as a long streaming chat, runs to its end).
+            already under way, such as a long streaming chat, runs to its end). Keep FILE in a directory only you can
+            write, such as ~/.config/fornax: add and revoke refuse one others may write or you don't own, and a FILE
+            that is a symbolic link. Run them as the file's owner.
 
               add NAME       make a key called NAME (1 to 64 of a-z 0-9 . _ -; not "default", which is
                              --api-key's, nor starting fxk_), add it to the file (made, readable by you

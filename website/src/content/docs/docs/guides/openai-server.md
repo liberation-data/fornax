@@ -303,11 +303,19 @@ key as `Authorization: Bearer <key>`, which an OpenAI client does with `api_key=
   allowed. It holds the key's SHA-256, never the key, so reading it gives no key away. A fast hash is right for a
   key of 256 random bits, where a slow one, as a password needs, would protect nothing and cost every request.
   `add` and `revoke` write it through a temporary file and a rename, so a server never reads half of one, under a
-  lock file (`FILE.lock`) so that two at once keep both their changes. A file they make is readable by its owner
-  alone (0600, and a directory `add` makes for it 0700, on POSIX); one they rewrite keeps its permissions and, where the user running them may set it, its group. A group they can't
-  keep gets no access, rather than the old group's going to theirs. Run them as the file's owner (for a service
-  user's file, `sudo -u fornax fornax server keys revoke …`): they refuse a file someone else owns, as the rewrite
-  would become theirs and the server could no longer read it.
+  lock file (`FILE.lock`) so that two at once keep both their changes, and flush the directory after the rename, so
+  a crash can't bring a revoked key back. A file they make is readable by its owner alone (0600, and a directory
+  `add` makes for it 0700, on POSIX); one they rewrite keeps its permissions and, where the user running them may set
+  it, its group. A group they can't keep gets no access, rather than the old group's going to theirs. A file over
+  1 MiB isn't a keys file, and is refused.
+- **Where the file lives.** Keep it in a directory only its owner can write, such as `~/.config/fornax` (0700), which
+  `add` makes so if it is missing. Since `add` and `revoke` are often run as root, on POSIX they refuse to work in a
+  directory that its group or others may write (`/tmp` included), or that the user running them doesn't own, and
+  they refuse a keys file that is a symbolic link: give the path of the file itself. Links in the directory's own
+  path (`~/.config` linked into a dotfiles repository) are fine. Run them as the owner of the file and its directory
+  (for a service user's file, `sudo -u fornax fornax server keys revoke …`): they refuse a file or directory someone
+  else owns, as the rewrite would become theirs and the server could no longer read it, and `sudo fornax server keys
+  add` would otherwise make a root-owned file the service can't read.
 - **Names are labels, not permissions.** Every key may do everything. A name says in the log who called, and is what
   `revoke` takes.
 - **Revoking** takes effect without a restart: the server looks at the file again at most once a second (comparing
@@ -328,16 +336,22 @@ It fails closed:
 - **A server started with `--keys` never runs open.** An empty file, or one with only comments, refuses every
   request (401), rather than being taken for "no keys".
 - **A bad file at start stops it**, with the reason: missing, unreadable, malformed (by line number), a duplicate
-  name, the same key under two names (revoking one would leave it working), the name `default`, or a hash tag
-  other than `sha256:`.
-- **A file that turns bad while it runs** (deleted, unreadable, or edited into something malformed) makes every
-  request a 503 (`server_error`, "the server's API keys couldn't be read"), and logs the reason once, not per
-  request. Once the file is good again, the server takes its keys at the next look.
+  name, the same key under two names (revoking one would leave it working), the name `default`, a hash tag other
+  than `sha256:`, or over 1 MiB. So, on POSIX, does a file that its group or others may write, or that is in a
+  directory they may write (for a link, the link's directory too): they could add a key of their own. The error
+  says which, and the `chmod` that fixes it (`chmod go-w ~/.config/fornax/keys`), or, for a shared directory such as
+  `/tmp`, to move the file.
+- **A file that turns bad while it runs** (deleted, unreadable, edited into something malformed, or made writable
+  by others) makes every request a 503 (`server_error`, "the server's API keys couldn't be read"), and logs the
+  reason once, not per request. Once the file is good again, the server takes its keys at the next look.
+- **A file that stops answering** (a hung network or FUSE mount) doesn't keep old keys working: once a look at it
+  has gone 5 seconds without an answer, every request is a 503 until it answers, and that is logged once.
 
-On POSIX systems (Linux, macOS), the server warns at start when the file is readable by its group or others, and
-says which bits to take away (`chmod o-r`, say); leave the group's if the server reads the file through its group. The
-check is POSIX only, as are keeping a rewritten file's group and refusing one someone else owns: on Windows they are
-skipped, and a file `add` makes there gets the directory's usual permissions.
+On POSIX systems (Linux, macOS), the server also warns at start when the file is readable by its group or others, and
+says which bits to take away (`chmod o-r`, say); leave the group's if the server reads the file through its group.
+These checks are POSIX only, as are keeping a rewritten file's group and refusing a directory or file someone else
+owns: on Windows they are skipped, and a file `add` makes there gets the directory's usual permissions. A keys file
+that is a symbolic link is refused by `add` and `revoke` everywhere.
 
 Not yet: keys that expire, keys limited to some endpoints or models (scopes), throttling a caller that keeps sending
 wrong keys, and cutting off a request under way when its key is revoked.
