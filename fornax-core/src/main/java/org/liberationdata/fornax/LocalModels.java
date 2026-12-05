@@ -21,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -72,10 +73,16 @@ public final class LocalModels {
      * @param whereListed where the models here are listed, a sentence: "GET /v1/models lists what is here"
      */
     public record Wording(String serves, Function<String, String> howToServe, String whereListed) {
-        /** For a model loaded in this process: Fornax.open()'s configuration names the models it may download. */
+        /** Each is required: a null would surface only in a refusal, as a NullPointerException in its place. */
+        public Wording {
+            Objects.requireNonNull(serves, "serves");
+            Objects.requireNonNull(howToServe, "howToServe");
+            Objects.requireNonNull(whereListed, "whereListed");
+        }
+
+        /** For a model loaded in this process, which loads what is downloaded: fornax pull downloads one. */
         public static final Wording IN_PROCESS = new Wording("this application",
-                name -> "Download it first (fornax pull " + name + "), or allow downloads in this application's Fornax4j "
-                        + "configuration",
+                name -> "Download it first: fornax pull " + name,
                 "Fornax.models() lists what is here");
     }
 

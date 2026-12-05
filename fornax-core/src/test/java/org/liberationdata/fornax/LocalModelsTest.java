@@ -329,6 +329,25 @@ class LocalModelsTest {
         assertSame(other, assertThrows(IllegalStateException.class, () -> m.lease(f, 0, 1, found -> { throw other; })));
     }
 
+    /** A file gone since the model was found can't be sized: an I/O failure before anything is loaded. */
+    @Test void aLeaseOfAFileGoneSinceItWasFoundIsAnIoFailure() throws Exception {
+        Path file = Files.write(dir.resolve("chat.gguf"), new byte[] {0});
+        var m = models(false, file.toString());
+        var f = m.find(file.toString(), Capability.CHAT, true);
+        Files.delete(file);
+        var loads = new AtomicInteger();
+        assertThrows(UncheckedIOException.class, () -> m.<AutoCloseable>lease(f, 0, 1, found -> { loads.incrementAndGet(); return () -> {}; }));
+        assertEquals(0, loads.get());
+        assertTrue(logged.isEmpty(), logged.toString());
+    }
+
+    /** A wording without one of its parts fails when it is made, not as a NullPointerException in a refusal's place. */
+    @Test void aWordingNeedsEachPart() {
+        assertThrows(NullPointerException.class, () -> new LocalModels.Wording(null, n -> "", ""));
+        assertThrows(NullPointerException.class, () -> new LocalModels.Wording("this", null, ""));
+        assertThrows(NullPointerException.class, () -> new LocalModels.Wording("this", n -> "", null));
+    }
+
     @Test
     void aRefusalNamesItsCallerAsTheWordingSays() {
         var app = new LocalModels(hub(), new ModelPool(1L << 30, null), List.of(), false, EMBEDDINGS, PullListener.NONE, s -> {},
