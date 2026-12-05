@@ -1,11 +1,12 @@
 package org.liberationdata.fornax.server;
 
 import org.liberationdata.fornax.hub.ModelFacts;
-import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.Embeddings;
 import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.Speech;
+import org.liberationdata.fornax.internal.Stopper;
 import org.liberationdata.fornax.sd.ImageGeneration;
 import org.liberationdata.fornax.whisper.Transcript;
 
@@ -73,12 +74,12 @@ class StubEngines implements Engines {
     }
 
     /** Each text takes its length in tokens, plus one. */
-    @Override public LlamaModel.Embeddings embed(String model, List<String> texts) {
+    @Override public Embeddings embed(String model, List<String> texts) {
         models.add(model);
         float[][] out = new float[texts.size()][];
         int tokens = 0;
         for (int i = 0; i < out.length; i++) { out[i] = new float[]{0.6f, 0.8f, 0f, i}; tokens += texts.get(i).length() + 1; }
-        return new LlamaModel.Embeddings(out, tokens);
+        return new Embeddings(out, tokens);
     }
 
     /** Black PNGs of the size asked for, encoded as fornax-sd's provider encodes them. */

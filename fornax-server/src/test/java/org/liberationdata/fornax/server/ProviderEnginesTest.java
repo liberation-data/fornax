@@ -13,6 +13,7 @@ import org.liberationdata.fornax.ModelPool;
 import org.liberationdata.fornax.ModelRefusedException;
 import org.liberationdata.fornax.UnknownModelException;
 import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.Embeddings;
 import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.ImageMaker;
 import org.liberationdata.fornax.api.ImageRequest;
@@ -26,6 +27,10 @@ import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelFolders;
 import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.PullListener;
+import org.liberationdata.fornax.internal.JsonChat;
+import org.liberationdata.fornax.internal.Stopper;
+import org.liberationdata.fornax.jitllm.JitLlmProvider;
+import org.liberationdata.fornax.llama.LlamaProvider;
 import org.liberationdata.fornax.whisper.Transcript;
 import org.liberationdata.fornax.whisper.internal.Transcripts;
 
@@ -41,14 +46,15 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Which models a request may name: by default those the server was started with and catalogue models already
  * downloaded; with allowDownloads, any. The hub is offline over an empty cache, so nothing is downloaded or loaded.
- * And the providers the routes run on: one runtime with the language models, warm through it, close stopping their
- * calls, and their failures as the server's HTTP errors, with a provider of the test's own ({@link Fake}).
+ * And the providers the routes run on: one runtime, warm through it, close stopping their calls, and their failures as
+ * the server's HTTP errors, with a provider of the test's own ({@link Fake}).
  */
 class ProviderEnginesTest {
     static final String REF = "someone/some-model-GGUF:Q4_K_M";
@@ -164,7 +170,7 @@ class ProviderEnginesTest {
                 .offline(false).endpoint(java.net.URI.create("http://127.0.0.1:9")).token(token, "/home/someone/private/token").build();
         try (var e = engines(hub, List.of(REF, "qwen3-4b"), 0, 1, PullListener.NONE, s -> {}, false)) {
             for (String model : List.of(REF, "qwen3-4b")) {   // a reference, and a catalogue model
-                ApiError x = assertThrows(ApiError.class, () -> e.chat(model, "{}", false, null, new Engines.Stopper()), model);
+                ApiError x = assertThrows(ApiError.class, () -> e.chat(model, "{}", false, null, new Stopper()), model);
                 assertEquals(500, x.status, model);
                 String sent = x.body().toString();
                 assertTrue(sent.contains("can't be sent"), sent);
@@ -185,7 +191,7 @@ class ProviderEnginesTest {
         Path gguf = Files.write(dir.resolve("model.gguf"), new byte[]{0});
         try (var e = engines(false)) {
             notServed(() -> e.checkChat("qwen3-4b", false));
-            notServed(() -> e.chat("qwen3-4b", "{}", false, null, new Engines.Stopper()));
+            notServed(() -> e.chat("qwen3-4b", "{}", false, null, new Stopper()));
             notServed(() -> e.checkChat(REF, false));
             notServed(() -> e.checkChat(gguf.toString(), false));
             notServed(() -> e.embed(e.defaultModel(Capability.EMBEDDING), List.of("a")));
@@ -299,7 +305,7 @@ class ProviderEnginesTest {
             e.checkChat("qwen3-4b", false);
             e.checkChat(REF, false);
             // and it is downloaded: here the offline hub says it can't be
-            ApiError a = assertThrows(ApiError.class, () -> e.chat("qwen3-4b", "{}", false, null, new Engines.Stopper()));
+            ApiError a = assertThrows(ApiError.class, () -> e.chat("qwen3-4b", "{}", false, null, new Stopper()));
             assertEquals(500, a.status);
             assertTrue(a.getMessage().contains("HF_HUB_OFFLINE"), a.getMessage());
             ApiError b = assertThrows(ApiError.class, () -> e.embed(REF, List.of("a")));
@@ -382,14 +388,8 @@ class ProviderEnginesTest {
         }
     }
 
-    @Test void withParallelAChatModelHasSlotsButAVisionModelAndEmbeddingsHaveOne() {
-        try (var e = engines(hub(), List.of("qwen3-4b", "qwen3-vl-4b", REF), 2048, 4,
-                PullListener.NONE, s -> {}, false)) {
-            assertEquals(4, e.slots(e.find("qwen3-4b", Capability.CHAT, false)));
-            assertEquals(4, e.slots(e.find(REF, Capability.CHAT, false)));
-            assertEquals(1, e.slots(e.find("qwen3-vl-4b", Capability.CHAT, false)), "a model with slots takes no images");
-            assertEquals(1, e.slots(e.find(REF, Capability.EMBEDDING, false)));
-        }
+    /** Which models have slots is fornax-llama's provider's rule (LlamaProviderTest): parallel's own bounds are the server's. */
+    @Test void parallelNeedsAContextSizeAndIsFromOneTo256() {
         assertThrows(IllegalArgumentException.class, () -> engines(hub(), List.of(), 0, 4,
                 PullListener.NONE, s -> {}, false), "slots need a context size each");
         assertThrows(IllegalArgumentException.class, () -> FornaxServer.builder().parallel(0));
@@ -435,7 +435,6 @@ class ProviderEnginesTest {
             ApiError images = assertThrows(ApiError.class, () -> e.checkChat("qwen3-4b", true));
             assertEquals(400, images.status);
             assertTrue(images.getMessage().contains("jitllm"), images.getMessage());
-            assertEquals(1, e.slots(e.find("qwen3-4b", Capability.CHAT, false)));
         }
         try (var e = jitllm(false, "qwen3-vl-4b")) {   // offline: a download would fail differently
             ApiError startup = assertThrows(ApiError.class, e::warm);
@@ -445,11 +444,39 @@ class ProviderEnginesTest {
                 2048, 4, PullListener.NONE, s -> {}, false, FornaxServer.LanguageEngine.JITLLM));
     }
 
-    /** jitllm reserves an embedding model's whole context when it loads: llama.cpp's embedding default, not 8192. */
-    @Test void aJitllmEmbeddingModelHasLlamaCppsEmbeddingContextAtMost() {
-        assertEquals(2048, ProviderEngines.jitllmEmbeddingContext(8192));
-        assertEquals(2048, ProviderEngines.jitllmEmbeddingContext(0));   // the model's own would reserve the most
-        assertEquals(512, ProviderEngines.jitllmEmbeddingContext(512));
+    /**
+     * The language engine's refusals, before anything is loaded, are the HTTP errors they were when the server ran the
+     * engines itself, word for word: a model jitllm doesn't run a 400 on model, images a model can't take on messages.
+     */
+    @Test void theLanguageEnginesRefusalsAreTheServersErrors() {
+        try (var e = jitllm(true)) {
+            ApiError vision = assertThrows(ApiError.class, () -> e.checkChat("qwen3-vl-4b", false));
+            assertEquals("model", vision.param);
+            assertEquals("qwen3-vl-4b is a vision model, which this server's language engine (jitllm) doesn't run", vision.getMessage());
+            ApiError images = assertThrows(ApiError.class, () -> e.checkChat("qwen3-4b", true));
+            assertEquals("messages", images.param);
+            assertEquals("this server's language engine (jitllm) takes no images", images.getMessage());
+        }
+        try (var e = engines(true)) {
+            e.checkChat("qwen3-vl-4b", true);
+            ApiError images = assertThrows(ApiError.class, () -> e.checkChat("qwen3-4b", true));
+            assertEquals(400, images.status);
+            assertEquals("messages", images.param);
+            assertEquals("qwen3-4b takes no images; use a vision model (" + LocalModels.ids(ModelSet.Kind.VISION) + ")",
+                    images.getMessage());
+        }
+    }
+
+    /** jitllm's provider is made only for a server whose language engine is jitllm, and fornax-llama's otherwise. */
+    @Test void theLanguageEnginesProviderIsMadeForItsEngine() {
+        var llama = ProviderEngines.providers(FornaxServer.LanguageEngine.LLAMA_CPP);
+        assertInstanceOf(LlamaProvider.Factory.class, llama.getFirst());
+        assertTrue(llama.stream().noneMatch(f -> f instanceof JitLlmProvider.Factory), llama.toString());
+        var jit = ProviderEngines.providers(FornaxServer.LanguageEngine.JITLLM);
+        assertInstanceOf(JitLlmProvider.Factory.class, jit.getFirst());
+        assertTrue(jit.stream().noneMatch(f -> f instanceof LlamaProvider.Factory), jit.toString());
+        assertEquals(ProviderEngines.PROVIDERS, llama.subList(1, llama.size()));
+        assertEquals(ProviderEngines.PROVIDERS, jit.subList(1, jit.size()));
     }
 
     /** Qwen-Image-Edit needs a picture, which /v1/images/generations doesn't take: refused, naming the image models that don't. */
@@ -614,29 +641,30 @@ class ProviderEnginesTest {
         assertSame(other, ProviderEngines.apiError(other));
     }
 
-    /** A use the server has no engine for fails as the server's own fault, not the request's, once it gets that far. */
-    @Test void aUseTheServerLoadsNothingForIsItsOwnFault() {
-        try (var e = engines(true)) {
-            var f = new LocalModels.Found("VISION:x", "x", Capability.VISION, java.util.Map.of(), null);
-            var x = assertThrows(IllegalStateException.class, () -> e.lease(f));
-            assertEquals("x: the server loads no model for VISION", x.getMessage());
-        }
-    }
-
     // ---- the providers: one runtime, one pool, warm and close ----
 
     /**
-     * One provider for images, speech and transcription, as fornax-sd's, fornax-tts's and fornax-whisper's are three:
-     * an engine that loads nothing, and that blocks, when asked to, until close() stops it. No native library.
+     * One provider for chat, embeddings, images, speech and transcription, as fornax-llama's, fornax-sd's, fornax-tts's
+     * and fornax-whisper's are four: an engine that loads nothing, and that blocks, when asked to, until close() or the
+     * request's Stopper stops it. No native library.
      */
-    static final class Fake extends InProcessProvider implements Transcripts {
+    static final class Fake extends InProcessProvider implements Transcripts, JsonChat {
+        static final String REPLY = "{\"message\": {\"role\": \"assistant\", \"content\": \"Hi.\"}, \"finish_reason\": \"stop\"}";
         final List<String> loaded = new CopyOnWriteArrayList<>();
         final CountDownLatch started = new CountDownLatch(1);
         volatile boolean block;
         /** Thrown by the engine, or null. */
         volatile RuntimeException failure;
+        /** Thrown by check, or null. */
+        volatile RuntimeException refusal;
+        /** Thrown by load, or null. */
+        volatile RuntimeException loadFailure;
 
-        Fake(Shared shared) { super(shared, EnumSet.of(Capability.IMAGE, Capability.SPEECH, Capability.TRANSCRIPTION)); }
+        Fake(Shared shared) {
+            this(shared, EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.IMAGE, Capability.SPEECH, Capability.TRANSCRIPTION));
+        }
+
+        Fake(Shared shared, Set<Capability> capabilities) { super(shared, capabilities); }
 
         static final class Engine implements AutoCloseable {
             volatile boolean stopped;
@@ -646,6 +674,7 @@ class ProviderEnginesTest {
         @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits); }
 
         @Override protected AutoCloseable load(Found f) {
+            if (loadFailure != null) throw loadFailure;
             loaded.add(f.key());
             return new Engine();
         }
@@ -661,6 +690,19 @@ class ProviderEnginesTest {
 
         @Override public Transcript transcript(String model, Audio audio, String language, String prompt) {
             return call(model, Capability.TRANSCRIPTION, (Engine e) -> run(e, new Transcript(" Hi.", language, List.of())));
+        }
+
+        @Override public void check(Found f, boolean images) { if (refusal != null) throw refusal; }
+
+        @Override public String chatJson(String model, String requestJson, Consumer<String> onContent, Stopper stop) {
+            return call(model, Capability.CHAT, (Engine e) -> stop.during(() -> e.stopped = true, () -> {
+                if (onContent != null) onContent.accept("Hi.");
+                return run(e, REPLY);
+            }));
+        }
+
+        @Override public Embeddings embed(String model, List<String> texts) {
+            return call(model, Capability.EMBEDDING, (Engine e) -> run(e, new Embeddings(new float[texts.size()][1], 3)));
         }
 
         final class Handle extends InProcessProvider.Handle implements ImageMaker, Speaker {
@@ -688,9 +730,17 @@ class ProviderEnginesTest {
     /** The provider the engines made, once they are made. */
     volatile Fake fake;
 
-    /** Engines over the fake provider, with the image, speech and transcription models "downloaded" (files of a header). */
-    ProviderEngines faked(List<String> models, java.util.function.Consumer<String> log) throws Exception {
-        downloaded("flux2-klein", "kokoro", "whisper-base.en");
+    /** The embedding model the fake runs: a GGUF whose header says so, which faked() starts the engines with. */
+    String embedding() { return dir.resolve("e5-embed.gguf").toString(); }
+
+    /**
+     * Engines over the fake provider, with a model for each route "downloaded" (files of a header), and started with
+     * {@link #embedding} after these models.
+     */
+    ProviderEngines faked(List<String> models, Consumer<String> log) throws Exception {
+        downloaded("qwen3-0.6b", "flux2-klein", "kokoro", "whisper-base.en");
+        gguf("e5-embed.gguf", "general.architecture", "bert", "bert.pooling_type", 2L);
+        models = java.util.stream.Stream.concat(models.stream(), java.util.stream.Stream.of(embedding())).toList();
         LocalProvider.Factory factory = (config, shared) -> fake = new Fake(shared);
         return new ProviderEngines(settings(hub(), models, 0, 1, PullListener.NONE, log, false),
                 FornaxServer.LanguageEngine.LLAMA_CPP, List.of(factory));
@@ -700,43 +750,160 @@ class ProviderEnginesTest {
     static final Audio AUDIO = Audio.ofMono(new float[1600], 16000);
 
     /**
-     * The routes' engine calls go to the providers, whose models are kept in the runtime's pool, where the language
-     * models are kept too: one pool and one budget. A chat model found for a request is in the runtime's LocalModels,
-     * and the listing reads the pool the image was loaded in.
+     * Every route's engine call goes to a provider, whose models are kept in the runtime's pool: one pool and one
+     * budget, and nothing loaded by the engines themselves. The listing reads the pool the models were loaded in.
      */
-    @Test void chatAndTheProvidersShareTheRuntimesPoolAndLocalModels() throws Exception {
-        downloaded("qwen3-0.6b");
+    @Test void everyRouteRunsOnTheProvidersOverTheRuntimesPool() throws Exception {
         try (var e = faked(List.of(), s -> {})) {
+            List<String> streamed = new CopyOnWriteArrayList<>();
+            assertEquals(Fake.REPLY, e.chat("qwen3-0.6b", "{}", false, streamed::add, new Stopper()));
+            assertEquals(List.of("Hi."), streamed);
+            var embedded = e.embed(embedding(), List.of("a", "b"));
+            assertEquals(2, embedded.vectors().length);
+            assertEquals(3, embedded.tokens());
             assertArrayEquals(new byte[] {1}, e.images("flux2-klein", JOB).getFirst().png());
             assertEquals(24000, e.speak("kokoro", "Hi", null, 0).sampleRate());
             assertEquals("Hi.", e.transcribe("whisper-base.en", AUDIO, "en", null).text().strip());
-            assertEquals(List.of("IMAGE:flux2-klein", "SPEECH:kokoro", "TRANSCRIPTION:whisper-base.en"), fake.loaded);
+            List<String> keys = List.of("CHAT:qwen3-0.6b", "EMBEDDING:" + embedding(), "IMAGE:flux2-klein", "SPEECH:kokoro",
+                    "TRANSCRIPTION:whisper-base.en");
+            assertEquals(keys, fake.loaded);
             ModelPool pool = e.runtime().pool();
-            assertEquals(Set.of("IMAGE:flux2-klein", "SPEECH:kokoro", "TRANSCRIPTION:whisper-base.en"),
-                    pool.entries().stream().filter(ModelPool.Entry::loaded).map(ModelPool.Entry::key)
-                            .collect(java.util.stream.Collectors.toSet()));
-            assertTrue(e.models().stream().anyMatch(m -> m.id().equals("flux2-klein") && m.loaded()), "listed from that pool");
-            e.find("qwen3-0.6b", Capability.CHAT, true);
-            assertTrue(e.runtime().models().found(Capability.CHAT, "qwen3-0.6b").isPresent(), "chat finds in the same LocalModels");
+            assertEquals(Set.copyOf(keys), pool.entries().stream().filter(ModelPool.Entry::loaded).map(ModelPool.Entry::key)
+                    .collect(java.util.stream.Collectors.toSet()));
+            assertTrue(e.models().stream().anyMatch(m -> m.id().equals("qwen3-0.6b") && m.loaded()), "listed from that pool");
             assertEquals(EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.IMAGE, Capability.SPEECH,
-                    Capability.TRANSCRIPTION), e.runtime().leasable(), "chat and embeddings lease from here, the rest from the providers");
+                    Capability.TRANSCRIPTION), e.runtime().leasable(), "every use leases from a provider");
         }
     }
+
+    /** A chat's Stopper reaches the provider: a stop (a client that has gone) ends the engine's run, with its reply. */
+    @Test void aStopEndsTheChatUnderWay() throws Exception {
+        try (var e = faked(List.of(), s -> {})) {
+            fake.block = true;
+            Stopper stop = new Stopper();
+            var running = CompletableFuture.supplyAsync(() -> e.chat("qwen3-0.6b", "{}", false, null, stop));
+            assertTrue(fake.started.await(10, TimeUnit.SECONDS));
+            stop.stop();
+            assertEquals(Fake.REPLY, running.get(10, TimeUnit.SECONDS));
+        }
+    }
+
+    /**
+     * The engine's chat failures reach the server with their code: a prompt longer than the context is OpenAI's
+     * context_length_exceeded, a bad schema a plain 400, any other the engine's own exception (a 500, or a 503 for a
+     * model that failed), and a client that went away the CancellationException the route answers with 499.
+     */
+    @Test void theEnginesChatFailuresAreTheServersErrors() throws Exception {
+        try (var e = faked(List.of(), s -> {})) {
+            fake.failure = new IllegalStateException("llama chat failed (rc=2): prompt (9000 tokens) exceeds context 8192");
+            ApiError tooLong = assertThrows(ApiError.class, () -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper()));
+            assertEquals(400, tooLong.status);
+            assertEquals("context_length_exceeded", tooLong.code);
+            assertEquals("messages", tooLong.param);
+            assertEquals("prompt (9000 tokens) exceeds context 8192", tooLong.getMessage());
+            fake.failure = new IllegalStateException("llama chat failed (rc=6): bad schema");
+            ApiError schema = assertThrows(ApiError.class, () -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper()));
+            assertEquals(400, schema.status);
+            assertNull(schema.code);
+            assertNull(schema.param);
+            assertEquals("bad schema", schema.getMessage());
+            var other = new IllegalStateException("llama chat failed (rc=3): llama_process failed: 1");
+            fake.failure = other;
+            assertSame(other, assertThrows(IllegalStateException.class, () -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper())));
+            var failed = new ModelFailedException("the model failed (rc=17): the GPU device was lost");
+            fake.failure = failed;
+            assertSame(failed, assertThrows(ModelFailedException.class, () -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper())));
+            var gone = new java.util.concurrent.CancellationException("the client has gone");
+            fake.failure = gone;
+            assertSame(gone, assertThrows(java.util.concurrent.CancellationException.class,
+                    () -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper())));
+        }
+    }
+
+    /**
+     * The language engine's check before a chat: a refusal of the model is a 400 on model, of the request's images a 400
+     * on messages, before the chat (or a stream) starts; and a chat with images is checked as checkChat checks it.
+     */
+    @Test void theLanguageEnginesCheckIsMappedToItsField() throws Exception {
+        try (var e = faked(List.of(), s -> {})) {
+            fake.refusal = new ModelRefusedException(new IllegalArgumentException("qwen3-0.6b is a vision model"));
+            assertEquals("model", assertThrows(ApiError.class, () -> e.checkChat("qwen3-0.6b", false)).param);
+            fake.refusal = new IllegalArgumentException("qwen3-0.6b takes no images");
+            ApiError images = assertThrows(ApiError.class, () -> e.chat("qwen3-0.6b", "{}", true, null, new Stopper()));
+            assertEquals(400, images.status);
+            assertEquals("messages", images.param);
+            assertEquals("qwen3-0.6b takes no images", images.getMessage());
+            assertEquals(List.of(), fake.loaded, "refused before it loaded");
+        }
+    }
+
+    /**
+     * A model the language engine won't load for the request (jitllm's provider refuses a file it has no model for, rc=7,
+     * as the lookup refuses one) is a 400 on model, for chat and embeddings, as when the server loaded it itself; any
+     * other load failure is the engine's own (a 500), not read for a code as a chat's failure is.
+     */
+    @Test void aModelTheLanguageEngineWontLoadIsA400OnModel() throws Exception {
+        try (var e = faked(List.of(), s -> {})) {
+            fake.loadFailure = new IllegalArgumentException("qwen3-0.6b: unsupported architecture qwen3vl");
+            ApiError chat = assertThrows(ApiError.class, () -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper()));
+            assertEquals(400, chat.status);
+            assertEquals("model", chat.param);
+            assertEquals("qwen3-0.6b: unsupported architecture qwen3vl", chat.getMessage());
+            ApiError embed = assertThrows(ApiError.class, () -> e.embed(embedding(), List.of("a")));
+            assertEquals(400, embed.status);
+            assertEquals("model", embed.param);
+            var engine = new IllegalStateException("jitllm ran out of GPU memory");
+            fake.loadFailure = engine;
+            assertSame(engine, assertThrows(IllegalStateException.class, () -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper())));
+        }
+    }
+
+    /**
+     * A text the engine refuses is a 400 on input with the provider's message, the engine's without its "(rc=N)", which
+     * the server's log keeps; a model that failed is the engine's exception (a 503), and isn't logged as a refusal.
+     */
+    @Test void anEmbeddingTheEngineRefusesIsA400WithTheCodeInTheLog() throws Exception {
+        List<String> logged = new CopyOnWriteArrayList<>();
+        try (var e = faked(List.of(), logged::add)) {
+            // as fornax-llama's provider throws it: the engine's message without its code, the engine's as its cause
+            var engine = new IllegalStateException("llama embed failed (rc=2): input is too long for the context");
+            fake.failure = new IllegalArgumentException("input is too long for the context", engine);
+            ApiError x = assertThrows(ApiError.class, () -> e.embed(embedding(), List.of("a")));
+            assertEquals(400, x.status);
+            assertEquals("input", x.param);
+            assertNull(x.code);
+            assertEquals("input is too long for the context", x.getMessage());
+            assertTrue(logged.contains("embeddings refused: llama embed failed (rc=2): input is too long for the context"), logged.toString());
+            var failed = new ModelFailedException("the model failed (rc=17): the GPU device was lost");
+            fake.failure = failed;
+            assertSame(failed, assertThrows(ModelFailedException.class, () -> e.embed(embedding(), List.of("a"))));
+            assertEquals(1, logged.stream().filter(l -> l.startsWith("embeddings refused")).count(), logged.toString());
+        }
+    }
+
 
     /** warm is the runtime's: each model loaded by what leases its use, logged as the server logged it. */
     @Test void warmLoadsEachModelThroughTheRuntime() throws Exception {
         List<String> logged = new CopyOnWriteArrayList<>();
-        try (var e = faked(List.of("flux2-klein", "kokoro", "whisper-base.en"), logged::add)) {
+        var started = List.of("qwen3-0.6b", "flux2-klein", "kokoro", "whisper-base.en");
+        try (var e = faked(started, logged::add)) {
             assertEquals(List.of(), fake.loaded, "nothing loaded until warm");
             e.warm();
-            assertEquals(List.of("IMAGE:flux2-klein", "SPEECH:kokoro", "TRANSCRIPTION:whisper-base.en"), fake.loaded);
-            for (String id : List.of("flux2-klein", "kokoro", "whisper-base.en"))
-                assertTrue(logged.stream().anyMatch(l -> l.matches("loaded " + id.replace(".", "\\.") + " in \\d+\\.\\ds")), logged.toString());
+            assertEquals(List.of("CHAT:qwen3-0.6b", "IMAGE:flux2-klein", "SPEECH:kokoro", "TRANSCRIPTION:whisper-base.en",
+                    "EMBEDDING:" + embedding()), fake.loaded);
+            for (String id : List.of("qwen3-0.6b", "flux2-klein", "kokoro", "whisper-base.en", "e5-embed.gguf"))
+                assertTrue(logged.stream().anyMatch(l -> l.matches("loaded (\\S*/)?" + id.replace(".", "\\.") + " in \\d+\\.\\ds")), logged.toString());
         }
     }
 
     /** What the lookup refuses at start fails as before: the HTTP error, which start() reports by its message. */
     @Test void warmFailsAsARequestWould() throws Exception {
+        try (var e = faked(List.of("qwen3-0.6b"), s -> {})) {   // the language engine's check, before anything loads
+            fake.refusal = new ModelRefusedException(new IllegalArgumentException("qwen3-0.6b is a vision model"));
+            ApiError x = assertThrows(ApiError.class, e::warm);
+            assertEquals("qwen3-0.6b is a vision model", x.getMessage());
+            assertEquals(List.of(), fake.loaded);
+        }
         try (var e = faked(List.of("qwen3-4b"), s -> {})) {   // started with it, and offline: it can't be downloaded
             ApiError x = assertThrows(ApiError.class, e::warm);
             assertEquals(500, x.status);
@@ -748,11 +915,13 @@ class ProviderEnginesTest {
     }
 
     /**
-     * close() closes the providers before the runtime, so an image, a speech or a transcription under way is stopped
-     * (as a chat's generation is) rather than waited for, and its call fails; then the runtime and its pool close.
+     * close() closes the providers before the runtime, so a chat, an embedding, an image, a speech or a transcription
+     * under way is stopped rather than waited for, and its call fails; then the runtime and its pool close.
      */
-    @Test void closeStopsTheImageSpeechOrTranscriptionUnderWay() throws Exception {
-        List<java.util.function.Function<ProviderEngines, Object>> calls = List.of(e -> e.images("flux2-klein", JOB),
+    @Test void closeStopsWhatIsUnderWay() throws Exception {
+        List<java.util.function.Function<ProviderEngines, Object>> calls = List.of(
+                e -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper()), e -> e.embed(embedding(), List.of("a")),
+                e -> e.images("flux2-klein", JOB),
                 e -> e.speak("kokoro", "Hi", null, 0), e -> e.transcribe("whisper-base.en", AUDIO, null, null));
         for (var call : calls) {
             var e = faked(List.of(), s -> {});
@@ -774,6 +943,7 @@ class ProviderEnginesTest {
             fake.failure = failed;
             assertSame(failed, assertThrows(ModelFailedException.class, () -> e.images("flux2-klein", JOB)));
             assertSame(failed, assertThrows(ModelFailedException.class, () -> e.transcribe("whisper-base.en", AUDIO, null, null)));
+            assertSame(failed, assertThrows(ModelFailedException.class, () -> e.embed(embedding(), List.of("a"))));
             ApiError a = ApiError.server(failed);
             assertEquals(503, a.status);
             assertEquals("model_failed", a.code);
@@ -829,7 +999,29 @@ class ProviderEnginesTest {
     @Test void enginesWithoutAProviderForARouteAreRefused() {
         var x = assertThrows(IllegalStateException.class, () -> new ProviderEngines(settings(hub(), List.of(), 0, 1,
                 PullListener.NONE, s -> {}, false), FornaxServer.LanguageEngine.LLAMA_CPP, List.of()));
+        assertEquals("no provider here runs CHAT", x.getMessage());
+        LocalProvider.Factory language = (config, shared) -> new Fake(shared, EnumSet.of(Capability.CHAT, Capability.EMBEDDING));
+        x = assertThrows(IllegalStateException.class, () -> new ProviderEngines(settings(hub(), List.of(), 0, 1,
+                PullListener.NONE, s -> {}, false), FornaxServer.LanguageEngine.LLAMA_CPP, List.of(language)));
         assertEquals("no provider here runs IMAGE", x.getMessage());
+    }
+
+    /** A chat provider without the server's JSON chat is refused, and the provider made is closed, with its runtime. */
+    @Test void aChatProviderWithoutJsonChatIsRefused() {
+        List<InProcessProvider> made = new CopyOnWriteArrayList<>();
+        LocalProvider.Factory plain = (config, shared) -> {
+            var p = new InProcessProvider(shared, EnumSet.of(Capability.CHAT, Capability.EMBEDDING)) {
+                @Override protected Model model(String id, Set<Capability> traits) { return null; }
+                @Override protected AutoCloseable load(Found f) { return () -> {}; }
+                @Override protected void stop(AutoCloseable model) {}
+            };
+            made.add(p);
+            return p;
+        };
+        var x = assertThrows(IllegalStateException.class, () -> new ProviderEngines(settings(hub(), List.of(), 0, 1,
+                PullListener.NONE, s -> {}, false), FornaxServer.LanguageEngine.LLAMA_CPP, List.of(plain)));
+        assertEquals("the chat provider has no JSON chat (JsonChat)", x.getMessage());
+        assertEquals("this Fornax is closed", assertThrows(IllegalStateException.class, () -> made.getFirst().models()).getMessage());
     }
 
     /** A transcription provider without whole transcripts is refused too, and the provider made is closed, with its runtime. */
@@ -844,8 +1036,9 @@ class ProviderEnginesTest {
             made.add(p);
             return p;
         };
+        LocalProvider.Factory language = (config, shared) -> new Fake(shared, EnumSet.of(Capability.CHAT, Capability.EMBEDDING));
         var x = assertThrows(IllegalStateException.class, () -> new ProviderEngines(settings(hub(), List.of(), 0, 1,
-                PullListener.NONE, s -> {}, false), FornaxServer.LanguageEngine.LLAMA_CPP, List.of(partial)));
+                PullListener.NONE, s -> {}, false), FornaxServer.LanguageEngine.LLAMA_CPP, List.of(language, partial)));
         assertEquals("the transcription provider gives no whole transcripts (Transcripts)", x.getMessage());
         assertEquals(1, made.size());
         assertEquals("this Fornax is closed", assertThrows(IllegalStateException.class, () -> made.getFirst().models()).getMessage());

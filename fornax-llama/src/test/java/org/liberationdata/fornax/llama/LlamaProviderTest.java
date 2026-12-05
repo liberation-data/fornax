@@ -18,6 +18,7 @@ import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.GgufHeaderTest;
 import org.liberationdata.fornax.hub.ModelFolders;
+import org.liberationdata.fornax.internal.Stopper;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -196,6 +197,52 @@ class LlamaProviderTest {
             assertEquals(0, p.extraBytes(f));
             assertEquals(List.of(), asked);
         }
+    }
+
+    /** Images only to a vision model, refused before anything is loaded, as the server's 400 on messages words it. */
+    @Test void aChatWithImagesNeedsAVisionModel() throws Exception {
+        try (var p = provider()) {
+            var models = LocalRuntime.in(shared).models();
+            var chat = models.find(gguf("chat.gguf", "general.architecture", "qwen3"), Capability.CHAT, false);
+            p.check(chat, false);
+            var x = assertThrows(IllegalArgumentException.class, () -> p.check(chat, true));
+            assertFalse(x instanceof org.liberationdata.fornax.ModelRefusedException, "the request's images, not the model");
+            assertEquals(chat.id() + " takes no images; use a vision model ("
+                    + org.liberationdata.fornax.LocalModels.ids(org.liberationdata.fornax.hub.ModelSet.Kind.VISION) + ")", x.getMessage());
+            var vision = models.find("qwen3-vl-4b", Capability.CHAT, false);
+            p.check(vision, true);
+            p.check(vision, false);
+        }
+    }
+
+    /**
+     * The server's calls find the model for their use whatever its name or header says, as the server always has: an
+     * embedding GGUF named for chat is looked up (and loaded) for chat, which a handle from open() would refuse.
+     */
+    @Test void theServersCallsFindTheModelForTheirUse() throws Exception {
+        try (var p = provider()) {
+            String embedding = gguf("e5-embed.gguf", "general.architecture", "bert", "bert.pooling_type", 2L);
+            assertEquals(Set.of(Capability.EMBEDDING), p.open(embedding).capabilities());
+            try { p.chatJson(embedding, "{}", null, new Stopper()); }
+            catch (RuntimeException | LinkageError notAModel) { /* a header alone doesn't load */ }
+            assertTrue(LocalRuntime.in(shared).models().found(Capability.CHAT, embedding).isPresent(), "found for chat");
+            String chat = gguf("chat.gguf", "general.architecture", "qwen3");
+            try { p.embed(chat, List.of("a brick kiln")); }
+            catch (RuntimeException | LinkageError notAModel) { /* a header alone doesn't load */ }
+            assertTrue(LocalRuntime.in(shared).models().found(Capability.EMBEDDING, chat).isPresent(), "found for embeddings");
+        }
+    }
+
+    /** A name that names nothing, and any call once it is closed, fail before anything is loaded. */
+    @Test void theServersCallsFailAsTheProvidersDoBeforeLoading() {
+        var p = provider();
+        assertThrows(org.liberationdata.fornax.UnknownModelException.class, () -> p.chatJson("no-such-model", "{}", null, new Stopper()));
+        assertThrows(org.liberationdata.fornax.ModelRefusedException.class, () -> p.chatJson("flux2-klein", "{}", null, new Stopper()));
+        p.close();
+        assertEquals("this Fornax is closed",
+                assertThrows(IllegalStateException.class, () -> p.chatJson("qwen3-4b", "{}", null, new Stopper())).getMessage());
+        assertEquals("this Fornax is closed",
+                assertThrows(IllegalStateException.class, () -> p.embed("qwen3-embedding-0.6b", List.of("a"))).getMessage());
     }
 
     /** It registers chat and embeddings with its runtime, for warm(): vision is a trait of chat, not a use. */
