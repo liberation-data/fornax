@@ -81,7 +81,8 @@ class FornaxTest {
             case "/v1/models/midstream", "/v1/models/badmid", "/v1/models/cut" ->
                     send(ex, 200, "{\"id\":\"" + path.substring(11) + "\",\"capabilities\":[\"chat\"]}");
             case "/v1/models/flux2-klein", "/v1/models/refused", "/v1/models/garbled-image", "/v1/models/url-image",
-                 "/v1/models/bad-base64" ->
+                 "/v1/models/bad-base64", "/v1/models/no-images", "/v1/models/not-an-object", "/v1/models/images-not-a-list",
+                 "/v1/models/short-images", "/v1/models/extra-images" ->
                     send(ex, 200, "{\"id\":\"" + path.substring(11) + "\",\"capabilities\":[\"image\",\"speech\"]}");
             case "/v1/models/kokoro" -> send(ex, 200, "{\"id\":\"kokoro\",\"capabilities\":[\"speech\"]}");
             case "/v1/models/broken" -> send(ex, 500, "oops");
@@ -103,9 +104,14 @@ class FornaxTest {
                 else if (body.contains("\"model\":\"garbled-image\"")) send(ex, 200, "{\"data\":[{\"b64_json\":\"aGVsbG8=\"}]}");
                 else if (body.contains("\"model\":\"url-image\"")) send(ex, 200, "{\"data\":[{\"url\":\"https://x/1.png\"}]}");
                 else if (body.contains("\"model\":\"bad-base64\"")) send(ex, 200, "{\"data\":[{\"b64_json\":\"not base64!\"}]}");
-                else {   // as Fornax4j Server answers: each image a PNG, b64_json, and the size asked for
-                    String png = java.util.Base64.getEncoder().encodeToString(png(32, 16));
-                    send(ex, 200, "{\"created\":1,\"data\":[{\"b64_json\":\"" + png + "\"},{\"b64_json\":\"" + png + "\"}],"
+                else if (body.contains("\"model\":\"no-images\"")) send(ex, 200, "{\"created\":1}");
+                else if (body.contains("\"model\":\"not-an-object\"")) send(ex, 200, "[]");
+                else {   // as Fornax4j Server answers: the n images asked for, each a PNG, b64_json (short or extra: one fewer or more)
+                    String png = "{\"b64_json\":\"" + java.util.Base64.getEncoder().encodeToString(png(32, 16)) + "\"}";
+                    if (body.contains("\"model\":\"images-not-a-list\"")) { send(ex, 200, "{\"data\":" + png + "}"); return; }
+                    int n = ((Number) Json.map(Json.parse(body)).get("n")).intValue();
+                    n += body.contains("\"model\":\"short-images\"") ? -1 : body.contains("\"model\":\"extra-images\"") ? 1 : 0;
+                    send(ex, 200, "{\"created\":1,\"data\":[" + String.join(",", java.util.Collections.nCopies(n, png)) + "],"
                             + "\"output_format\":\"png\",\"size\":\"32x16\"}");
                 }
             }
@@ -820,7 +826,7 @@ class FornaxTest {
     @Test
     void anAsyncImageIsTheSyncOne() throws Exception {
         try (Fornax fornax = remote()) {
-            var images = fornax.imageMaker("flux2-klein").generateAsync(ImageRequest.of("a kiln")).get(10, TimeUnit.SECONDS);
+            var images = fornax.imageMaker("flux2-klein").generateAsync(ImageRequest.of("a kiln").withN(2)).get(10, TimeUnit.SECONDS);
             assertEquals(2, images.size());
             var refused = assertThrows(ExecutionException.class,
                     () -> fornax.imageMaker("refused").generateAsync(ImageRequest.of("a kiln")).get(10, TimeUnit.SECONDS));
@@ -865,6 +871,28 @@ class FornaxTest {
         }
     }
 
+    /** A reply without the n images asked for isn't an answer: not a short or empty list, nor a surplus to pick from. */
+    @Test
+    void imagesOtherThanTheNAskedForAreTheServersFault() throws Exception {
+        try (Fornax fornax = remote()) {
+            for (String model : List.of("no-images", "not-an-object", "images-not-a-list")) {
+                var e = assertThrows(IllegalStateException.class, () -> fornax.imageMaker(model).generate("a kiln"), model);
+                assertTrue(e.getMessage().endsWith("answered with no images"), e.getMessage());
+            }
+            var shortOne = assertThrows(IllegalStateException.class,
+                    () -> fornax.imageMaker("short-images").generate(ImageRequest.of("a kiln").withN(3)));
+            assertTrue(shortOne.getMessage().endsWith("answered with 2 of the 3 images asked for"), shortOne.getMessage());
+            var extra = assertThrows(IllegalStateException.class,
+                    () -> fornax.imageMaker("extra-images").generate(ImageRequest.of("a kiln").withN(2)));
+            assertTrue(extra.getMessage().endsWith("answered with 3 images, not the 2 asked for"), extra.getMessage());
+            var async = assertThrows(ExecutionException.class, () -> fornax.imageMaker("short-images")
+                    .generateAsync(ImageRequest.of("a kiln").withN(2)).get(10, TimeUnit.SECONDS));
+            assertInstanceOf(IllegalStateException.class, async.getCause());
+            assertTrue(async.getCause().getMessage().endsWith("answered with 1 of the 2 images asked for"), async.getCause().getMessage());
+            assertEquals(3, fornax.imageMaker("flux2-klein").generate(ImageRequest.of("a kiln").withN(3)).size());
+        }
+    }
+
     @Test
     void speechThatIsntAWavIsTheServersFault() {
         try (Fornax fornax = remote()) {
@@ -884,6 +912,9 @@ class FornaxTest {
             fornax.speaker("kokoro").speak("Hi");
             assertEquals(Map.of("model", "kokoro", "input", "Hi", "response_format", "wav"), Json.parse(seen.get("/v1/audio/speech")),
                     "no voice or speed: the model's own");
+            fornax.speaker("kokoro").speak("Hi", "af_heart", -0f);
+            assertEquals(Map.of("model", "kokoro", "input", "Hi", "voice", "af_heart", "response_format", "wav"),
+                    Json.parse(seen.get("/v1/audio/speech")), "-0 is 0, the model's own pace, as Requests.speed has it");
         }
     }
 

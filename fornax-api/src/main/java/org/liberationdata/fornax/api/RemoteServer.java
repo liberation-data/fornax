@@ -353,13 +353,13 @@ final class RemoteServer {
 
         @Override public List<Image> generate(ImageRequest request) {
             need(Capability.IMAGE);
-            return images(json(post("images/generations", imageBody(Requests.image(request)))));
+            return images(json(post("images/generations", imageBody(Requests.image(request)))), request.n());
         }
 
         /** Hangs up when cancelled, but the server draws on: its reply isn't streamed ({@link #jsonAsync}). */
         @Override public CompletableFuture<List<Image>> generateAsync(ImageRequest request) {
             need(Capability.IMAGE);
-            return jsonAsync(post("images/generations", imageBody(Requests.image(request))), RemoteServer.this::images);
+            return jsonAsync(post("images/generations", imageBody(Requests.image(request))), r -> images(r, request.n()));
         }
 
         /** The request as {@code /v1/images/generations} takes it: what is left out the server chooses, as in-process. */
@@ -376,14 +376,21 @@ final class RemoteServer {
             return body;
         }
 
-        /** The server's WAV read as an in-process {@link Speaker}'s speech is ({@link Wav#speech}), 16-bit alike. */
+        /**
+         * The server's WAV read as an in-process {@link Speaker}'s speech is ({@link Wav#speech}), 16-bit alike. The body
+         * carries what {@link Requests} hands back, not the arguments, so that what is sent is what the in-process side
+         * uses: a check that one day changes a value changes it on both sides. A voice or speed left to the model (null,
+         * or a speed of 0, -0 included) is left out, for the server to choose, as in-process.
+         */
         @Override public Speech speak(String text, String voice, float speed) {
             need(Capability.SPEECH);
+            String checkedVoice = Requests.voice(voice);
+            float checkedSpeed = Requests.speed(speed);
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("model", id);
             body.put("input", Requests.speechText(text, "text"));
-            if (Requests.voice(voice) != null) body.put("voice", voice);
-            if (Requests.speed(speed) != 0) body.put("speed", speed);
+            if (checkedVoice != null) body.put("voice", checkedVoice);
+            if (checkedSpeed != 0) body.put("speed", checkedSpeed);
             body.put("response_format", "wav");
             byte[] wav = bytes(post("audio/speech", body));
             try { return Wav.speech(wav); }
@@ -393,11 +400,20 @@ final class RemoteServer {
         }
     }
 
-    /** {@code /v1/images/generations}' reply: each image's PNG, its size read from the PNG itself. */
-    List<Image> images(Object json) {
+    /**
+     * {@code /v1/images/generations}' reply: each image's PNG, its size read from the PNG itself. It must hold exactly the
+     * {@code n} images asked for, as in-process: a short or empty list would pass for an answer (and {@code getFirst()}
+     * would fail far from the cause), and a surplus isn't what was asked for, so rather than drop images a server should
+     * never have sent, both are the server's fault.
+     */
+    List<Image> images(Object json, int n) {
+        Map<String, Object> reply = Json.map(json);
+        List<Object> data = reply == null ? null : Json.list(reply.get("data"));
+        int count = data == null ? 0 : data.size();
+        if (count != n) throw new IllegalStateException(base + " answered with " + (count == 0 ? "no images"
+                : count < n ? count + " of the " + n + " images asked for" : count + " images, not the " + n + " asked for"));
         List<Image> out = new ArrayList<>();
-        List<Object> data = Json.list(Json.map(json).get("data"));
-        if (data != null) for (Object o : data) {
+        for (Object o : data) {
             Map<String, Object> image = Json.map(o);
             if (image == null || !(image.get("b64_json") instanceof String b64))
                 throw new IllegalStateException(base + " answered with an image that isn't b64_json");
