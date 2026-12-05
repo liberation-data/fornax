@@ -1,0 +1,554 @@
+package org.liberationdata.fornax.api;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.api.spi.LocalProvider;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.URLClassLoader;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** fornax-api against a stand-in Fornax4j Server (its routes' shapes), and with a stand-in local provider. */
+class FornaxTest {
+
+    HttpServer server;
+    URI url;
+    final Map<String, String> seen = new ConcurrentHashMap<>();   // path -> request body, and auth -> its header
+    final CountDownLatch slowArrived = new CountDownLatch(1), slowAborted = new CountDownLatch(1);
+
+    @BeforeEach
+    void start() throws IOException {
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", this::handle);
+        server.start();
+        url = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
+    }
+
+    @AfterEach
+    void stop() { server.stop(0); }
+
+    private void handle(HttpExchange ex) throws IOException {
+        String path = ex.getRequestURI().getPath();
+        byte[] in = ex.getRequestBody().readAllBytes();
+        seen.put(path, new String(in, StandardCharsets.ISO_8859_1));
+        String auth = ex.getRequestHeaders().getFirst("Authorization");
+        if (auth != null) seen.put("auth", auth);
+        if ("Bearer wrong".equals(auth)) { send(ex, 401, "{\"error\":{\"message\":\"no such key\",\"type\":\"invalid_request_error\"}}"); return; }
+        switch (path) {
+            case "/v1/models" -> send(ex, 200, "{\"object\":\"list\",\"data\":[" + CHAT + "," + EMBED + "," + WHISPER + ","
+                    + "{\"id\":\"future\",\"capabilities\":[\"telepathy\"]}]}");
+            case "/v1/models/qwen3-4b" -> send(ex, 200, CHAT);
+            case "/v1/models/qwen3-embedding-0.6b" -> send(ex, 200, EMBED);
+            case "/v1/models/whisper-base.en" -> send(ex, 200, WHISPER);
+            case "/v1/models/org/name:TAG" -> send(ex, 200, "{\"id\":\"org/name:TAG\",\"capabilities\":[\"chat\"]}");
+            case "/v1/models/gone" -> send(ex, 200, "{\"id\":\"gone\",\"capabilities\":[\"chat\"]}");
+            case "/v1/models/slow" ->send(ex, 200, "{\"id\":\"slow\",\"capabilities\":[\"chat\"]}");
+            case "/v1/models/broken" -> send(ex, 500, "oops");
+            case "/v1/models/garbled" -> send(ex, 200, "<html>");
+            case "/v1/chat/completions" -> {
+                if (seen.get(path).contains("\"model\":\"slow\"")) slow(ex);
+                else if (seen.get(path).contains("\"model\":\"gone\"")) send(ex, 404, "{\"error\":{\"message\":\"no model gone here\"}}");
+                else send(ex, 200, "{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Rayleigh \\u00e9\"},"
+                    + "\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3}}");
+            }
+            case "/v1/embeddings" -> send(ex, 200, "{\"data\":[{\"index\":1,\"embedding\":[0,1]},{\"index\":0,\"embedding\":[1,0.5]}],"
+                    + "\"usage\":{\"prompt_tokens\":4}}");
+            case "/v1/audio/transcriptions" -> send(ex, 200, "{\"task\":\"transcribe\",\"text\":\" hello \",\"language\":\"english\"}");
+            default -> send(ex, 404, "{\"error\":{\"message\":\"no model nope here (GET /v1/models lists them)\",\"code\":\"model_not_found\"}}");
+        }
+    }
+
+    /** An answer that never comes: it writes until the client hangs up, as the server's generation stops then. */
+    private void slow(HttpExchange ex) throws IOException {
+        slowArrived.countDown();
+        ex.sendResponseHeaders(200, 0);
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        try (var out = ex.getResponseBody()) {
+            while (System.nanoTime() < until) {
+                out.write(' ');
+                out.flush();
+                Thread.sleep(20);
+            }
+        } catch (IOException hungUp) {
+            slowAborted.countDown();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    static final String CHAT = "{\"id\":\"qwen3-4b\",\"object\":\"model\",\"capabilities\":[\"chat\"]}";
+    static final String EMBED = "{\"id\":\"qwen3-embedding-0.6b\",\"capabilities\":[\"embedding\"]}";
+    static final String WHISPER = "{\"id\":\"whisper-base.en\",\"capabilities\":[\"transcription\"]}";
+
+    private static void send(HttpExchange ex, int status, String body) throws IOException {
+        byte[] b = body.getBytes(StandardCharsets.UTF_8);
+        ex.getResponseHeaders().set("Content-Type", "application/json");
+        ex.sendResponseHeaders(status, b.length);
+        try (var out = ex.getResponseBody()) { out.write(b); }
+    }
+
+    private Fornax remote() { return Fornax.open(FornaxConfig.builder().server(url, "k1").build()); }
+
+    @Test
+    void chatsOnAServer() throws Exception {
+        try (Fornax fornax = remote()) {
+            Chat chat = fornax.chat("qwen3-4b");
+            Reply r = chat.chat(List.of(Message.system("Be brief."), Message.user("Why is the sky blue?")));
+            assertEquals(new Reply("Rayleigh \u00e9", "stop", 12, 3), r);
+            assertEquals(r, chat.chatAsync(List.of(Message.user("again"))).get(10, TimeUnit.SECONDS));
+            var body = Json.map(Json.parse(seen.get("/v1/chat/completions")));
+            assertEquals("qwen3-4b", body.get("model"));
+            assertEquals(Map.of("role", "user", "content", "again"), Json.list(body.get("messages")).getFirst());
+            assertEquals("Bearer k1", seen.get("auth"));
+        }
+    }
+
+    @Test
+    void cancellingAChatHangsUpOnTheServer() throws Exception {
+        try (Fornax fornax = remote()) {
+            var answer = fornax.chat("slow").chatAsync(List.of(Message.user("take your time")));
+            assertTrue(slowArrived.await(10, TimeUnit.SECONDS));
+            assertTrue(answer.cancel(true));
+            assertTrue(answer.isCancelled());
+            assertThrows(CancellationException.class, answer::join);
+            assertTrue(slowAborted.await(10, TimeUnit.SECONDS), "the request went on after the future was cancelled");
+        }
+    }
+
+    @Test
+    void opensAModelWhoseNameHasSlashesAndColons() {
+        try (Fornax fornax = remote()) {
+            assertEquals(Set.of(Capability.CHAT), fornax.open("org/name:TAG").capabilities());
+        }
+    }
+
+    @Test
+    void aClosedFornaxsServerModelsRefuseCalls() {
+        Fornax fornax = remote();
+        Chat chat = fornax.chat("qwen3-4b");
+        fornax.close();
+        var e = assertThrows(IllegalStateException.class, () -> chat.chat(List.of(Message.user("hi"))));
+        assertEquals("this Fornax is closed", e.getMessage());
+        assertThrows(IllegalStateException.class, () -> chat.chatAsync(List.of(Message.user("hi"))));
+        assertFalse(seen.containsKey("/v1/chat/completions"));
+    }
+
+    @Test
+    void closingCutsOffACallUnderWay() throws Exception {
+        Fornax fornax = remote();
+        var answer = fornax.chat("slow").chatAsync(List.of(Message.user("take your time")));
+        assertTrue(slowArrived.await(10, TimeUnit.SECONDS));
+        fornax.close();
+        var e = assertThrows(ExecutionException.class, () -> answer.get(10, TimeUnit.SECONDS));
+        assertInstanceOf(IllegalStateException.class, e.getCause());
+        assertEquals("this Fornax is closed", e.getCause().getMessage());
+        assertTrue(slowAborted.await(10, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void embedsOnAServerInTheTextsOrder() {
+        try (Fornax fornax = remote()) {
+            Embeddings e = fornax.embedder("qwen3-embedding-0.6b").embed(List.of("kilns", "glazes"));
+            assertArrayEquals(new float[] {1, 0.5f}, e.vectors()[0]);
+            assertArrayEquals(new float[] {0, 1}, e.vectors()[1]);
+            assertEquals(4, e.tokens());
+        }
+    }
+
+    @Test
+    void transcribesOnAServerAsAWav() {
+        try (Fornax fornax = remote()) {
+            var t = fornax.transcriber("whisper-base.en").transcribe(new float[] {0, 0.5f, -1}, 16000, "en");
+            assertEquals(new Transcription("hello", "en"), t);
+            String body = seen.get("/v1/audio/transcriptions");
+            assertTrue(body.contains("name=\"model\"\r\n\r\nwhisper-base.en\r\n"), body);
+            assertTrue(body.contains("name=\"language\"\r\n\r\nen\r\n"), body);
+            assertTrue(body.contains("RIFF"), body);
+        }
+    }
+
+    @Test
+    void aModelWithoutTheTraitIsRefusedBeforeAnyCall() {
+        try (Fornax fornax = remote()) {
+            var e = assertThrows(UnsupportedCapabilityException.class, () -> fornax.chat("qwen3-embedding-0.6b"));
+            assertEquals("qwen3-embedding-0.6b has no CHAT; it has EMBEDDING", e.getMessage());
+            assertEquals(Capability.CHAT, e.asked());
+            assertEquals(Set.of(Capability.EMBEDDING), e.has());
+            Model m = fornax.open("qwen3-embedding-0.6b");
+            assertTrue(m.is(Embedder.class));
+            assertFalse(m.is(Transcriber.class));
+            assertFalse(seen.containsKey("/v1/chat/completions"));
+        }
+    }
+
+    @Test
+    void aServerErrorIsTheLocalException() {
+        try (Fornax fornax = remote()) {
+            var e = assertThrows(IllegalArgumentException.class, () -> fornax.open("nope"));
+            assertEquals("no model nope here (GET /v1/models lists them)", e.getMessage());
+        }
+        try (Fornax fornax = Fornax.open(FornaxConfig.builder().server(url, "wrong").build())) {
+            var e = assertThrows(IllegalStateException.class, () -> fornax.open("qwen3-4b"));
+            assertTrue(e.getMessage().contains("no such key") && e.getMessage().contains("fornax.api.key")
+                    && e.getMessage().contains("fornax.model.<id>.api.key"), e.getMessage());
+        }
+    }
+
+    @Test
+    void anUnreachableServerSaysWhichOne() {
+        server.stop(0);
+        try (Fornax fornax = remote()) {
+            var e = assertThrows(UncheckedIOException.class, () -> fornax.open("qwen3-4b"));
+            assertTrue(e.getMessage().contains(url + "/v1"), e.getMessage());
+        }
+    }
+
+    @Test
+    void listsByTraitAndLeavesOutTraitsItDoesntKnow() {
+        try (Fornax fornax = remote()) {
+            assertEquals(List.of("qwen3-4b"), fornax.models(Capability.CHAT).stream().map(ModelInfo::id).toList());
+            assertEquals(4, fornax.models().size());
+            assertEquals(Set.of(), fornax.models().getLast().capabilities());
+        }
+    }
+
+    @Test
+    void runsInProcessThroughALocalProvider() {
+        int before = FakeProvider.closed.get();
+        try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
+            assertEquals("hi", fornax.chat("echo").chat(List.of(Message.user("hi"))).text());
+            assertEquals(List.of(new ModelInfo("echo", Set.of(Capability.CHAT))), fornax.models(Capability.CHAT));
+            var e = assertThrows(IllegalStateException.class, () -> fornax.embedder("echo"));
+            assertEquals("No local provider for EMBEDDING: add org.fornax4j:fornax-llama, or set fornax.server to use a Fornax4j Server",
+                    e.getMessage());
+            assertThrows(IllegalArgumentException.class, () -> fornax.open("nope"));
+            var u = assertThrows(UnsupportedCapabilityException.class, () -> fornax.open("echo").as(Embedder.class));
+            assertEquals("echo has no EMBEDDING; it has CHAT", u.getMessage());
+        }
+        assertEquals(before + 1, FakeProvider.closed.get());
+    }
+
+    @Test
+    void withNoEngineHereSaysWhatToAdd() throws Exception {
+        Thread t = Thread.currentThread();
+        ClassLoader old = t.getContextClassLoader();
+        try (var empty = new URLClassLoader(new java.net.URL[0], null)) {
+            t.setContextClassLoader(empty);
+            try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
+                var e = assertThrows(IllegalStateException.class, () -> fornax.open("echo"));
+                assertTrue(e.getMessage().startsWith("No engine here to run a model in-process: add the engine's module"), e.getMessage());
+                var c = assertThrows(IllegalStateException.class, () -> fornax.transcriber("whisper-base.en"));
+                assertTrue(c.getMessage().startsWith("No local provider for TRANSCRIPTION: add org.fornax4j:fornax-whisper"), c.getMessage());
+            }
+        } finally { t.setContextClassLoader(old); }
+    }
+
+    @Test
+    void aPerModelSettingOverridesTheDefault() {
+        var config = FornaxConfig.builder().server(url).local("echo").build();
+        try (Fornax fornax = Fornax.open(config)) {
+            assertEquals("ok", fornax.chat("echo").chat(List.of(Message.user("ok"))).text());   // in-process
+            assertEquals(Set.of(Capability.CHAT), fornax.open("qwen3-4b").capabilities());     // on the server
+        }
+    }
+
+    @Test
+    void readsSettingsByPropertyThenEnvironmentName() {
+        Map<String, String> s = Map.of("FORNAX_SERVER", "https://gpu-box:8080", "FORNAX_MODEL_QWEN3_4B_SERVER", "local",
+                "fornax.model.flux2-klein.server", "https://render-box", "FORNAX_MODEL_FLUX2_KLEIN_API_KEY", "render-key",
+                "fornax.model.sam.server", "https://seg-box", "FORNAX_API_KEY", " secret ");
+        var config = FornaxConfig.fromSettings(s::get);
+        assertEquals(URI.create("https://gpu-box:8080"), config.serverFor("whisper-base.en"));
+        assertEquals("secret", config.target("whisper-base.en").key());
+        assertNull(config.serverFor("qwen3-4b"));
+        assertNull(config.target("qwen3-4b").key());
+        assertEquals(URI.create("https://render-box"), config.serverFor("flux2-klein"));
+        assertEquals("render-key", config.target("flux2-klein").key());
+        assertNull(config.target("sam").key(), "a model's own server gets its own key or none, never the default's");
+        assertFalse(config.toString().contains("secret"), config.toString());
+        assertFalse(config.target("flux2-klein").toString().contains("render-key"));
+        assertNull(FornaxConfig.fromSettings(k -> null).server());
+        var e = assertThrows(IllegalArgumentException.class, () -> FornaxConfig.fromSettings(Map.of("fornax.server", "gpu-box:8080")::get));
+        assertEquals("fornax.server must be local or an http(s) URL, not gpu-box:8080", e.getMessage());
+    }
+
+    @Test
+    void aServersKeyGoesToThatServerAlone() throws IOException {
+        HttpServer b = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        Map<String, String> bSaw = new ConcurrentHashMap<>();
+        b.createContext("/", ex -> {
+            ex.getRequestBody().readAllBytes();
+            bSaw.put("auth", String.valueOf(ex.getRequestHeaders().getFirst("Authorization")));
+            send(ex, 200, CHAT.replace("qwen3-4b", "on-b"));
+        });
+        b.start();
+        try {
+            URI bUrl = URI.create("http://127.0.0.1:" + b.getAddress().getPort());
+            var config = FornaxConfig.builder().server(url, "a-key").model("on-b", bUrl).model("keyed", bUrl, "b-key").build();
+            try (Fornax fornax = Fornax.open(config)) {
+                fornax.open("on-b");
+                assertEquals("null", bSaw.get("auth"), "B was sent A's key");
+                fornax.open("keyed");
+                assertEquals("Bearer b-key", bSaw.get("auth"));
+                fornax.open("qwen3-4b");
+                assertEquals("Bearer a-key", seen.get("auth"));
+            }
+        } finally { b.stop(0); }
+    }
+
+    @Test
+    void aKeyIsNeverSentInTheClear() {
+        var e = assertThrows(IllegalArgumentException.class, () -> FornaxConfig.builder().server(URI.create("http://gpu-box:8080"), "k"));
+        assertEquals("a key would go in the clear to http://gpu-box:8080: use https, or http on this machine (localhost, 127.0.0.1, ::1)",
+                e.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> FornaxConfig.builder().model("m", URI.create("http://10.0.0.2"), "k"));
+        var s = assertThrows(IllegalArgumentException.class, () -> FornaxConfig.fromSettings(
+                Map.of("fornax.server", "http://gpu-box", "fornax.api.key", "k")::get));
+        assertTrue(s.getMessage().startsWith("fornax.api.key: a key would go in the clear"), s.getMessage());
+        var m = Map.of("fornax.model.x.server", "http://gpu-box", "fornax.model.x.api.key", "k");
+        var config = FornaxConfig.fromSettings(m::get);
+        assertThrows(IllegalArgumentException.class, () -> config.serverFor("x"));
+        for (String ok : List.of("https://gpu-box", "http://localhost:8080", "http://127.0.0.1", "http://[::1]:8080"))
+            assertEquals(URI.create(ok), FornaxConfig.builder().server(URI.create(ok), "k").build().server());
+        for (String bad : List.of("http://127.0.0.1.evil.com", "http://127.evil.com:8080", "http://localhost.evil.com", "http://127x"))
+            assertThrows(IllegalArgumentException.class, () -> FornaxConfig.builder().server(URI.create(bad), "k"), bad);
+        assertEquals(URI.create("http://LOCALHOST:8080"), FornaxConfig.builder().server(URI.create("http://LOCALHOST:8080"), "k").build().server());
+        assertNull(FornaxConfig.fromSettings(Map.of("fornax.api.key", "k")::get).fallback().key(), "a key for no server goes nowhere");
+    }
+
+    @Test
+    void aTraitNoPublishedModuleRunsSaysSo() {
+        assertNull(Capability.DETECTION.module());
+        assertEquals("DETECTION isn't available in-process yet: set fornax.server to use a Fornax4j Server that has it",
+                Fornax.noProvider(Capability.DETECTION).getMessage());
+        try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
+            assertFalse(fornax.open("echo").is(String.class), "a check is false for a class that isn't a capability");
+        }
+    }
+
+    @Test
+    void readsSystemPropertiesByDefault() {
+        System.setProperty("fornax.server", "http://gpu-box:8080");
+        System.setProperty("fornax.model.echo.server", "local");
+        try {
+            var config = FornaxConfig.fromEnvironment();
+            assertEquals(URI.create("http://gpu-box:8080"), config.serverFor("qwen3-4b"));
+            assertNull(config.serverFor("echo"));
+        } finally {
+            System.clearProperty("fornax.server");
+            System.clearProperty("fornax.model.echo.server");
+        }
+    }
+
+    @Test
+    void aBuiltConfigTakesLocalAsAServer() {
+        var config = FornaxConfig.builder().server(url).model("echo", URI.create("local"))
+                .model("qwen3-4b", URI.create("https://other-box"), " ").build();
+        assertNull(config.serverFor("echo"));
+        assertEquals(URI.create("https://other-box"), config.serverFor("qwen3-4b"));
+        assertNull(config.target("qwen3-4b").key());
+        assertEquals(url, config.serverFor("whisper-base.en"));
+        var e = assertThrows(IllegalArgumentException.class,
+                () -> FornaxConfig.fromSettings(Map.of("fornax.server", "http://a b")::get));
+        assertEquals("fornax.server must be local or an http(s) URL, not http://a b", e.getMessage());
+    }
+
+    @Test
+    void aServerUrlEndingInV1IsTakenAsIs() {
+        assertEquals(URI.create(url + "/v1"), new RemoteServer(URI.create(url + "/v1/"), null).base());
+        try (Fornax fornax = Fornax.open(FornaxConfig.builder().server(URI.create(url + "/v1/")).build())) {
+            assertEquals(Set.of(Capability.CHAT), fornax.open("qwen3-4b").capabilities());
+        }
+    }
+
+    @Test
+    void aServerThatFailsOrAnswersWithoutJsonIsAnIllegalState() {
+        try (Fornax fornax = remote()) {
+            var e = assertThrows(IllegalStateException.class, () -> fornax.open("broken"));
+            assertEquals(url + "/v1: HTTP 500", e.getMessage());
+            var g = assertThrows(IllegalStateException.class, () -> fornax.open("garbled"));
+            assertTrue(g.getMessage().contains("isn't JSON"), g.getMessage());
+        }
+    }
+
+    @Test
+    void aServerLostAfterOpeningFailsCallsAsUnreachable() {
+        try (Fornax fornax = remote()) {
+            Chat chat = fornax.chat("qwen3-4b");
+            server.stop(0);
+            var e = assertThrows(UncheckedIOException.class, () -> chat.chat(List.of(Message.user("hi"))));
+            assertTrue(e.getMessage().startsWith("can't connect to " + url + "/v1"), e.getMessage());
+            var a = assertThrows(ExecutionException.class,
+                    () -> chat.chatAsync(List.of(Message.user("hi"))).get(10, TimeUnit.SECONDS));
+            assertInstanceOf(UncheckedIOException.class, a.getCause());
+        }
+    }
+
+    @Test
+    void aServerErrorFailsAnAsyncChatWithTheLocalException() {
+        try (Fornax fornax = remote()) {
+            var e = assertThrows(ExecutionException.class,
+                    () -> fornax.chat("gone").chatAsync(List.of(Message.user("hi"))).get(10, TimeUnit.SECONDS));
+            assertInstanceOf(IllegalArgumentException.class, e.getCause());
+            assertEquals("no model gone here", e.getCause().getMessage());
+        }
+    }
+
+    @Test
+    void anInterruptedCallIsCancelledAndKeepsTheInterrupt() {
+        try (Fornax fornax = remote()) {
+            Chat chat = fornax.chat("slow");
+            Thread.currentThread().interrupt();
+            try {
+                assertThrows(CancellationException.class, () -> chat.chat(List.of(Message.user("take your time"))));
+                assertTrue(Thread.currentThread().isInterrupted());
+            } finally { Thread.interrupted(); }
+        }
+    }
+
+    @Test
+    void emptyInputIsRefusedBeforeAnyCall() {
+        try (Fornax fornax = remote()) {
+            assertThrows(IllegalArgumentException.class, () -> fornax.chat("qwen3-4b").chat(List.of()));
+            assertThrows(IllegalArgumentException.class, () -> fornax.embedder("qwen3-embedding-0.6b").embed(List.of()));
+            Transcriber t = fornax.transcriber("whisper-base.en");
+            assertThrows(IllegalArgumentException.class, () -> t.transcribe(new float[0], 16000));
+            var e = assertThrows(IllegalArgumentException.class, () -> t.transcribe(new float[] {0}, 0));
+            assertEquals("sampleRate must be positive, not 0", e.getMessage());
+            assertFalse(seen.keySet().stream().anyMatch(p -> !p.startsWith("/v1/models") && !p.equals("auth")),
+                    seen.keySet().toString());
+        }
+    }
+
+    @Test
+    void transcribingWithNoLanguageLeavesItToTheServer() {
+        try (Fornax fornax = remote()) {
+            var t = fornax.transcriber("whisper-base.en").transcribe(new float[] {0}, 16000);
+            assertEquals(new Transcription("hello", "en"), t);
+            assertFalse(seen.get("/v1/audio/transcriptions").contains("name=\"language\""));
+        }
+    }
+
+    @Test
+    void aModelWithNoTraitsSaysSo() {
+        var e = new UnsupportedCapabilityException("m", Capability.CHAT, Set.of());
+        assertEquals("m has no CHAT; it has none", e.getMessage());
+    }
+
+    @Test
+    void namesTheTraitsAModelHasInTheirOrder() {
+        var e = new UnsupportedCapabilityException("m", Capability.CHAT,
+                new LinkedHashSet<>(List.of(Capability.EMBEDDING, Capability.VISION)));
+        assertEquals("m has no CHAT; it has VISION, EMBEDDING", e.getMessage());
+    }
+
+    @Test
+    void aFactoryThatFailsLeavesNoProviderOpen(@TempDir Path dir) throws Exception {
+        Path services = dir.resolve("META-INF/services/" + LocalProvider.Factory.class.getName());
+        Files.createDirectories(services.getParent());
+        Files.writeString(services, FakeProvider.Failing.class.getName() + "\n");   // after the test's own Factory
+        Thread t = Thread.currentThread();
+        ClassLoader old = t.getContextClassLoader();
+        int before = FakeProvider.closed.get();
+        try (var loader = new URLClassLoader(new java.net.URL[] {dir.toUri().toURL()}, old)) {
+            t.setContextClassLoader(loader);
+            try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
+                var e = assertThrows(IllegalStateException.class, () -> fornax.open("echo"));
+                assertEquals("can't start", e.getMessage());
+                assertEquals(before + 1, FakeProvider.closed.get());
+            }
+            assertEquals(before + 1, FakeProvider.closed.get());
+        } finally { t.setContextClassLoader(old); }
+    }
+
+    @Test
+    void closingGoesOnPastAProviderThatFailsToClose() {
+        var config = FornaxConfig.builder().server(url).local("echo").build();
+        Fornax fornax = Fornax.open(config);
+        fornax.chat("echo");
+        Chat remoteChat = fornax.chat("qwen3-4b");
+        var failure = new IllegalStateException("can't unload");
+        FakeProvider.closeFails = failure;
+        try {
+            assertSame(failure, assertThrows(IllegalStateException.class, fornax::close));
+        } finally { FakeProvider.closeFails = null; }
+        var e = assertThrows(IllegalStateException.class, () -> remoteChat.chat(List.of(Message.user("hi"))));
+        assertEquals("this Fornax is closed", e.getMessage());
+    }
+
+    @Test
+    void aClosedFornaxRefusesNewModels() {
+        Fornax fornax = remote();
+        fornax.close();
+        fornax.close();
+        assertThrows(IllegalStateException.class, () -> fornax.open("qwen3-4b"));
+    }
+
+    @Test
+    void capabilityInterfacesMapToTraits() {
+        assertEquals(Capability.CHAT, Capability.of(Chat.class));
+        assertEquals(Embedder.class, Capability.EMBEDDING.api());
+        assertThrows(IllegalArgumentException.class, () -> Capability.of(String.class));
+        assertNull(Capability.fromWire("telepathy"));
+        assertEquals(Capability.AUDIO_INPUT, Capability.fromWire("audio_input"));
+    }
+
+    @Test
+    void givesTheServersLanguageNamesAsCodes() {
+        assertEquals("fr", RemoteServer.languageCode("French"));
+        assertEquals("jw", RemoteServer.languageCode("javanese"));   // whisper's, not Java's jv
+        assertEquals("yue", RemoteServer.languageCode("cantonese"));
+        assertEquals("yi", RemoteServer.languageCode("yiddish"));    // not ji, the old code Java also lists
+        assertEquals("he", RemoteServer.languageCode("hebrew"));
+        assertEquals("id", RemoteServer.languageCode("indonesian"));
+        assertEquals("xx", RemoteServer.languageCode("xx"));         // a code the server didn't know a name for
+    }
+
+    @Test
+    void writesAMono16BitWav() {
+        byte[] wav = RemoteServer.wav(new float[] {0, 1, -1, 2}, 22050);
+        var b = ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN);
+        assertEquals(44 + 8, wav.length);
+        assertEquals(22050, b.getInt(24));
+        assertEquals(16, b.getShort(34));
+        assertEquals(32767, b.getShort(46));
+        assertEquals(-32767, b.getShort(48));
+        assertEquals(32767, b.getShort(50));   // clipped
+    }
+
+    @Test
+    void jsonRoundTrips() {
+        Object v = Json.parse(" {\"a\":[1,2.5,true,null,\"x\\n\\u00e9\"],\"b\":{}} ");
+        assertEquals("{\"a\":[1,2.5,true,null,\"x\\n\u00e9\"],\"b\":{}}", Json.write(v));
+        assertThrows(IllegalArgumentException.class, () -> Json.parse("{\"a\":1} x"));
+        assertThrows(IllegalArgumentException.class, () -> Json.parse("[".repeat(200)));
+    }
+
+    @Test
+    void messagesTakeOnlyKnownRoles() {
+        assertThrows(IllegalArgumentException.class, () -> new Message("tool", "x"));
+        assertEquals("user", Message.user("x").role());
+    }
+}

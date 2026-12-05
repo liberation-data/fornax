@@ -1,0 +1,193 @@
+package org.liberationdata.fornax.api;
+
+import java.net.URI;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.function.UnaryOperator;
+
+/**
+ * Where each model runs: in-process (local) or on a Fornax4j Server, by default for every model and per model, and the
+ * key to give each server. Read from system properties, then the environment ({@link #fromEnvironment()}), or built:
+ *
+ * <pre>{@code
+ * fornax.server=https://gpu-box:8080              # FORNAX_SERVER: every model on this server...
+ * fornax.api.key=...                              # FORNAX_API_KEY: ...with this key
+ * fornax.model.qwen3-4b.server=local              # FORNAX_MODEL_QWEN3_4B_SERVER: this one in-process
+ * fornax.model.flux2-klein.server=https://render  # this one on another server...
+ * fornax.model.flux2-klein.api.key=...            # FORNAX_MODEL_FLUX2_KLEIN_API_KEY: ...with that server's own key
+ * }</pre>
+ *
+ * A server is {@code local} or an http(s) URL; the default with none set is local. A key goes only to the server it is
+ * set with: the default server's to the default server, and a model's own server gets the model's own key or none. A
+ * key is never sent in the clear: with one, a server must be https, or http on this machine (localhost, 127.x, ::1).
+ */
+public final class FornaxConfig {
+
+    /** In {@link #models}, a model run in-process whatever the default (Map.copyOf takes no nulls). */
+    private static final URI LOCAL = URI.create("fornax:local");
+
+    /** Where a model runs: a server (null for in-process) and the key for that server alone, or null. */
+    record Target(URI server, String key) {
+        Target {
+            if (key != null) checkKeyCanGoTo(server);
+        }
+
+        @Override public String toString() { return describe(this); }   // never the key
+    }
+
+    /** Where a model runs that no setting of its own places. */
+    Target fallback() { return fallback; }
+
+    private final Target fallback;
+    private final Map<String, Target> models;
+    private final UnaryOperator<String> settings;
+
+    private FornaxConfig(Target fallback, Map<String, Target> models, UnaryOperator<String> settings) {
+        this.fallback = fallback;
+        this.models = Map.copyOf(models);
+        this.settings = settings;
+    }
+
+    /** Everything in-process. */
+    public static FornaxConfig local() { return builder().build(); }
+
+    /**
+     * From system properties, then environment variables: {@code fornax.server} and {@code fornax.api.key} read now,
+     * a model's own {@code fornax.model.<id>.server} when it is opened.
+     */
+    public static FornaxConfig fromEnvironment() { return fromSettings(FornaxConfig::systemSetting); }
+
+    /**
+     * From {@code settings}, which gives a property's value by its name ({@code fornax.server}) or null; what it lacks
+     * is looked for under the environment variable's name ({@code FORNAX_SERVER}). For tests and other sources.
+     */
+    public static FornaxConfig fromSettings(UnaryOperator<String> settings) {
+        UnaryOperator<String> both = name -> {
+            String v = settings.apply(name);
+            return v != null && !v.isBlank() ? v.strip() : blankToNull(settings.apply(envName(name)));
+        };
+        return new FornaxConfig(target(both, "fornax.server", "fornax.api.key"), Map.of(), both);
+    }
+
+    private static String systemSetting(String name) {
+        return name.startsWith("FORNAX_") ? System.getenv(name) : System.getProperty(name);
+    }
+
+    private static String blankToNull(String s) { return s == null || s.isBlank() ? null : s.strip(); }
+
+    /** {@code fornax.model.qwen3-4b.server} -> {@code FORNAX_MODEL_QWEN3_4B_SERVER}. */
+    static String envName(String property) {
+        return property.toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9]", "_");
+    }
+
+    /** The server a setting names and the key its own key setting gives, read from {@code settings}. */
+    private static Target target(UnaryOperator<String> settings, String server, String key) {
+        URI where = where(settings.apply(server), server);
+        String k = where == null ? null : settings.apply(key);   // a key for no server goes nowhere
+        try { return new Target(where, k); }
+        catch (IllegalArgumentException e) { throw new IllegalArgumentException(key + ": " + e.getMessage()); }
+    }
+
+    /**
+     * A bearer key is a password: it goes over https, or over plain http only to this machine, where nothing on the
+     * network can read it.
+     */
+    static void checkKeyCanGoTo(URI server) {
+        if (server == null || "https".equalsIgnoreCase(server.getScheme()) || loopback(server.getHost())) return;
+        throw new IllegalArgumentException("a key would go in the clear to " + server + ": use https, or http on this machine "
+                + "(localhost, 127.0.0.1, ::1)");
+    }
+
+    private static boolean loopback(String host) {
+        String h = host.toLowerCase(Locale.ROOT);
+        return h.equals("localhost") || h.matches("127(\\.\\d{1,3}){3}") || h.equals("[::1]");   // not 127.0.0.1.evil.com
+    }
+
+    /** null for local, else the server's URL. */
+    private static URI where(String value, String setting) {
+        if (value == null || value.equalsIgnoreCase("local")) return null;
+        URI u;
+        try { u = URI.create(value); }
+        catch (IllegalArgumentException e) { throw new IllegalArgumentException(setting + " must be local or an http(s) URL, not " + value); }
+        if (!"http".equalsIgnoreCase(u.getScheme()) && !"https".equalsIgnoreCase(u.getScheme()) || u.getHost() == null)
+            throw new IllegalArgumentException(setting + " must be local or an http(s) URL, not " + value);
+        return u;
+    }
+
+    /** Where {@code model} runs, and with which key. */
+    Target target(String model) {
+        Target set = models.get(model);
+        if (set != null) return set.server() == LOCAL ? new Target(null, null) : set;
+        if (settings != null) {
+            String prefix = "fornax.model." + model;
+            if (settings.apply(prefix + ".server") != null) return target(settings, prefix + ".server", prefix + ".api.key");
+        }
+        return fallback;
+    }
+
+    /** The server {@code model} runs on, or null to run it in-process. */
+    public URI serverFor(String model) { return target(model).server(); }
+
+    /** The default server, or null for in-process. */
+    public URI server() { return fallback.server(); }
+
+    @Override public String toString() {   // never a key
+        StringBuilder b = new StringBuilder("FornaxConfig[server=").append(describe(fallback)).append(", models={");
+        models.forEach((m, t) -> b.append(b.charAt(b.length() - 1) == '{' ? "" : ", ").append(m).append('=').append(describe(t)));
+        return b.append("}]").toString();
+    }
+
+    private static String describe(Target t) {
+        if (t.server() == null || t.server() == LOCAL) return "local";
+        return t.server() + (t.key() == null ? "" : " (with a key)");
+    }
+
+    /** To set where models run in code rather than through properties or the environment. */
+    public static Builder builder() { return new Builder(); }
+
+    /** Builds a {@link FornaxConfig}; with nothing set, everything runs in-process. */
+    public static final class Builder {
+        private Target server = new Target(null, null);
+        private final Map<String, Target> models = new HashMap<>();
+
+        private Builder() {}
+
+        /** Every model on this server, unless {@link #model} says otherwise, with no key. */
+        public Builder server(URI server) { return server(server, null); }
+
+        /**
+         * Every model on this server, unless {@link #model} says otherwise, giving it {@code apiKey} (what its
+         * {@code --api-key} asks for; null or blank for none) and no other server.
+         *
+         * @throws IllegalArgumentException for a key that would go in the clear (plain http to another machine)
+         */
+        public Builder server(URI server, String apiKey) {
+            this.server = new Target(where(Objects.requireNonNull(server, "server").toString(), "server"), blankToNull(apiKey));
+            return this;
+        }
+
+        /** {@code model} on this server with no key, or in-process for {@code local} (as {@link #local}). */
+        public Builder model(String model, URI server) { return model(model, server, null); }
+
+        /**
+         * {@code model} on this server, giving it {@code apiKey} (null or blank for none); the default server's key
+         * never goes to it.
+         */
+        public Builder model(String model, URI server, String apiKey) {
+            URI where = where(Objects.requireNonNull(server, "server").toString(), "server");
+            models.put(Objects.requireNonNull(model, "model"), where == null ? new Target(LOCAL, null) : new Target(where, blankToNull(apiKey)));
+            return this;
+        }
+
+        /** {@code model} in-process, whatever the default. */
+        public Builder local(String model) {
+            models.put(Objects.requireNonNull(model, "model"), new Target(LOCAL, null));
+            return this;
+        }
+
+        /** The config, which later changes to this builder leave as it is. */
+        public FornaxConfig build() { return new FornaxConfig(server, models, null); }
+    }
+}
