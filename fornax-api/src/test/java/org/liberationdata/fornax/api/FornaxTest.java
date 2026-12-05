@@ -1,5 +1,7 @@
 package org.liberationdata.fornax.api;
 
+import org.liberationdata.fornax.api.internal.Json;
+
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;

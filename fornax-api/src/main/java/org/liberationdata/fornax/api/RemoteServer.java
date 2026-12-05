@@ -1,5 +1,7 @@
 package org.liberationdata.fornax.api;
 
+import org.liberationdata.fornax.api.internal.Json;
+
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;

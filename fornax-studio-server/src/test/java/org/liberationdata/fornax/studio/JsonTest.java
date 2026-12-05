@@ -44,6 +44,6 @@ class JsonTest {
     }
 
     @Test void writesRawJsonAsItIs() {
-        assertEquals("{\"r\":{\"x\":1}}", Json.write(Json.obj("r", new Json.Raw("{\"x\":1}"))));
+        assertEquals("{\"r\":{\"x\":1}}", Json.write(Json.obj("r", Json.raw("{\"x\":1}"))));
     }
 }
