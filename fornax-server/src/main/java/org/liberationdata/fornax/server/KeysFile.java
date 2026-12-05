@@ -11,7 +11,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
@@ -27,10 +27,11 @@ import java.util.function.LongSupplier;
  * <p>While it runs, a request looks at the file at most once a second ({@link #current}): it reads it, and compares
  * a hash of its content with the last one's, re-parsing only if it changed. Content rather than the modified time or
  * the size, as an editor can save twice in one second at the same size. One request does the look; the others
- * meanwhile go on with the keys they have rather than wait for it ({@link ReentrantLock#tryLock}), so no request waits
- * on another, and none longer than one read of the file. But not for ever: once the keys are {@link #STALE_NANOS} old
- * and a look still hasn't finished (a stalled network or FUSE file system), every request is refused (503), as a key
- * revoked meanwhile would otherwise keep working as long as the file system hangs. A file that turns unreadable,
+ * meanwhile go on with the keys they have rather than wait for it ({@link #looking}), so no request waits on another,
+ * and none longer than one read of the file. But not for ever: once a look has gone {@link #STALE_NANOS} without
+ * finishing (a stalled network or FUSE file system), every request is refused (503), as a key revoked meanwhile would
+ * otherwise keep working as long as the file system hangs. Timed from the look's start, not the last look's end: after
+ * a quiet spell the keys are old, but a look just begun isn't a stalled one. A file that turns unreadable,
  * malformed or writable by others, or a look that fails in any other way, leaves no keys: every request is refused
  * (503) until it is good again, and the reason is logged once per change of the file, not per request; the write
  * bits are checked at each look, as they cost a stat or two next to the read. A request already under way when its
@@ -40,7 +41,7 @@ final class KeysFile {
     /** How often a request may look at the file. */
     static final long INTERVAL_NANOS = 1_000_000_000L;
 
-    /** How old the keys may be, while a look is under way, before requests are refused rather than given them. */
+    /** How long a look may be under way before requests are refused rather than given the keys there are. */
     static final long STALE_NANOS = 5 * INTERVAL_NANOS;
 
     /** How the file is read: {@link ApiKeys#read}, bounded; a test's may block. */
@@ -51,7 +52,11 @@ final class KeysFile {
     private final Consumer<String> log;
     private final LongSupplier nanos;
     private final Reader reader;
-    private final ReentrantLock looking = new ReentrantLock();
+    /**
+     * When the look under way began, by {@link #nanos}; null when none is. Taken by a compare-and-set that carries the
+     * start, so a request that finds it taken also finds when, never an earlier look's time.
+     */
+    private final AtomicReference<Long> looking = new AtomicReference<>();
     /** Whether a stalled look has been logged: once a stall, cleared when a look finishes. */
     private final AtomicBoolean stallLogged = new AtomicBoolean();
     /** When the file was last looked at, by {@link #nanos}. */
@@ -113,22 +118,23 @@ final class KeysFile {
 
     /**
      * The keys to check a request against, the file looked at first if a second has passed since the last look; null
-     * while the file can't be read or is malformed, and while another request's look has kept the keys from being
-     * looked at for {@link #STALE_NANOS}.
+     * while the file can't be read or is malformed, and while another request's look has been under way for
+     * {@link #STALE_NANOS}.
      */
     KeySet current() {
-        long since = nanos.getAsLong() - lookedAt;
-        if (since >= INTERVAL_NANOS) {
-            if (looking.tryLock()) {
+        long now = nanos.getAsLong();
+        if (now - lookedAt >= INTERVAL_NANOS) {
+            Long started = looking.get();
+            if (started == null && looking.compareAndSet(null, now)) {
                 try {
                     if (nanos.getAsLong() - lookedAt >= INTERVAL_NANOS) {
                         try { look(); }
                         finally { lookedAt = nanos.getAsLong(); stallLogged.set(false); }
                     }
                 } finally {
-                    looking.unlock();
+                    looking.set(null);
                 }
-            } else if (since >= STALE_NANOS) {
+            } else if ((started = looking.get()) != null && now - started >= STALE_NANOS) {
                 if (stallLogged.compareAndSet(false, true))
                     log.accept("the API keys file " + path + " has been read for over " + STALE_NANOS / INTERVAL_NANOS
                             + " s without an answer (a stalled file system?); every request is refused (503) until it answers");
@@ -203,8 +209,8 @@ final class KeysFile {
             Path real = path.toRealPath();
             String who = ApiKeys.othersMayWrite(Files.getPosixFilePermissions(real));
             if (who != null)
-                return "can be written by " + who + ", who could add a key of their own: chmod "
-                        + (who.equals("group") ? "g" : who.equals("others") ? "o" : "go") + "-w " + real;
+                return "can be written by " + who + ", who could add a key of their own: chmod " + ApiKeys.chmodWho(who)
+                        + "-w " + real;
             Set<Path> dirs = new LinkedHashSet<>(List.of(real.getParent(), path.toAbsolutePath().getParent().toRealPath()));
             for (Path dir : dirs) {
                 who = ApiKeys.othersMayWrite(Files.getPosixFilePermissions(dir));
@@ -224,7 +230,6 @@ final class KeysFile {
         Set<PosixFilePermission> p;
         try { p = Files.getPosixFilePermissions(path); }
         catch (IOException | UnsupportedOperationException e) { return null; }
-        boolean group = p.contains(PosixFilePermission.GROUP_READ), others = p.contains(PosixFilePermission.OTHERS_READ);
-        return group && others ? "group and others" : group ? "group" : others ? "others" : null;
+        return ApiKeys.who(p.contains(PosixFilePermission.GROUP_READ), p.contains(PosixFilePermission.OTHERS_READ));
     }
 }

@@ -295,9 +295,9 @@ class KeysFileTest {
 
     /**
      * A look stuck in a read (a hung NFS or FUSE mount) holds the lock: the other requests go on with the keys there are
-     * for a while, but once those are {@link KeysFile#STALE_NANOS} old they are refused (503), and it is logged once.
+     * for a while, but once the look has gone {@link KeysFile#STALE_NANOS} they are refused (503), and it is logged once.
      */
-    @Test void aStalledLookRefusesEveryRequestOnceTheKeysAreStale() throws Exception {
+    @Test void aStalledLookRefusesEveryRequestOnceItHasGone5s() throws Exception {
         Path f = write(dir.resolve("keys"), ApiKeysTest.line("a", "ka") + "\n");
         var inRead = new java.util.concurrent.CountDownLatch(1);
         var release = new java.util.concurrent.CountDownLatch(1);
@@ -312,7 +312,7 @@ class KeysFileTest {
         Thread looker = new Thread(k::current, "looker");
         looker.start();
         assertTrue(inRead.await(5, java.util.concurrent.TimeUnit.SECONDS));
-        now.addAndGet(KeysFile.STALE_NANOS - KeysFile.INTERVAL_NANOS - 1);
+        now.addAndGet(KeysFile.STALE_NANOS - 1);
         assertEquals("a", k.current().match("ka"), "not stale yet: the keys there are");
         now.addAndGet(1);
         assertNull(k.current(), "stale: a 503");
@@ -323,6 +323,32 @@ class KeysFileTest {
         looker.join(5000);
         assertFalse(looker.isAlive());
         assertEquals("a", k.current().match("ka"), "answered: the keys again");
+    }
+
+    /**
+     * Staleness is timed from when the look under way began, not from the last look: after a quiet minute, a request
+     * that comes while another's look is under way, a look as fast as any, gets the keys rather than a 503.
+     */
+    @Test void aLookAfterAQuietSpellIsNotStale() throws Exception {
+        Path f = write(dir.resolve("keys"), ApiKeysTest.line("a", "ka") + "\n");
+        var inRead = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        KeysFile k = new KeysFile(f, null, logged::add, now::get, p -> {
+            if (Thread.currentThread().getName().equals("looker")) {
+                inRead.countDown();
+                try { release.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            }
+            return ApiKeys.read(p);
+        });
+        now.addAndGet(60 * KeysFile.INTERVAL_NANOS);   // no request for a minute
+        Thread looker = new Thread(k::current, "looker");
+        looker.start();
+        assertTrue(inRead.await(5, java.util.concurrent.TimeUnit.SECONDS));
+        assertEquals("a", k.current().match("ka"), "a look just begun isn't a stalled one");
+        release.countDown();
+        looker.join(5000);
+        assertFalse(looker.isAlive());
+        assertEquals(List.of("API keys: 1 (a)"), logged, "no stall logged");
     }
 
     /**

@@ -363,8 +363,17 @@ public final class ApiKeys {
 
     /** "group", "others" or "group and others" when they may write; null when neither may. */
     static String othersMayWrite(Set<PosixFilePermission> p) {
-        boolean group = p.contains(PosixFilePermission.GROUP_WRITE), others = p.contains(PosixFilePermission.OTHERS_WRITE);
+        return who(p.contains(PosixFilePermission.GROUP_WRITE), p.contains(PosixFilePermission.OTHERS_WRITE));
+    }
+
+    /** "group", "others" or "group and others", as a warning or a refusal names them; null for neither. */
+    static String who(boolean group, boolean others) {
         return group && others ? "group and others" : group ? "group" : others ? "others" : null;
+    }
+
+    /** chmod's letters for {@link #who}'s words: {@code g}, {@code o} or {@code go}. */
+    static String chmodWho(String who) {
+        return who.equals("group") ? "g" : who.equals("others") ? "o" : "go";
     }
 
     /**
@@ -373,8 +382,7 @@ public final class ApiKeys {
      */
     static String directoryAdvice(Path dir, String who) {
         String move = "keep the keys file in a directory only its owner can write, such as ~/.config/fornax (0700)";
-        return sticky(dir) ? move : move + ", or chmod " + (who.equals("group") ? "g" : who.equals("others") ? "o" : "go")
-                + "-w " + dir;
+        return sticky(dir) ? move : move + ", or chmod " + chmodWho(who) + "-w " + dir;
     }
 
     /** Whether the directory has the sticky bit: shared, as {@code /tmp} is. False where the platform doesn't say. */
