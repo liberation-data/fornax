@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- A new module, `fornax-api`, in preview (#324): ask for a capability, not an engine. `Fornax.open()` gives `Chat`,
+  `Embedder` and `Transcriber` handles by model name, checked against the model's traits (`Capability`) before any call,
+  with `UnsupportedCapabilityException` for a model that lacks one. Where each model runs comes from `fornax.server` and
+  `fornax.model.<id>.server` (or `FORNAX_SERVER`, ...). A key (`fornax.api.key`, `fornax.model.<id>.api.key`) goes only to
+  its own server, as a bearer token, and never in the clear: https, or http on this machine. It needs only the
+  JDK. This first part talks to a Fornax4j Server; in-process models come as the engine modules provide them.
+
 ## 0.3.5 (2026-12-05)
 
 - `DemucsModel.cancel()` and `close()` stop a separation within the segment being computed on the CPU and on Metal,

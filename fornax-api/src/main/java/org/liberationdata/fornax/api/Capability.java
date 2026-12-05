@@ -1,0 +1,92 @@
+package org.liberationdata.fornax.api;
+
+import java.util.Arrays;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+/**
+ * What a model can do: its traits. Everything that asks "what can this model do?" asks for these, in-process or of a
+ * Fornax4j Server, rather than for a model's kind, so a vision-language model is among the chat models and a
+ * reranker never is.
+ *
+ * <p>Each trait that you call through an interface names it ({@link #api()}); {@code TOOLS} and {@code THINKING} change
+ * how you chat with a model rather than add a way to call it, so they have none.
+ */
+public enum Capability {
+    /** Reads text and answers in text: {@link Chat}. */
+    CHAT(Chat.class, "fornax-llama"),
+    /** Also reads images in a chat. */
+    VISION(null, "fornax-llama"),
+    /** Also reads audio in a chat. */
+    AUDIO_INPUT(null, "fornax-llama"),
+    /** Calls tools in a chat. */
+    TOOLS(null, "fornax-llama"),
+    /** Reasons before answering, and can be told not to. */
+    THINKING(null, "fornax-llama"),
+    /** Turns text into vectors: {@link Embedder}. */
+    EMBEDDING(Embedder.class, "fornax-llama"),
+    /** Scores documents against a query. */
+    RERANK(null, "fornax-llama"),
+    /** Writes down speech: {@link Transcriber}. */
+    TRANSCRIPTION(Transcriber.class, "fornax-whisper"),
+    /** Speaks text. */
+    SPEECH(null, "fornax-tts"),
+    /** Draws an image from a prompt. */
+    IMAGE(null, "fornax-sd"),
+    /** Edits an image it is given. */
+    IMAGE_EDIT(null, "fornax-sd"),
+    /** Makes a clip. */
+    VIDEO(null, "fornax-sd"),
+    /** Makes a song from a style and lyrics. */
+    SONG(null, "fornax-acestep"),
+    /** Separates a song into stems. */
+    STEMS(null, "fornax-demucs"),
+    /** Finds what a text names in an image. */
+    DETECTION(null, null),
+    /** Masks what a box marks in an image. */
+    SEGMENTATION(null, null);
+
+    private final Class<?> api;
+    private final String module;
+
+    Capability(Class<?> api, String module) {
+        this.api = api;
+        this.module = module;
+    }
+
+    /** The interface you call a model with this trait through, or null for a trait that has none yet. */
+    public Class<?> api() { return api; }
+
+    /**
+     * The published module (as {@code org.fornax4j:<module>}) whose engine runs a model with this trait in-process:
+     * what the error says to add when no local provider has it. Null where no published module runs it yet.
+     */
+    public String module() { return module; }
+
+    /** From each trait's {@link #api}, so a new trait with an interface is one edit. */
+    private static final Map<Class<?>, Capability> BY_API = Arrays.stream(values()).filter(c -> c.api != null)
+            .collect(Collectors.toUnmodifiableMap(c -> c.api, c -> c));
+
+    /**
+     * The trait a model needs to be used as {@code api}.
+     *
+     * @throws IllegalArgumentException if {@code api} isn't a capability interface
+     */
+    public static Capability of(Class<?> api) {
+        Capability c = forApi(api);
+        if (c == null) throw new IllegalArgumentException(api.getName() + " isn't a capability interface; they are " + BY_API.keySet());
+        return c;
+    }
+
+    /** {@link #of}, or null for a class that isn't a capability interface. */
+    static Capability forApi(Class<?> api) { return BY_API.get(api); }
+
+    /**
+     * The trait a server names this way in {@code GET /v1/models}'s {@code capabilities} (lower case), or null for
+     * one this version doesn't know, which is left out rather than failing a newer server.
+     */
+    static Capability fromWire(String name) {
+        try { return valueOf(name.toUpperCase(java.util.Locale.ROOT)); }
+        catch (IllegalArgumentException e) { return null; }
+    }
+}

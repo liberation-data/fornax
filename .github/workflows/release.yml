@@ -1,5 +1,5 @@
-# Publishes Fornax to Maven Central as org.fornax4j:*: the Java modules (fornax-core, fornax-llama, fornax-jitllm,
-# fornax-tts, fornax-sd, fornax-acestep, fornax-yue2, fornax-whisper, fornax-demucs, fornax-server), the fornax command
+# Publishes Fornax to Maven Central as org.fornax4j:*: the Java modules (fornax-api, fornax-core, fornax-llama,
+# fornax-jitllm, fornax-tts, fornax-sd, fornax-acestep, fornax-yue2, fornax-whisper, fornax-demucs, fornax-server), the fornax command
 # (fornax-cli, which JBang runs) and one natives jar per platform and backend (fornax-natives-<os>-<arch>-<backend>).
 #
 # On a published GitHub Release tagged v<version> (v0.1.0 publishes 0.1.0). The upload waits for a maintainer to
@@ -310,7 +310,7 @@ jobs:
           set -euo pipefail
           ./gradlew --no-daemon publishToMavenLocal -Pversion="$VERSION" -Pfornax.natives.require=true -Dmaven.repo.local="$RUNNER_TEMP/m2"
           repo="$RUNNER_TEMP/m2/org/fornax4j"
-          for a in fornax-core fornax-llama fornax-jitllm fornax-tts fornax-sd fornax-acestep fornax-yue2 fornax-whisper fornax-demucs fornax-onnx fornax-server fornax-cli \
+          for a in fornax-api fornax-core fornax-llama fornax-jitllm fornax-tts fornax-sd fornax-acestep fornax-yue2 fornax-whisper fornax-demucs fornax-onnx fornax-server fornax-cli \
                    fornax-natives-linux-x86_64-vulkan fornax-natives-macos-aarch64-metal \
                    fornax-onnxruntime-linux-x86_64 fornax-onnxruntime-linux-aarch64 fornax-onnxruntime-macos-aarch64; do
             for f in "$a-$VERSION.pom" "$a-$VERSION.jar" "$a-$VERSION-sources.jar" "$a-$VERSION-javadoc.jar"; do
@@ -453,7 +453,7 @@ jobs:
           set -euo pipefail
           base=https://repo1.maven.org/maven2/org/fornax4j
           files=()
-          for a in fornax-core fornax-llama fornax-jitllm fornax-tts fornax-sd fornax-acestep fornax-yue2 fornax-whisper fornax-demucs fornax-onnx fornax-server fornax-cli \
+          for a in fornax-api fornax-core fornax-llama fornax-jitllm fornax-tts fornax-sd fornax-acestep fornax-yue2 fornax-whisper fornax-demucs fornax-onnx fornax-server fornax-cli \
                    fornax-natives-linux-x86_64-vulkan fornax-natives-macos-aarch64-metal \
                    fornax-onnxruntime-linux-x86_64 fornax-onnxruntime-linux-aarch64 fornax-onnxruntime-macos-aarch64; do
             files+=("$base/$a/$VERSION/$a-$VERSION.pom" "$base/$a/$VERSION/$a-$VERSION.jar")

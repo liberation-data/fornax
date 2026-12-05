@@ -106,7 +106,7 @@ configure(subprojects.findAll { !(it.name in pomOnly) }) {
         environment 'FORNAX_TEST_SECRET', 'not a secret'   // what WorkerTest shows a worker isn't given
     }
 
-    if (name != 'fornax-core' && !name.startsWith('fornax-natives-') && !name.startsWith('fornax-onnxruntime-')) dependencies { api project(':fornax-core') }
+    if (name != 'fornax-core' && name != 'fornax-api' && !name.startsWith('fornax-natives-') && !name.startsWith('fornax-onnxruntime-')) dependencies { api project(':fornax-core') }
 
     tasks.withType(Jar).configureEach {
         manifest { attributes 'Implementation-Title': project.name, 'Implementation-Version': project.version }
@@ -116,6 +116,7 @@ configure(subprojects.findAll { !(it.name in pomOnly) }) {
 
 // What goes to Maven Central, as org.fornax4j:<project name>. The version is gradle.properties' unless -Pversion=...
 ext.published = [
+    'fornax-api'    : 'Fornax API: ask for a capability (chat, embeddings, transcription), in-process or on a Fornax4j Server; JDK only',
     'fornax-core'   : 'Fornax core: native library loading, model download and Hugging Face cache lookup, audio, the model pool and vector search',
     'fornax-llama'  : 'Fornax llama: GGUF language, vision language, embedding and reranker models through llama.cpp, in-process via Java FFM',
     'fornax-jitllm' : 'Fornax jitllm: GGUF language and embedding models through jitllm, a Java inference engine on the GPU via TornadoVM',

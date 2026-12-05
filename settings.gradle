@@ -9,6 +9,7 @@ pluginManagement {
 
 rootProject.name = 'fornax'
 
+include 'fornax-api'      // the capability interfaces, Fornax.open() and a Fornax4j Server client: JDK only
 include 'fornax-core'     // native library loading, Hugging Face cache lookup, audio
 include 'fornax-llama'    // llama.cpp: GGUF language models
 include 'fornax-jitllm'   // jitllm: GGUF language models in Java, on the GPU through TornadoVM

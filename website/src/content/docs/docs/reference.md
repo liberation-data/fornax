@@ -182,6 +182,20 @@ Package `org.liberationdata.fornax.onnx.vision`, on ONNX Runtime, on the CPU for
 | `VisionWeights` | the models Fornax4j knows by name: `GROUNDING_DINO_TINY`, `SAM2_1_TINY`, `SAM2_1_SMALL`; `named(...)`, `title()`, `kind()`, `license()`, `downloaded()`, `downloadCommand()` |
 | `OrtSession.Options` | `defaults()`, or `new OrtSession.Options(threads)` (package `org.liberationdata.fornax.onnx`) |
 
+## fornax-api
+
+Package `org.liberationdata.fornax.api`, JDK only: ask for a capability rather than an engine. A preview
+([#324](https://github.com/liberation-data/fornax4j/issues/324)): it talks to a Fornax4j Server today.
+
+| Type | |
+|---|---|
+| `Fornax` | `Fornax.open()` (settings below) or `open(FornaxConfig)`; `open(id)` gives a `Model`, `chat(id)`, `embedder(id)` and `transcriber(id)` its interfaces, `models(traits...)` lists; `close()` unloads and cuts off calls under way |
+| `FornaxConfig` | where each model runs: `local()`, `fromEnvironment()`, `fromSettings(lookup)` or `builder()` (`server(uri[, key])`, `model(id, server[, key])`, `local(id)`) |
+| `Model`, `Capability` | a model's `id()` and traits (`capabilities()`); `as(Chat.class)` or `is(...)`, checked before any call; `UnsupportedCapabilityException` for a trait it lacks |
+| `Chat`, `Embedder`, `Transcriber` | `chat(messages)` and `chatAsync` (a `Reply`), `embed(texts)` (`Embeddings`), `transcribe(samples, sampleRate[, language])` (a `Transcription`) |
+| `Message`, `ModelInfo` | a chat's turn (`system`, `user`, `assistant`), and a model `models(...)` lists with its traits |
+| `spi.LocalProvider` | for engine modules: runs models in-process, found through `ServiceLoader` as a `LocalProvider.Factory` |
+
 ## fornax-examples
 
 Package `org.liberationdata.fornax.examples`: runnable programs, each a Gradle task, and the best place to see the API
@@ -218,4 +232,8 @@ used end to end.
 | `HF_HUB_CACHE`, `HF_HOME` | where `HfCache` and `FornaxHub` look |
 | `-Dfornax.modelDirs`, `FORNAX_MODEL_DIRS` | model folders `FornaxHub` searches after the cache |
 | `HF_TOKEN` (or `HUGGING_FACE_HUB_TOKEN`), `HF_TOKEN_PATH`, `HF_ENDPOINT`, `HF_HUB_OFFLINE` | `FornaxHub`'s token for gated repos, the Hub to download from, and no network |
+| `-Dfornax.server`, `FORNAX_SERVER` | `fornax-api`: the Fornax4j Server every model runs on, or `local` (the default) for in-process |
+| `-Dfornax.model.<id>.server`, `FORNAX_MODEL_<ID>_SERVER` | `fornax-api`: one model's server, or `local`, whatever `fornax.server` says; the variable's name is the property's in upper case with `_` for anything else |
+| `-Dfornax.api.key`, `FORNAX_API_KEY` | `fornax-api`: the key sent to the `fornax.server` server as `Authorization: Bearer`, and to no other; https, or http only on this machine (localhost, 127.x, ::1). `FORNAX_API_KEY` is refused when `-Dfornax.server` names a different server from `FORNAX_SERVER` (the same for a model's own pair) |
+| `-Dfornax.model.<id>.api.key`, `FORNAX_MODEL_<ID>_API_KEY` | `fornax-api`: the key for that model's own server; a model on its own server gets this key or none |
 | `FORNAX_JAVA`, `FORNAX_CLI_LIB` | the `fornax` launcher's Java and jars folder (see [The fornax command](/docs/guides/cli/#the-launcher)) |
