@@ -234,6 +234,6 @@ used end to end.
 | `HF_TOKEN` (or `HUGGING_FACE_HUB_TOKEN`), `HF_TOKEN_PATH`, `HF_ENDPOINT`, `HF_HUB_OFFLINE` | `FornaxHub`'s token for gated repos, the Hub to download from, and no network |
 | `-Dfornax.server`, `FORNAX_SERVER` | `fornax-api`: the Fornax4j Server every model runs on, or `local` (the default) for in-process |
 | `-Dfornax.model.<id>.server`, `FORNAX_MODEL_<ID>_SERVER` | `fornax-api`: one model's server, or `local`, whatever `fornax.server` says; the variable's name is the property's in upper case with `_` for anything else |
-| `-Dfornax.api.key`, `FORNAX_API_KEY` | `fornax-api`: the key sent to the `fornax.server` server as `Authorization: Bearer`, and to no other; https, or http only on this machine (localhost, 127.x, ::1) |
+| `-Dfornax.api.key`, `FORNAX_API_KEY` | `fornax-api`: the key sent to the `fornax.server` server as `Authorization: Bearer`, and to no other; https, or http only on this machine (localhost, 127.x, ::1). `FORNAX_API_KEY` is refused when `-Dfornax.server` names a different server from `FORNAX_SERVER` (the same for a model's own pair) |
 | `-Dfornax.model.<id>.api.key`, `FORNAX_MODEL_<ID>_API_KEY` | `fornax-api`: the key for that model's own server; a model on its own server gets this key or none |
 | `FORNAX_JAVA`, `FORNAX_CLI_LIB` | the `fornax` launcher's Java and jars folder (see [The fornax command](/docs/guides/cli/#the-launcher)) |

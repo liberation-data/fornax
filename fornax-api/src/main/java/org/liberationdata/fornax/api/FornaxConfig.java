@@ -22,6 +22,8 @@ import java.util.function.UnaryOperator;
  * A server is {@code local} or an http(s) URL; the default with none set is local. A key goes only to the server it is
  * set with: the default server's to the default server, and a model's own server gets the model's own key or none. A
  * key is never sent in the clear: with one, a server must be https, or http on this machine (localhost, 127.x, ::1).
+ * Each setting comes from its property, else its environment variable; a key from the environment is refused when a
+ * property names a different server from the environment's, as that server would get a key not set for it.
  */
 public final class FornaxConfig {
 
@@ -64,11 +66,13 @@ public final class FornaxConfig {
      * is looked for under the environment variable's name ({@code FORNAX_SERVER}). For tests and other sources.
      */
     public static FornaxConfig fromSettings(UnaryOperator<String> settings) {
-        UnaryOperator<String> both = name -> {
-            String v = settings.apply(name);
-            return v != null && !v.isBlank() ? v.strip() : blankToNull(settings.apply(envName(name)));
-        };
-        return new FornaxConfig(target(both, "fornax.server", "fornax.api.key"), Map.of(), both);
+        return new FornaxConfig(target(settings, "fornax.server", "fornax.api.key"), Map.of(), settings);
+    }
+
+    /** A setting from its property, else from its environment variable; null where neither has a value. */
+    private static String setting(UnaryOperator<String> settings, String name) {
+        String v = blankToNull(settings.apply(name));
+        return v != null ? v : blankToNull(settings.apply(envName(name)));
     }
 
     private static String systemSetting(String name) {
@@ -82,10 +86,21 @@ public final class FornaxConfig {
         return property.toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9]", "_");
     }
 
-    /** The server a setting names and the key its own key setting gives, read from {@code settings}. */
+    /**
+     * The server a setting names and the key its own key setting gives, read from {@code settings}. A key from the
+     * environment was set for the environment's server: when a property names a different one, which would get that
+     * key, it is refused. A property server with an environment key and no environment server is the usual setup.
+     */
     private static Target target(UnaryOperator<String> settings, String server, String key) {
-        URI where = where(settings.apply(server), server);
-        String k = where == null ? null : settings.apply(key);   // a key for no server goes nowhere
+        String serverEnv = envName(server), keyEnv = envName(key);
+        String fromProperty = blankToNull(settings.apply(server)), fromEnv = blankToNull(settings.apply(serverEnv));
+        URI where = fromProperty != null ? where(fromProperty, server) : where(fromEnv, serverEnv);
+        String k = where == null ? null : setting(settings, key);   // a key for no server goes nowhere
+        if (k != null && fromProperty != null && blankToNull(settings.apply(key)) == null && fromEnv != null
+                && !sameServer(where, where(fromEnv, serverEnv)))
+            throw new IllegalArgumentException(server + " (" + fromProperty + ") and " + serverEnv + " (" + fromEnv + ") name different "
+                    + "servers, and " + keyEnv + " was set beside " + serverEnv + ": set " + key + " for " + server
+                    + "'s server, or make the two agree");
         try { return new Target(where, k); }
         catch (IllegalArgumentException e) { throw new IllegalArgumentException(key + ": " + e.getMessage()); }
     }
@@ -105,6 +120,10 @@ public final class FornaxConfig {
         return h.equals("localhost") || h.matches("127(\\.\\d{1,3}){3}") || h.equals("[::1]");   // not 127.0.0.1.evil.com
     }
 
+    private static boolean sameServer(URI a, URI b) {
+        return a != null && b != null && a.toString().replaceAll("/+$", "").equalsIgnoreCase(b.toString().replaceAll("/+$", ""));
+    }
+
     /** null for local, else the server's URL. */
     private static URI where(String value, String setting) {
         if (value == null || value.equalsIgnoreCase("local")) return null;
@@ -122,7 +141,7 @@ public final class FornaxConfig {
         if (set != null) return set.server() == LOCAL ? new Target(null, null) : set;
         if (settings != null) {
             String prefix = "fornax.model." + model;
-            if (settings.apply(prefix + ".server") != null) return target(settings, prefix + ".server", prefix + ".api.key");
+            if (setting(settings, prefix + ".server") != null) return target(settings, prefix + ".server", prefix + ".api.key");
         }
         return fallback;
     }

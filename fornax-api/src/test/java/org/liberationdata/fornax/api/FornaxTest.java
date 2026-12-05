@@ -339,6 +339,32 @@ class FornaxTest {
     }
 
     @Test
+    void aKeyFromTheEnvironmentIsntSentToAPropertysOtherServer() {
+        // the property's server would get a key set for the environment's
+        var e = assertThrows(IllegalArgumentException.class, () -> FornaxConfig.fromSettings(Map.of("fornax.server", "https://a",
+                "FORNAX_SERVER", "https://b", "FORNAX_API_KEY", "k")::get));
+        assertEquals("fornax.server (https://a) and FORNAX_SERVER (https://b) name different servers, and FORNAX_API_KEY was set "
+                + "beside FORNAX_SERVER: set fornax.api.key for fornax.server's server, or make the two agree", e.getMessage());
+        // the same per model
+        var m = FornaxConfig.fromSettings(Map.of("fornax.model.x.server", "https://a", "FORNAX_MODEL_X_SERVER", "https://b",
+                "FORNAX_MODEL_X_API_KEY", "k")::get);
+        var pm = assertThrows(IllegalArgumentException.class, () -> m.serverFor("x"));
+        assertTrue(pm.getMessage().startsWith("fornax.model.x.server (https://a) and FORNAX_MODEL_X_SERVER (https://b)"), pm.getMessage());
+        // allowed: a property server and an environment key with no environment server (the usual setup)
+        var usual = FornaxConfig.fromSettings(Map.of("fornax.server", "https://a", "FORNAX_API_KEY", "k")::get);
+        assertEquals("k", usual.fallback().key());
+        // allowed: both name the same server
+        var same = FornaxConfig.fromSettings(Map.of("fornax.server", "https://a/", "FORNAX_SERVER", "https://a", "FORNAX_API_KEY", "k")::get);
+        assertEquals("k", same.fallback().key());
+        // allowed: the key from the same source as the server
+        var both = FornaxConfig.fromSettings(Map.of("fornax.server", "https://a", "FORNAX_SERVER", "https://b", "fornax.api.key", "k")::get);
+        assertEquals(URI.create("https://a"), both.server());
+        assertEquals("k", both.fallback().key());
+        var env = FornaxConfig.fromSettings(Map.of("FORNAX_SERVER", "https://b", "FORNAX_API_KEY", "k")::get);
+        assertEquals("k", env.fallback().key());
+    }
+
+    @Test
     void aTraitNoPublishedModuleRunsSaysSo() {
         assertNull(Capability.DETECTION.module());
         assertEquals("DETECTION isn't available in-process yet: set fornax.server to use a Fornax4j Server that has it",
