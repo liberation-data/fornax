@@ -61,6 +61,37 @@ class WavTest {
         assertEquals(32766, b.getShort(46));
     }
 
+    /**
+     * A server's speech WAV, read as Speech and written back by stereo16, is the same bytes: every 16-bit value a
+     * sample can be written as, the clipped and the NaN ones included. So the server, which now speaks through a
+     * Speaker, sends what it sent when it wrote the engine's audio itself.
+     */
+    @Test
+    void stereo16WritesBackTheBytesSpeechWasReadFrom() {
+        float[] side = new float[2 * 32767 + 1 + 5];
+        for (int i = 0; i <= 2 * 32767; i++) side[i] = (i - 32767) / 32767f;
+        float[] odd = {2, -2, Float.NaN, 1e-9f, -0.99999f};
+        System.arraycopy(odd, 0, side, 2 * 32767 + 1, odd.length);
+        byte[] sent = Wav.write(24000, side, side);
+        assertArrayEquals(sent, Wav.stereo16(Wav.speech(sent)));
+        assertArrayEquals(Wav.write(16000, new float[] {0.5f}, new float[] {0.5f}),
+                Wav.stereo16(Wav.speech(Wav.write(16000, new float[] {0.5f}))), "mono speech is written on both sides");
+    }
+
+    @Test
+    void exact16IsTheInverseOfTheRead() {
+        for (int v = Short.MIN_VALUE; v <= Short.MAX_VALUE; v++) assertEquals((short) v, Wav.exact16(Wav.sample16((short) v)));
+        assertEquals(Short.MAX_VALUE, Wav.exact16(1f), "1 is past the last 16-bit step: clipped");
+        assertEquals(Short.MIN_VALUE, Wav.exact16(-2f));
+        assertEquals(0, Wav.exact16(Float.NaN));
+        byte[] wav = Wav.stereo16(new Speech(new float[] {Wav.sample16((short) 32767)}, 8000));
+        var b = ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN);
+        assertEquals(2, b.getShort(22));
+        assertEquals(8000 * 4, b.getInt(28));
+        assertEquals(32767, b.getShort(44));
+        assertEquals(32767, b.getShort(46));
+    }
+
     @Test
     void readsPastChunksItDoesntKnow() {
         byte[] plain = Wav.write(16000, new float[] {0.5f});

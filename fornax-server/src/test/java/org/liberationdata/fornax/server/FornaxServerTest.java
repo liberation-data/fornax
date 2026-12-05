@@ -478,6 +478,27 @@ class FornaxServerTest {
         assertEquals("prompt is required", get(json(blank), "error", "message"));
     }
 
+    /**
+     * The speech a request gets is the WAV the engine's audio made, byte for byte, as when the server wrote that audio
+     * itself (Audio.wav()): the speaker gives it as the samples that WAV holds (TtsProvider: Wav.speech), and the route
+     * writes them back exactly (Wav.stereo16). Full scale, past it, and every step between.
+     */
+    @Test void theSpeechSentIsTheWavTheEnginesAudioMakes() throws Exception {
+        var random = new java.util.Random(7);
+        float[] samples = new float[24000];
+        for (int i = 0; i < samples.length; i++) samples[i] = (float) (random.nextGaussian() * 0.4);
+        samples[0] = 1;
+        samples[1] = -1;
+        samples[2] = 1.5f;
+        samples[3] = -0.99999f;
+        Audio made = Audio.ofMono(samples, 24000);
+        engines.speech = org.liberationdata.fornax.api.internal.Wav.speech(made.wav());
+        var r = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/audio/speech"))
+                .POST(HttpRequest.BodyPublishers.ofString("{\"input\": \"Hello\"}")).build(), HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(200, r.statusCode());
+        assertArrayEquals(made.wav(), r.body());
+    }
+
     @Test void speech() throws Exception {
         var r = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/audio/speech"))
                 .POST(HttpRequest.BodyPublishers.ofString("{\"model\": \"kokoro\", \"input\": \"Hello\", \"voice\": \"alloy\", \"speed\": 1.5}")).build(),

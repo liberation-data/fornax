@@ -3,7 +3,10 @@ package org.liberationdata.fornax.whisper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.LocalRuntime;
+import org.liberationdata.fornax.ModelRefusedException;
+import org.liberationdata.fornax.UnknownModelException;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.FornaxConfig;
@@ -69,6 +72,26 @@ class WhisperProviderTest {
             assertThrows(IllegalArgumentException.class, () -> t.transcribe(new float[] {0}, 4000));
             assertThrows(IllegalArgumentException.class, () -> t.transcribe(new float[] {0}, 16000, "en\0"));
         }
+    }
+
+    /**
+     * The server's whole transcripts (Transcripts) find the model for transcription by name, whatever the name says: a
+     * whisper file whose name doesn't say whisper, which open() takes for a chat model, still gets as far as loading;
+     * the lookup's refusals are the provider's, and a closed provider refuses the call.
+     */
+    @Test
+    void transcriptFindsTheModelForTranscriptionWhateverItsName() throws Exception {
+        Audio audio = Audio.ofMono(new float[1600], 16000);
+        Path file = Files.writeString(dir.resolve("ggml-base.en.bin"), "not a model");
+        var p = provider();
+        assertNull(p.open(file.toString()), "its name says chat");
+        Throwable loading = assertThrows(Throwable.class, () -> p.transcript(file.toString(), audio, null, null));
+        assertFalse(loading instanceof IllegalArgumentException, "found, and refused only by whisper as it loads: " + loading);
+        assertThrows(ModelRefusedException.class, () -> p.transcript("kokoro", audio, null, null));
+        assertThrows(UnknownModelException.class, () -> p.transcript("no such model", audio, null, null));
+        p.close();
+        assertEquals("this Fornax is closed",
+                assertThrows(IllegalStateException.class, () -> p.transcript("whisper-base.en", audio, "en", "a prompt")).getMessage());
     }
 
     @Test

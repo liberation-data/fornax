@@ -3,16 +3,17 @@ package org.liberationdata.fornax.server;
 import org.liberationdata.fornax.hub.ModelFacts;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.Image;
+import org.liberationdata.fornax.api.Speech;
 import org.liberationdata.fornax.llama.LlamaModel.Embeddings;
 import org.liberationdata.fornax.whisper.Transcript;
 
-import java.awt.image.BufferedImage;
 import java.util.List;
 import java.util.function.Consumer;
 
 /**
- * What the server's routes run, by model name: {@link PooledEngines} with Fornax's engines (and a {@code ModelPool}),
- * or a test's stand-in. A name the engine can't serve is an {@link ApiError}: a 404 for one it doesn't know, a 400
+ * What the server's routes run, by model name: {@link ProviderEngines} with Fornax's engines and their in-process
+ * providers (and one {@code ModelPool}), or a test's stand-in. A name the engine can't serve is an {@link ApiError}: a 404 for one it doesn't know, a 400
  * for one of the wrong kind.
  */
 interface Engines extends AutoCloseable {
@@ -38,10 +39,14 @@ interface Engines extends AutoCloseable {
     /** One embedding per text, normalised, and the tokens they took. */
     Embeddings embed(String model, List<String> texts);
 
-    List<BufferedImage> images(String model, ImageJob job);
+    /** The images, as PNGs: the bytes the route sends as {@code b64_json}. */
+    List<Image> images(String model, ImageJob job);
 
-    /** voice null for the model's own default; speed 0 for its own pace. */
-    Audio speak(String model, String text, String voice, float speed);
+    /**
+     * voice null for the model's own default; speed 0 for its own pace. Mono samples on the 16-bit grid, as a
+     * {@code Speaker} gives them, which the route writes back to the 16-bit WAV they came from.
+     */
+    Speech speak(String model, String text, String voice, float speed);
 
     /** language null to detect it; prompt null for none. */
     Transcript transcribe(String model, Audio audio, String language, String prompt);
