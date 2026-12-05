@@ -325,7 +325,8 @@ It fails closed:
 - **A server started with `--keys` never runs open.** An empty file, or one with only comments, refuses every
   request (401), rather than being taken for "no keys".
 - **A bad file at start stops it**, with the reason: missing, unreadable, malformed (by line number), a duplicate
-  name, the name `default`, or a hash tag other than `sha256:`.
+  name, the same key under two names (revoking one would leave it working), the name `default`, or a hash tag
+  other than `sha256:`.
 - **A file that turns bad while it runs** (deleted, unreadable, or edited into something malformed) makes every
   request a 503 (`server_error`, "the server's API keys couldn't be read"), and logs the reason once, not per
   request. Once the file is good again, the server takes its keys at the next look.

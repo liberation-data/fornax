@@ -127,6 +127,35 @@ class KeysFileTest {
         assertEquals("API keys: 1 (a)", logged.get(4));
     }
 
+    /** One key under two names, which revoking one name would leave working, is a malformed file at reload too: a 503. */
+    @Test void theSameKeyUnderTwoNamesAtReloadRefusesEverything() throws Exception {
+        Path f = dir.resolve("keys");
+        write(f, ApiKeysTest.line("a", "ka") + "\n");
+        KeysFile k = open(f);
+        write(f, ApiKeysTest.line("a", "ka") + "\n" + ApiKeysTest.line("b", "ka") + "\n");
+        for (int i = 0; i < 3; i++) { tick(); assertNull(k.current(), "every request a 503"); }
+        assertEquals(List.of("API keys: 1 (a)", "the API keys file " + f + " is malformed: line 2: the same key as line 1: "
+                + "revoking one name would leave it working; every request is refused (503) until it is fixed"), logged);
+        write(f, ApiKeysTest.line("a", "ka") + "\n");
+        tick();
+        assertEquals("a", k.current().match("ka"));
+    }
+
+    /**
+     * The API key may be the same key as one of the file's lines: not refused (the file alone is checked for that), and
+     * matched under the file's name; revoking that line leaves the API key working, as {@code --api-key} still says it.
+     */
+    @Test void theApiKeyMayBeTheSameKeyAsALine() throws Exception {
+        Path f = dir.resolve("keys");
+        write(f, ApiKeysTest.line("a", "sk-mine") + "\n");
+        KeysFile k = new KeysFile(f, ApiKeys.digest("sk-mine"), logged::add, now::get);
+        assertEquals("API keys: 2 (default, a)", logged.get(0));
+        assertEquals("a", k.current().match("sk-mine"), "the file's name, the more specific");
+        ApiKeys.revoke(f, "a");
+        tick();
+        assertEquals("default", k.current().match("sk-mine"));
+    }
+
     @Test void theApiKeyIsKeptAcrossReloads() throws Exception {
         Path f = dir.resolve("keys");
         write(f, "");

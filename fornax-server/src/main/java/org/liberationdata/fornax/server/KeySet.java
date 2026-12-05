@@ -38,7 +38,8 @@ final class KeySet {
      * kept without a branch: neither which key matched nor whether any did shows in the time taken, beyond the number
      * of keys. Hashing first also makes every comparison the same length, whatever the length of what was sent. The
      * empty token (no header, or not a bearer one) is hashed and compared the same way, and matches nothing, even a
-     * file's line holding the empty string's hash.
+     * file's line holding the empty string's hash. Two keys with one digest (only the API key and a file's line can be:
+     * the file refuses the same key under two names) match as the later, the file's, the name that says more.
      */
     String match(String token) {
         byte[] given = ApiKeys.digest(token);
