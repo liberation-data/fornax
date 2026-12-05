@@ -35,12 +35,19 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * A Fornax4j Server, through its OpenAI-compatible routes: the remote side of each capability interface. Its errors
- * become the local side's exceptions: a 400 or 404 is {@link IllegalArgumentException}, anything else
- * {@link IllegalStateException}, and a server that can't be reached {@link UncheckedIOException}. Once the
- * {@link Fornax} is closed, its models' calls are {@link IllegalStateException}. An async chat is streamed, so that
- * cancelling it stops the answer on the server, as it does in-process.
+ * become the local side's exceptions: a 400 or 404 is {@link IllegalArgumentException}, a model that failed (a 503 or
+ * an error event with code {@code model_failed}) {@link ModelFailedException} with the server's message, which is the
+ * in-process one, anything else {@link IllegalStateException}, and a server that can't be reached
+ * {@link UncheckedIOException}. Once the {@link Fornax} is closed, its models' calls are {@link IllegalStateException}.
+ * An async chat is streamed, so that cancelling it stops the answer on the server, as it does in-process.
  */
 final class RemoteServer {
+
+    /**
+     * The error code of a model that failed (a 503, or an error event mid-stream): {@link ModelFailedException}, with
+     * the server's message as it is, which is the in-process one ({@link ModelFailedException#of}).
+     */
+    private static final String MODEL_FAILED = "model_failed";
 
     private final URI base;   // ends in /v1
     private final String apiKey;
@@ -182,6 +189,7 @@ final class RemoteServer {
             if (chunk == null) continue;
             if (chunk.get("error") instanceof Map<?, ?> error) {
                 String message = error.get("message") instanceof String m ? m : "an error mid-stream";
+                if (MODEL_FAILED.equals(error.get("code"))) throw new ModelFailedException(message);
                 if ("invalid_request_error".equals(error.get("type"))) throw new IllegalArgumentException(message);
                 throw new IllegalStateException(base + ": " + message);
             }
@@ -215,10 +223,13 @@ final class RemoteServer {
             catch (IllegalArgumentException e) { throw new IllegalStateException(base + " answered with something that isn't JSON: " + e.getMessage()); }
         }
         String message = "HTTP " + status;
+        Object code = null;
         try {
             Map<String, Object> error = Json.map(Json.map(Json.parse(body)).get("error"));
             if (error != null && error.get("message") instanceof String m) message = m;
+            if (error != null) code = error.get("code");
         } catch (RuntimeException notJson) { /* the status says it */ }
+        if (status == 503 && MODEL_FAILED.equals(code)) throw new ModelFailedException(message);
         if (status == 400 || status == 404) throw new IllegalArgumentException(message);
         if (status == 401 || status == 403) throw new IllegalStateException(base + " refused the request (" + message + "): check its key "
                 + "(fornax.api.key for fornax.server, fornax.model.<id>.api.key for a model's own server)");

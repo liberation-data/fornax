@@ -233,7 +233,10 @@ A request whose model [failed](/docs/troubleshooting/#a-computation-in-this-mode
 with the code `model_failed`, and a header (`x-should-retry: false`) by which OpenAI's clients don't send it again by
 themselves: the same request may make the model fail again. The model is freed, and the next request loads it anew. If
 the GPU device was lost, the message says to restart the server, and every request that needs a model loaded is answered
-so, with that message, until it is.
+so, with that message, until it is. The message is one of two fixed sentences (fornax-api's
+`ModelFailedException.FAILED` and `DEVICE_LOST`, which its client throws as a `ModelFailedException`, as in-process),
+deliberately short: what failed, and where (a model's path, a worker's pid, the backend's own words), goes to the
+server's log, not to the client.
 
 A refused request's body (a 413, a 503, a 403) is read to its end first, up to 64 KB more of it, so that the client
 gets the error rather than a reset connection. Past that, the error says `Connection: close`, and a client still

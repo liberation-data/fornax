@@ -7,6 +7,7 @@ import org.liberationdata.fornax.api.Embedder;
 import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.Message;
 import org.liberationdata.fornax.api.Model;
+import org.liberationdata.fornax.api.ModelFailedException;
 import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.Reply;
 import org.liberationdata.fornax.api.UnsupportedCapabilityException;
@@ -64,6 +65,32 @@ abstract class ChatContract {
         var async = assertThrows(ExecutionException.class,
                 () -> chat().chatAsync(List.of(Message.user(tooLong))).get(5, TimeUnit.MINUTES));
         assertInstanceOf(IllegalArgumentException.class, async.getCause(), "off the calling thread too");
+    }
+
+    /**
+     * A model whose computation fails part-way (the test build's throw, as a GPU failing) is fornax-api's
+     * {@link ModelFailedException}, with the one fixed message on both sides and no device lost, sync and async; the
+     * next call, on a fresh open, loads it again and answers. Skipped unless the library is a test build.
+     */
+    @Test
+    void aModelThatFailsPartWayIsToldTheSameWayAndLoadedAgain() throws Exception {
+        LlamaTestBuild.assumeTestBuild();
+        chat().chat(SUM);   // loaded, so that the throw is the call's, not the load's
+        LlamaTestBuild.throwAt(1);
+        try {
+            var e = assertThrows(ModelFailedException.class, () -> chat().chat(SUM));
+            assertEquals(ModelFailedException.FAILED, e.getMessage());
+            assertFalse(e.deviceLost());
+        } finally { LlamaTestBuild.throwAt(0); }
+        assertTrue(chat().chat(SUM).text().contains("4"), "loaded again");
+
+        LlamaTestBuild.throwAt(1);
+        try {
+            var async = assertThrows(ExecutionException.class, () -> chat().chatAsync(SUM).get(5, TimeUnit.MINUTES));
+            assertInstanceOf(ModelFailedException.class, async.getCause(), "off the calling thread too");
+            assertEquals(ModelFailedException.FAILED, async.getCause().getMessage());
+        } finally { LlamaTestBuild.throwAt(0); }
+        assertTrue(chat().chatAsync(SUM).get(5, TimeUnit.MINUTES).text().contains("4"), "loaded again");
     }
 
     @Test

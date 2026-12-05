@@ -44,8 +44,10 @@ import java.util.function.Function;
  *
  * <p>Its failures are fornax-api's: a name it doesn't run is {@code open} returning null (for {@code Fornax} to try the
  * next provider), a request about a model that is there an {@link IllegalArgumentException}, the Hub or the disk
- * failing an {@link java.io.UncheckedIOException}, and a call after {@code close()}, or one it cut off, an
- * {@link IllegalStateException}.
+ * failing an {@link java.io.UncheckedIOException}, a call after {@code close()}, or one it cut off, an
+ * {@link IllegalStateException}, and a model that failed (an engine's or the pool's {@link ModelFailedException}, with
+ * the detail) fornax-api's {@link org.liberationdata.fornax.api.ModelFailedException}, with the message a server gives,
+ * so the two sides can't differ: the pool loads the model again on the next call, as a server's does.
  */
 public abstract class InProcessProvider implements LocalProvider {
 
@@ -164,7 +166,8 @@ public abstract class InProcessProvider implements LocalProvider {
     /**
      * {@code work} on the model by this name, found for {@code use} (downloaded first if it isn't yet) and leased from
      * the pool (loaded first if it isn't), on the calling thread. A call {@link #close} cuts off fails with "this
-     * Fornax is closed", whatever the engine gave back.
+     * Fornax is closed", whatever the engine gave back; a model that failed fails it with fornax-api's
+     * {@link org.liberationdata.fornax.api.ModelFailedException}, with the engine's as its cause.
      *
      * @throws IllegalStateException if this provider is closed, or closes during the call
      */
@@ -174,7 +177,7 @@ public abstract class InProcessProvider implements LocalProvider {
         try { leased = models.lease(models.find(id, use, true), 0, 1, this::load); }
         catch (RuntimeException e) {   // the Fornax closed while it downloaded: its pool refuses the lease
             if (closed || runtime.closed()) throw closed(e);
-            throw e;
+            throw told(e);   // the pool refusing a load: a lost device, failed models' kept memory
         }
         try (ModelPool.Lease<AutoCloseable> lease = leased) {
             @SuppressWarnings("unchecked") M model = (M) lease.model();
@@ -187,7 +190,7 @@ public abstract class InProcessProvider implements LocalProvider {
                 return r;
             } catch (RuntimeException e) {
                 if (closed) throw closed(e);
-                throw e;
+                throw told(e);
             } finally { running.remove(stop); }
         }
     }
@@ -211,6 +214,15 @@ public abstract class InProcessProvider implements LocalProvider {
             });
         } catch (RejectedExecutionException e) { throw closed(e); }   // the Fornax closed since checkOpen
         return out;
+    }
+
+    /**
+     * A failed model as fornax-api's callers are told it, in-process as by a server: the short fixed message of
+     * {@link org.liberationdata.fornax.api.ModelFailedException#of}, with the engine's (which may name a path or a
+     * worker's pid) as its cause. Any other failure as it is.
+     */
+    static RuntimeException told(RuntimeException e) {
+        return e instanceof ModelFailedException ? org.liberationdata.fornax.api.ModelFailedException.of(e) : e;
     }
 
     private void checkOpen() {

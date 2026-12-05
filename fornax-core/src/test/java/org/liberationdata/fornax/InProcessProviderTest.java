@@ -282,6 +282,54 @@ class InProcessProviderTest {
         assertEquals(Set.of(), LocalModels.traits(Capability.CHAT, song));
     }
 
+    /** A failed model's detail, as an engine's or a worker's message has it: a path and a pid a caller isn't told. */
+    static final String GPU = "the model failed (rc=17): a computation failed in worker fornax-1 (pid 4242) on"
+            + " /home/someone/models/m.gguf (the cause: vk::DeviceLostError)";
+    static final String LOST = "the model failed (rc=17): ggml_vulkan: the GPU device was lost;"
+            + " restart the application";
+
+    /**
+     * A failed model is fornax-api's ModelFailedException, with the server's short message rather than the engine's
+     * (no path, no pid), and the engine's as its cause; sync, async, and the pool's refusal to load alike.
+     */
+    @Test
+    void aFailedModelIsToldAsTheServerTellsIt() throws Exception {
+        try (var p = new Echo(shared, hub())) {
+            Chat chat = p.open(chatGguf("model.gguf").toString()).as(Chat.class);
+            var e = assertThrows(org.liberationdata.fornax.api.ModelFailedException.class,
+                    () -> chat.chat(List.of(Message.user("gpu"))));
+            assertFalse(e instanceof ModelFailedException, "fornax-api's own, as the remote side throws");
+            assertEquals(org.liberationdata.fornax.api.ModelFailedException.FAILED, e.getMessage());
+            assertFalse(e.deviceLost());
+            assertEquals(GPU, e.getCause().getMessage(), "the detail is the cause");
+
+            var lost = assertThrows(org.liberationdata.fornax.api.ModelFailedException.class,
+                    () -> chat.chat(List.of(Message.user("lost"))));
+            assertEquals(org.liberationdata.fornax.api.ModelFailedException.DEVICE_LOST, lost.getMessage());
+            assertTrue(lost.deviceLost());
+
+            var async = assertThrows(ExecutionException.class,
+                    () -> chat.chatAsync(List.of(Message.user("gpu"))).get(10, TimeUnit.SECONDS)).getCause();
+            assertInstanceOf(org.liberationdata.fornax.api.ModelFailedException.class, async);
+            assertFalse(async instanceof ModelFailedException);
+            assertEquals(org.liberationdata.fornax.api.ModelFailedException.FAILED, async.getMessage());
+        }
+    }
+
+    @Test
+    void aLoadThePoolRefusesForAFailedModelIsToldTheSame() throws Exception {
+        try (var p = new Echo(shared, hub())) {
+            Chat chat = p.open(chatGguf("model.gguf").toString()).as(Chat.class);
+            // not a lost device's message: the pool would note it for the whole process (Stranded.PROCESS)
+            p.onLoad = () -> { throw new ModelFailedException(GPU); };
+            var e = assertThrows(org.liberationdata.fornax.api.ModelFailedException.class,
+                    () -> chat.chat(List.of(Message.user("hi"))));
+            assertFalse(e instanceof ModelFailedException);
+            assertEquals(org.liberationdata.fornax.api.ModelFailedException.FAILED, e.getMessage());
+            assertEquals(GPU, e.getCause().getMessage());
+        }
+    }
+
     /** An engine whose chat answers with the last message, and whose embeddings are never called. */
     static final class Echo extends InProcessProvider {
         final List<Engine> loaded = new CopyOnWriteArrayList<>();
@@ -318,6 +366,8 @@ class InProcessProviderTest {
             while (blockUntilStopped && !e.stopped) LockSupport.parkNanos(1_000_000);
             String text = messages.getLast().content();
             if (text.equals("fail")) throw new IllegalArgumentException("a request the engine refuses");
+            if (text.equals("gpu")) throw new ModelFailedException(GPU);
+            if (text.equals("lost")) throw new ModelFailedException(LOST);
             return new Reply(text, "stop", 1, 1);
         }
 

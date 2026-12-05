@@ -31,10 +31,12 @@ import static org.liberationdata.fornax.Json.get;
 class FornaxServerTest {
     private final StubEngines engines = new StubEngines();
     private FornaxServer server;
+    /** What the server logged: what a caller isn't told is here. */
+    private final List<String> logged = new java.util.concurrent.CopyOnWriteArrayList<>();
     private final HttpClient http = HttpClient.newHttpClient();
 
     @BeforeEach void start() throws Exception {
-        server = FornaxServer.builder().port(0).engines(engines).log(s -> {}).maxBodyBytes(1 << 20).build().start();
+        server = FornaxServer.builder().port(0).engines(engines).log(logged::add).maxBodyBytes(1 << 20).build().start();
     }
 
     @AfterEach void stop() { server.close(); }
@@ -74,9 +76,41 @@ class FornaxServerTest {
         var r = post("/v1/chat/completions", "{\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
         assertEquals(503, r.statusCode(), r.body());
         assertEquals("model_failed", get(json(r), "error", "code"));
-        assertFalse(r.body().contains("someone"), r.body());
+        assertEquals(org.liberationdata.fornax.api.ModelFailedException.FAILED, get(json(r), "error", "message"),
+                "the in-process message: no path, file or pid, which the log has");
+        assertFalse(r.body().contains("m.gguf"), r.body());
         assertEquals("false", r.headers().firstValue("x-should-retry").orElseThrow());
         assertTrue(r.headers().firstValue("Retry-After").isEmpty());
+        assertTrue(logged.stream().anyMatch(l -> l.contains("/home/someone/models/m.gguf")),
+                "the detail is logged: " + logged);
+    }
+
+    /**
+     * A failed model's 503 has the fixed message whatever the engine's said: a pool key (a path), a worker's pid, the
+     * backend's words. Not cut to file names, as a 500's is: none of it is the caller's.
+     */
+    @Test void aFailedModelsErrorSaysNothingOfTheMachine() {
+        var e = ApiError.server(new org.liberationdata.fornax.ModelFailedException(
+                "/home/someone/models/m.gguf doesn't fit beside a failed model's memory (worker fornax-1, pid 4242;"
+                + " the cause: vk::DeviceLostError)"));
+        assertEquals(503, e.status);
+        assertEquals("model_failed", e.code);
+        assertEquals(org.liberationdata.fornax.api.ModelFailedException.FAILED, e.getMessage());
+        assertEquals(org.liberationdata.fornax.api.ModelFailedException.FAILED, get(e.body(), "error", "message"));
+    }
+
+    /** A failure mid-stream is told the same short message, in an error event; the detail goes to the server's log. */
+    @Test void aFailedModelMidStreamIsToldTheSameMessage() throws Exception {
+        engines.failure = new org.liberationdata.fornax.ModelFailedException("a computation failed in /home/someone/models/m.gguf");
+        engines.failAfter = 2;
+        var r = post("/v1/chat/completions", "{\"stream\": true, \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
+        assertEquals(200, r.statusCode());
+        assertFalse(r.body().contains("m.gguf"), r.body());
+        String[] blocks = r.body().strip().split("\n\n");
+        Object last = org.liberationdata.fornax.Json.parse(blocks[blocks.length - 1].substring(6));
+        assertEquals("model_failed", get(last, "error", "code"));
+        assertEquals(org.liberationdata.fornax.api.ModelFailedException.FAILED, get(last, "error", "message"));
+        assertTrue(logged.stream().anyMatch(l -> l.contains("/home/someone/models/m.gguf")), logged.toString());
     }
 
     /** The pool's refusal once the device is lost, which every request that needs a model loaded gets: it says to restart. */
@@ -87,7 +121,8 @@ class FornaxServerTest {
         var r = post("/v1/chat/completions", "{\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
         assertEquals(503, r.statusCode(), r.body());
         assertEquals("model_failed", get(json(r), "error", "code"));
-        assertEquals(lost, get(json(r), "error", "message"));
+        assertEquals(org.liberationdata.fornax.api.ModelFailedException.DEVICE_LOST, get(json(r), "error", "message"),
+                "the in-process message, which says to restart; the backend's own words are in the log");
         assertEquals("false", r.headers().firstValue("x-should-retry").orElseThrow());
     }
 

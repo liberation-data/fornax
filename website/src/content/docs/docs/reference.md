@@ -200,8 +200,8 @@ on the classpath. `fornax-llama` runs chat (a vision model's too) and embeddings
 not yet downloaded is downloaded on its first call, as `new LlamaModel("qwen3-4b")` does; `Fornax.open(id)` itself
 downloads and loads nothing. The models a `Fornax` loads share one memory budget, the server's default (24 GB, idle
 ones unloaded after 15 minutes), and load with the server's default context (8192 tokens), so a call answers and fails
-alike in-process and on a server: a request's fault is an `IllegalArgumentException` on either, and `close()` cuts off
-calls under way on either. With no engine here for what is asked, the error says which module to add.
+alike in-process and on a server: a request's fault is an `IllegalArgumentException` on either, a model that failed
+on the GPU a `ModelFailedException` with the same message on either, and `close()` cuts off calls under way on either. With no engine here for what is asked, the error says which module to add.
 
 | Type | |
 |---|---|
@@ -209,6 +209,7 @@ calls under way on either. With no engine here for what is asked, the error says
 | `FornaxConfig` | where each model runs: `local()`, `fromEnvironment()`, `fromSettings(lookup)` or `builder()` (`server(uri[, key])`, `model(id, server[, key])`, `local(id)`) |
 | `Model`, `Capability` | a model's `id()` and traits (`capabilities()`); `as(Chat.class)` or `is(...)`, checked before any call; `UnsupportedCapabilityException` for a trait it lacks |
 | `Chat`, `Embedder`, `Transcriber` | `chat(messages)` and `chatAsync` (a `Reply`; cancelling its future stops the answer, in-process or on a server, where it is streamed so the server sees the client go), `embed(texts)` (`Embeddings`), `transcribe(samples, sampleRate[, language])` (a `Transcription`) |
+| `ModelFailedException` | a model that failed part-way, usually on the GPU (an `IllegalStateException`): not the request's fault, so not to be sent again as it is. In-process and from a server alike, its message is one of two fixed sentences, `ModelFailedException.FAILED` (the next call loads the model again) or `DEVICE_LOST` (`deviceLost()`: restart the application), deliberately short: no path or worker, which in-process are in its cause, and on a server in its log. fornax-core's own, which the engines throw with the detail, is one; `of(cause)` gives the short one |
 | `Message`, `ModelInfo` | a chat's turn (`system`, `user`, `assistant`), and a model `models(...)` lists with its traits |
 | `spi.LocalProvider` | for engine modules: runs models in-process, found through `ServiceLoader` as a `LocalProvider.Factory`, which `create(config, shared)` gets the `Fornax`'s `LocalProvider.Shared` state: one of each type for all its providers (their models' pool), closed after them. fornax-llama's `LlamaProvider` and fornax-whisper's `WhisperProvider` are two, each over fornax-core's `InProcessProvider` |
 

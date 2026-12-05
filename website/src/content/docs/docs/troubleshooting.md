@@ -72,7 +72,9 @@ this, on the backends that report it:
 - Only if the close itself fails part-way (the device was lost) is its memory kept until the process ends
   (`keepsMemory()` is then true). A `ModelPool` counts that memory against its budget, and after a second such close of
   the same model, four in all, or two holding more than a quarter of the budget, it says to restart.
-- The OpenAI server answers 503 with the code `model_failed`.
+- The OpenAI server answers 503 with the code `model_failed`, and a short fixed message: the detail is in its log.
+  fornax-api's `Fornax` throws its own `ModelFailedException` with that same message, in-process (with the detail as
+  its cause) or from a server.
 - A model that fails in a compute as it loads keeps its memory. After three of those, no model is loaded by that
   engine until the process is restarted.
 - An [isolated](/docs/guides/isolation/) model is different: only the call in progress fails (and any other of its

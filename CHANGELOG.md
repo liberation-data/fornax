@@ -13,6 +13,14 @@
   all its providers (the pool), which `Fornax.close()` closes after them. New in fornax-core: `InProcessProvider`, which the engine modules'
   providers extend, and `EngineFailure`, which reads an engine's `(rc=N)` codes for them and the server alike;
   `ModelPool.DEFAULT_BUDGET_BYTES` and `DEFAULT_IDLE_TIMEOUT`; `WhisperModel.Alignment.ofFile(path)`.
+- A model that failed part-way, usually on the GPU, is fornax-api's `ModelFailedException` (an `IllegalStateException`,
+  with `deviceLost()`) in-process and from a server alike, with the same message: one of two fixed sentences
+  (`ModelFailedException.FAILED`: the next call loads the model again; `DEVICE_LOST`: restart the application). The
+  message is deliberately short: a failure's detail can name a model's path, a worker's pid or the backend's words, which
+  in-process are in its cause and on a server in its log. fornax-core's `ModelFailedException` now extends it, still an
+  `IllegalStateException`, with the same constructor and `deviceLost()`; `ModelFailedException.of(cause)` gives the
+  short one. Fornax4j Server's 503 (`model_failed`, `x-should-retry: false`) now carries that message rather than the
+  engine's, whose paths it cut to file names; the contract suite pins both sides.
 - A new artifact, `org.fornax4j:fornax`: every engine at once (`fornax-api`, `fornax-core`, `fornax-llama`,
   `fornax-whisper`, `fornax-tts`, `fornax-sd`, `fornax-acestep`, `fornax-yue2`, `fornax-demucs`), dependencies only. The
   error for a capability no engine here runs names it beside the engine's own module.

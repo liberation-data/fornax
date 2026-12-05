@@ -100,7 +100,8 @@ public final class LlamaProvider extends InProcessProvider {
     /**
      * An embedding's failure as an {@link IllegalArgumentException} (a text longer than the context is the request's
      * fault, as on a server), with the message a server's 400 gives: the engine's without its code. A model that failed
-     * ({@link ModelFailedException}: the GPU, not the request) stays as it is, as the server lets it through as a 500.
+     * ({@link ModelFailedException}: the GPU, not the request) stays as it is, for {@code InProcessProvider} to tell
+     * as fornax-api's, as the server tells it with a 503.
      */
     static RuntimeException embedError(IllegalStateException e) {
         if (e instanceof ModelFailedException failed) return failed;

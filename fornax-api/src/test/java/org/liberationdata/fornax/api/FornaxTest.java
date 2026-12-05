@@ -58,6 +58,16 @@ class FornaxTest {
         String auth = ex.getRequestHeaders().getFirst("Authorization");
         if (auth != null) seen.put("auth", auth);
         if ("Bearer wrong".equals(auth)) { send(ex, 401, "{\"error\":{\"message\":\"no such key\",\"type\":\"invalid_request_error\"}}"); return; }
+        // a failed model, as Fornax4j Server answers for one: a 503, code model_failed (in a JSON body or a form field)
+        if (!path.startsWith("/v1/models") && seen.get(path).contains("gpu-")) {
+            String message = seen.get(path).contains("gpu-lost")
+                    ? ModelFailedException.DEVICE_LOST : ModelFailedException.FAILED;
+            if (!seen.get(path).contains("\"stream\":true")) {
+                send(ex, 503, "{\"error\":{\"message\":\"" + message + "\",\"type\":\"server_error\",\"param\":null,"
+                        + "\"code\":\"model_failed\"}}");
+                return;
+            }
+        }
         switch (path) {
             case "/v1/models" -> send(ex, 200, "{\"object\":\"list\",\"data\":[" + CHAT + "," + EMBED + "," + WHISPER + ","
                     + "{\"id\":\"future\",\"capabilities\":[\"telepathy\"]}]}");
@@ -66,6 +76,8 @@ class FornaxTest {
             case "/v1/models/whisper-base.en" -> send(ex, 200, WHISPER);
             case "/v1/models/org/name:TAG" -> send(ex, 200, "{\"id\":\"org/name:TAG\",\"capabilities\":[\"chat\"]}");
             case "/v1/models/gone" -> send(ex, 200, "{\"id\":\"gone\",\"capabilities\":[\"chat\"]}");
+            case "/v1/models/gpu-failed", "/v1/models/gpu-lost" -> send(ex, 200, "{\"id\":\"" + path.substring(11)
+                    + "\",\"capabilities\":[\"chat\",\"embedding\",\"transcription\"]}");
             case "/v1/models/slow", "/v1/models/midstream", "/v1/models/badmid", "/v1/models/cut" ->
                     send(ex, 200, "{\"id\":\"" + path.substring(11) + "\",\"capabilities\":[\"chat\"]}");
             case "/v1/models/broken" -> send(ex, 500, "oops");
@@ -110,9 +122,12 @@ class FornaxTest {
         b.append(chunk.formatted("{\"content\":\"Rayleigh \"}", "null"));
         if (request.contains("\"model\":\"midstream\""))
             b.append("data: {\"error\":{\"message\":\"out of memory\",\"type\":\"server_error\",\"param\":null,\"code\":null}}\n\n");
+        else if (request.contains("\"model\":\"gpu-failed\""))
+            b.append("data: {\"error\":{\"message\":\"" + ModelFailedException.FAILED
+                    + "\",\"type\":\"server_error\",\"param\":null,\"code\":\"model_failed\"}}\n\n");
         else if (request.contains("\"model\":\"badmid\""))
             b.append("data: {\"error\":{\"message\":\"bad schema\",\"type\":\"invalid_request_error\"}}\n\n");
-        if (!request.contains("\"model\":\"cut\"")) {
+        if (!request.contains("\"model\":\"cut\"") && !request.contains("\"model\":\"gpu-failed\"")) {
             b.append(chunk.formatted("{\"content\":\"\\u00e9\"}", "null"));
             b.append(chunk.formatted("{}", "\"stop\""));
             b.append("data: {\"object\":\"chat.completion.chunk\",\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3,"
@@ -181,6 +196,54 @@ class FornaxTest {
             assertInstanceOf(IllegalArgumentException.class, request.getCause());
             assertEquals("bad schema", request.getCause().getMessage());
         }
+    }
+
+    /**
+     * A model that failed on the server is fornax-api's ModelFailedException, with the server's message as it is (the
+     * in-process one: no base before it), for every call: a 503 for chat, embeddings and transcription, and an error
+     * event mid-stream for an async chat.
+     */
+    @Test
+    void aModelThatFailedOnTheServerIsAModelFailedException() {
+        try (Fornax fornax = remote()) {
+            Model m = fornax.open("gpu-failed");
+            List<Message> hi = List.of(Message.user("hi"));
+            List<Throwable> all = List.of(
+                    assertThrows(ModelFailedException.class, () -> m.as(Chat.class).chat(hi)),
+                    assertThrows(ExecutionException.class,
+                            () -> m.as(Chat.class).chatAsync(hi).get(10, TimeUnit.SECONDS)).getCause(),
+                    assertThrows(ModelFailedException.class, () -> m.as(Embedder.class).embed(List.of("a"))),
+                    assertThrows(ModelFailedException.class,
+                            () -> m.as(Transcriber.class).transcribe(new float[16000], 16000)));
+            for (Throwable e : all) {
+                assertInstanceOf(ModelFailedException.class, e);
+                assertEquals(ModelFailedException.FAILED, e.getMessage());
+                assertFalse(((ModelFailedException) e).deviceLost());
+            }
+            var lost = assertThrows(ModelFailedException.class, () -> fornax.open("gpu-lost").as(Chat.class).chat(hi));
+            assertEquals(ModelFailedException.DEVICE_LOST, lost.getMessage());
+            assertTrue(lost.deviceLost());
+        }
+    }
+
+    /** The message a caller is told: one of two fixed ones, whatever the detail said, which stays as the cause. */
+    @Test
+    void aFailuresMessageIsFixedAndItsDetailIsTheCause() {
+        var detail = new IllegalStateException("the model failed (rc=17): /home/someone/models/m.gguf in worker"
+                + " fornax-1 (pid 4242) (the cause: vk::DeviceLostError)");
+        var e = ModelFailedException.of(detail);
+        assertEquals(ModelFailedException.FAILED, e.getMessage());
+        assertFalse(e.getMessage().contains("/") || e.getMessage().contains("4242"), e.getMessage());
+        assertSame(detail, e.getCause());
+        assertFalse(e.deviceLost());
+        var lost = ModelFailedException.of(new IllegalStateException("ggml_vulkan: /dev/dri/card1: the GPU device was"
+                + " lost; restart the application"));
+        assertEquals(ModelFailedException.DEVICE_LOST, lost.getMessage());
+        assertTrue(lost.deviceLost());
+        assertTrue(ModelFailedException.of(lost).deviceLost(), "one already told, told the same");
+        assertEquals(ModelFailedException.FAILED, ModelFailedException.of(new IllegalStateException()).getMessage(),
+                "a cause with no message");
+        assertInstanceOf(IllegalStateException.class, e, "as the engines threw before 0.3.5's own");
     }
 
     /** Server-sent events as the spec has them: data over several lines, CRLF line ends, no space after the colon. */

@@ -7,6 +7,7 @@ import org.liberationdata.fornax.api.Embedder;
 import org.liberationdata.fornax.api.Embeddings;
 import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.Model;
+import org.liberationdata.fornax.api.ModelFailedException;
 import org.liberationdata.fornax.api.ModelInfo;
 
 import java.util.List;
@@ -38,6 +39,25 @@ abstract class EmbedderContract {
     void refusesNoTextsAndEmptyOnes() {
         assertThrows(IllegalArgumentException.class, () -> embedder().embed(List.of()));
         assertThrows(IllegalArgumentException.class, () -> embedder().embed(List.of("a brick kiln", "")));
+    }
+
+    /**
+     * A model whose computation fails part-way (the test build's throw, as a GPU failing) is fornax-api's
+     * {@link ModelFailedException}, with the one fixed message on both sides, rather than the bad request an engine's
+     * other embedding failures are; the next call, on a fresh open, loads it again. Skipped unless a test build.
+     */
+    @Test
+    void aModelThatFailsPartWayIsToldTheSameWayAndLoadedAgain() {
+        LlamaTestBuild.assumeTestBuild();
+        List<String> texts = List.of("a brick kiln");
+        float[] before = embedder().embed(texts).vectors()[0];   // loaded, so that the throw is the call's
+        LlamaTestBuild.throwAt(1);
+        try {
+            var e = assertThrows(ModelFailedException.class, () -> embedder().embed(texts));
+            assertEquals(ModelFailedException.FAILED, e.getMessage());
+            assertFalse(e.deviceLost());
+        } finally { LlamaTestBuild.throwAt(0); }
+        assertEquals(1.0, dot(before, embedder().embed(texts).vectors()[0]), 1e-3, "loaded again, the same model");
     }
 
     /** Listed by the name it was opened with, and with the traits it opens with, wherever it runs. */
