@@ -46,12 +46,20 @@ public interface LocalProvider extends AutoCloseable {
     /** The traits it can run at all, whatever the model: to say which module to add when none can. */
     Set<Capability> capabilities();
 
-    /** The model by this name, or null if it isn't one this provider runs. Nothing loads until a call. */
+    /**
+     * The model by this name, or null if it isn't one this provider runs. Nothing loads until a call.
+     *
+     * @throws IllegalArgumentException for a model of a kind it runs that it can't run (Qwen3-ASR for whisper's
+     *                                  transcription): {@code Fornax.open} asks no other provider
+     */
     Model open(String id);
 
     /** The models it would run here. */
     List<ModelInfo> models();
 
-    /** Unloads what it loaded. */
+    /**
+     * Cuts off its calls under way and frees what it holds itself; models it keeps in its {@link Shared} state (the
+     * pool) are unloaded when {@code Fornax.close()} closes that, after every provider.
+     */
     @Override void close();
 }

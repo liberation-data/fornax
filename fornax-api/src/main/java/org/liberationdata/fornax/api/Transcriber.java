@@ -9,6 +9,12 @@ public interface Transcriber extends Model {
     /** What is said in the audio, its language detected. */
     default Transcription transcribe(float[] samples, int sampleRate) { return transcribe(samples, sampleRate, null); }
 
-    /** What is said in the audio; {@code language} (such as {@code en}) null to detect it. */
+    /**
+     * What is said in the audio; {@code language} (such as {@code en}) null to detect it.
+     *
+     * @throws IllegalArgumentException before anything is sent or loaded, for no samples, a sample that is NaN or
+     *         infinite, or a rate below 8 kHz or above 384 kHz (resampling sizes the work by it); and for a language
+     *         the model doesn't know
+     */
     Transcription transcribe(float[] samples, int sampleRate, String language);
 }
