@@ -136,6 +136,9 @@ class KeysCommandTest {
         var e = assertThrows(Args.UsageException.class, () -> Keys.run(none, null, System.out, System.err));
         assertEquals("which keys file? Pass --file FILE (or set FORNAX_KEYS_FILE)", e.getMessage());
         assertThrows(Args.UsageException.class, () -> Keys.run(none, "  ", System.out, System.err));
+        var blank = Args.parse(List.of("list", "--file", " "), Keys.OPTIONS, Set.of());
+        assertEquals("which keys file? Pass --file FILE (or set FORNAX_KEYS_FILE)",
+                assertThrows(Args.UsageException.class, () -> Keys.run(blank, f.toString(), System.out, System.err)).getMessage());
         var add = Args.parse(List.of("add", "laptop"), Keys.OPTIONS, Set.of());
         var o = new ByteArrayOutputStream();
         assertEquals(0, Keys.run(add, f.toString(), new PrintStream(o, true, StandardCharsets.UTF_8), new PrintStream(new ByteArrayOutputStream())));

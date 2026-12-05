@@ -14,7 +14,8 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileAttribute;
-import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFileAttributes;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -55,7 +56,7 @@ import java.util.regex.Pattern;
  * server, which re-reads it while it runs, sees the old file or the new one, never half of one; and they hold a lock
  * ({@code FILE.lock}, next to it) while they read and write, so two at once can't lose each other's line. A file they
  * create is readable by its owner alone (0600, and a directory {@code add} makes for it 0700) on POSIX systems; one they
- * rewrite keeps its permissions.
+ * rewrite keeps its permissions, and its owner and group where the writer may set them.
  */
 public final class ApiKeys {
     private ApiKeys() {}
@@ -268,7 +269,7 @@ public final class ApiKeys {
      */
     private static void write(Path file, String content) throws IOException {
         Path dir = file.toAbsolutePath().getParent();
-        Set<PosixFilePermission> keep = posix() && Files.exists(file) ? Files.getPosixFilePermissions(file) : null;
+        PosixFileAttributes keep = posix() && Files.exists(file) ? Files.readAttributes(file, PosixFileAttributes.class) : null;
         Path tmp = Files.createTempFile(dir, "." + file.getFileName() + ".", ".tmp", ownerOnly(false));
         try {
             try (FileChannel ch = FileChannel.open(tmp, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
@@ -276,7 +277,7 @@ public final class ApiKeys {
                 while (b.hasRemaining()) ch.write(b);
                 ch.force(true);
             }
-            if (keep != null) Files.setPosixFilePermissions(tmp, keep);   // a rewrite keeps what the owner chose
+            if (keep != null) keepAccess(tmp, keep);
             try {
                 Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } catch (AtomicMoveNotSupportedException e) {
@@ -285,6 +286,22 @@ public final class ApiKeys {
         } finally {
             Files.deleteIfExists(tmp);
         }
+    }
+
+    /**
+     * Gives a rewrite the old file's owner, group and permissions: a server that reads the file as its owner or through
+     * its group (a service user's {@code 0640}) must still read it after a {@code keys revoke} run as root, or with
+     * another group, or it would answer 503 to everyone. Owner and group are kept where this user may set them (root
+     * may; anyone may pick a group they are in); where not, the rename goes ahead, as revoking must not wait on it.
+     */
+    private static void keepAccess(Path tmp, PosixFileAttributes old) throws IOException {
+        PosixFileAttributeView view = Files.getFileAttributeView(tmp, PosixFileAttributeView.class);
+        PosixFileAttributes now = view.readAttributes();
+        try { if (!now.owner().equals(old.owner())) view.setOwner(old.owner()); }
+        catch (IOException e) { /* not permitted: the writer's own */ }
+        try { if (!now.group().equals(old.group())) view.setGroup(old.group()); }
+        catch (IOException e) { /* not permitted: the writer's own */ }
+        view.setPermissions(old.permissions());   // after chown, which may clear bits
     }
 
     static boolean posix() { return FileSystems.getDefault().supportedFileAttributeViews().contains("posix"); }

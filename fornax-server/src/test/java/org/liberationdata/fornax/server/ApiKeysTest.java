@@ -10,6 +10,8 @@ import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFileAttributes;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -136,6 +138,27 @@ class ApiKeysTest {
         assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(dir.resolve("keys.lock"))));
         Files.setPosixFilePermissions(f, PosixFilePermissions.fromString("rw-r-----"));   // say, a server in the group
         ApiKeys.add(f, "b");
+        assertEquals("rw-r-----", PosixFilePermissions.toString(Files.getPosixFilePermissions(f)));
+    }
+
+    /** A server that reads the file through its group still can after a rewrite: the new file keeps the old one's group. */
+    @Test void aRewriteKeepsTheFilesGroup() throws Exception {
+        assumeTrue(ApiKeys.posix(), "POSIX only");
+        Path f = dir.resolve("keys");
+        ApiKeys.add(f, "a");
+        var groups = f.getFileSystem().getUserPrincipalLookupService();
+        var primary = Files.readAttributes(f, PosixFileAttributes.class).group();
+        Process id = new ProcessBuilder("id", "-Gn").start();
+        String other = java.util.Arrays.stream(new String(id.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip().split("\\s+"))
+                .filter(g -> !g.equals(primary.getName())).findFirst().orElse(null);
+        assumeTrue(other != null, "needs a second group to be in");
+        var group = groups.lookupPrincipalByGroupName(other);
+        Files.getFileAttributeView(f, PosixFileAttributeView.class).setGroup(group);
+        Files.setPosixFilePermissions(f, PosixFilePermissions.fromString("rw-r-----"));   // say, a server in that group
+        ApiKeys.add(f, "b");
+        assertEquals(group, Files.readAttributes(f, PosixFileAttributes.class).group());
+        ApiKeys.revoke(f, "a");
+        assertEquals(group, Files.readAttributes(f, PosixFileAttributes.class).group());
         assertEquals("rw-r-----", PosixFilePermissions.toString(Files.getPosixFilePermissions(f)));
     }
 
