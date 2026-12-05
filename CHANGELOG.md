@@ -12,6 +12,8 @@
   for, downloads it when allowed and leases it from a `ModelPool`, and `UnknownModelException`, for a name that names
   nothing here. They were the server's own; the engine modules' local providers for `fornax-api` (#324) will use them
   too. The server's behaviour is unchanged.
+- Fornax's modules share one JSON reader and writer (fornax-api's, internal), so they all parse alike: Studio's own
+  parser, which also took a few invalid forms (`01`, `1.`, unknown escapes), is gone.
 
 ## 0.3.5 (2026-12-05)
 

@@ -264,6 +264,20 @@ class LocalModelsTest {
         assertTrue(logged.contains("downloading qwen3-4b: " + ModelCatalog.require("qwen3-4b").title()), logged.toString());
     }
 
+    /** A reference to a file that isn't a GGUF is whisper.cpp's model for transcription, and a bad request for anything else. */
+    @Test void aReferenceThatIsntAGgufIsOnlyForTranscription() throws Exception {
+        String ref = "someone/whisper-GGML:ggml-tiny.bin";
+        String commit = "c".repeat(40);
+        Path repo = dir.resolve("hf/models--someone--whisper-GGML");
+        Files.createDirectories(repo.resolve("snapshots/" + commit));
+        Files.createDirectories(repo.resolve("refs"));
+        Files.writeString(repo.resolve("refs/main"), commit);
+        Path bin = Files.write(repo.resolve("snapshots/" + commit + "/ggml-tiny.bin"), new byte[] {0});
+        var m = models(false, ref);
+        assertEquals(Map.of("model", bin), m.find(ref, Capability.TRANSCRIPTION, true).files());
+        assertEquals(ref + " isn't a GGUF model (it names [model])", badRequest(() -> m.find(ref, Capability.CHAT, true)));
+    }
+
     /** A catalogue model already downloaded is found with its files, and nothing is downloaded for it. */
     @Test void aDownloadedCatalogueModelIsFoundWithItsFiles() throws Exception {
         var set = ModelCatalog.require("qwen3-0.6b");
