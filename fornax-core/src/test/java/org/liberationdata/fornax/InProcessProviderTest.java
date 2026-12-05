@@ -175,6 +175,28 @@ class InProcessProviderTest {
         p.close();   // again: nothing more to do
     }
 
+    /** An engine that fails to stop doesn't keep close() from stopping the others: the first failure, the rest in it. */
+    @Test
+    void closeStopsEveryCallPastAStopThatFails() throws Exception {
+        var p = new Echo(shared, hub());
+        p.blockUntilStopped = true;
+        p.stopFails = true;
+        List<CompletableFuture<Reply>> calls = List.of(
+                p.open(chatGguf("a.gguf").toString()).as(Chat.class).chatAsync(List.of(Message.user("a"))),
+                p.open(chatGguf("b.gguf").toString()).as(Chat.class).chatAsync(List.of(Message.user("b"))));
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (p.threads.size() < 2 && System.nanoTime() < deadline) LockSupport.parkNanos(1_000_000);
+        assertEquals(2, p.threads.size(), "both under way");
+        var e = assertThrows(IllegalStateException.class, p::close);
+        assertEquals("stop failed", e.getMessage());
+        assertEquals(1, e.getSuppressed().length, "the other's failure, in the first");
+        for (var call : calls) {
+            var x = assertThrows(ExecutionException.class, () -> call.get(10, TimeUnit.SECONDS));
+            assertEquals("this Fornax is closed", x.getCause().getMessage());
+        }
+        assertTrue(p.loaded.stream().allMatch(m -> m.stopped), "each engine was told to stop");
+    }
+
     /** Closed while it found or loaded its model, a call fails as one closed under way does, whatever the load said. */
     @Test
     void aCallWhoseModelCouldntLoadAsTheFornaxClosedSaysItIsClosed() throws Exception {
@@ -266,6 +288,8 @@ class InProcessProviderTest {
         final List<String> threads = new CopyOnWriteArrayList<>();
         final CountDownLatch started = new CountDownLatch(1);
         volatile boolean blockUntilStopped;
+        /** Whether stop() throws, once it has stopped the engine. */
+        volatile boolean stopFails;
         /** Run as a model loads, before it is made: to close or fail meanwhile. */
         volatile Runnable onLoad;
 
@@ -283,7 +307,10 @@ class InProcessProviderTest {
             return e;
         }
 
-        @Override protected void stop(AutoCloseable model) { ((Engine) model).stopped = true; }
+        @Override protected void stop(AutoCloseable model) {
+            ((Engine) model).stopped = true;
+            if (stopFails) throw new IllegalStateException("stop failed");
+        }
 
         Reply answer(Engine e, List<Message> messages) {
             threads.add(Thread.currentThread().getName());
