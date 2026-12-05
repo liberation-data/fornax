@@ -118,4 +118,14 @@ class LlamaProviderTest {
         var engine = new IllegalStateException("llama chat failed (rc=1): out of memory");
         assertSame(engine, LlamaProvider.chatError(engine));
     }
+
+    /** An embedding's failure is the request's, with the message a server's 400 gives: without the engine's code. */
+    @Test
+    void anEmbeddingsFailureIsABadRequestWithTheServersMessage() {
+        var tooLong = new IllegalStateException("llama embed failed (rc=2): input is too long for the context");
+        var e = LlamaProvider.embedError(tooLong);
+        assertInstanceOf(IllegalArgumentException.class, e);
+        assertEquals("input is too long for the context", e.getMessage());
+        assertSame(tooLong, e.getCause());
+    }
 }

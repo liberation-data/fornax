@@ -96,6 +96,14 @@ public final class LlamaProvider extends InProcessProvider {
         return EngineFailure.byRequest(e) ? new IllegalArgumentException(EngineFailure.withoutCode(e), e) : e;
     }
 
+    /**
+     * An embedding's failure as an {@link IllegalArgumentException} (a text longer than the context is the request's
+     * fault, as on a server), with the message a server's 400 gives: the engine's without its code.
+     */
+    static IllegalArgumentException embedError(IllegalStateException e) {
+        return new IllegalArgumentException(EngineFailure.withoutCode(e), e);
+    }
+
     /** A chat or embedding model: every interface llama.cpp has, its traits saying which it may be used as. */
     final class Handle extends InProcessProvider.Handle implements Chat, Embedder {
         Handle(String id, Set<Capability> traits) { super(id, traits); }
@@ -132,7 +140,7 @@ public final class LlamaProvider extends InProcessProvider {
             return call(id(), Capability.EMBEDDING, (LlamaModel m) -> {
                 LlamaModel.Embeddings e;
                 try { e = m.embeddings(checked, LlamaModel.EmbedOptions.DEFAULT); }
-                catch (IllegalStateException x) { throw new IllegalArgumentException(x.getMessage(), x); }
+                catch (IllegalStateException x) { throw embedError(x); }
                 return new Embeddings(e.vectors(), e.tokens());
             });
         }
