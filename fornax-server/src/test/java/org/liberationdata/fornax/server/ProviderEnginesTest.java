@@ -877,6 +877,22 @@ class ProviderEnginesTest {
         }
     }
 
+    /**
+     * The runtime a server makes in its constructor is closed with it, whether it stops or never starts (a model that
+     * won't download): tests start many servers in one JVM, and each runtime's pool has a reaper thread.
+     */
+    @Test void aServerClosesTheRuntimeItMade() throws Exception {
+        var server = FornaxServer.builder().port(0).hub(hub()).log(s -> {}).build().start();
+        var r = ((ProviderEngines) server.engines()).runtime();
+        assertFalse(r.closed());
+        server.close();
+        assertTrue(r.closed());
+
+        var failing = FornaxServer.builder().port(0).hub(hub()).model("qwen3-4b").log(s -> {}).build();   // offline
+        assertThrows(IllegalStateException.class, failing::start);
+        assertTrue(((ProviderEngines) failing.engines()).runtime().closed());
+    }
+
     /** With no options, today's: 24 GB, 15 minutes idle, 8192 tokens, one slot, no models, no downloads, the standard hub. */
     @Test void aServerWithNoOptionsHasTodaysDefaults() throws Exception {
         try (var server = FornaxServer.builder().port(0).log(s -> {}).build()) {
