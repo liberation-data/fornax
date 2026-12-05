@@ -587,9 +587,8 @@ public final class FornaxServer implements AutoCloseable {
                         + audio.sampleRate(), "file");
             noNul(language, "language");
             noNul(prompt, "prompt");
-            // whisper refuses a language it doesn't know: the request's fault, as it is in-process (fornax-api)
             try { t = engines.transcribe(model, audio, language, prompt); }
-            catch (IllegalArgumentException e) { throw ApiError.badRequest(e.getMessage(), "language"); }
+            catch (IllegalArgumentException e) { throw transcriptionError(e); }
         } finally { transcribing.release(); }
         String text = t.text().strip();
         switch (format) {
@@ -608,6 +607,19 @@ public final class FornaxServer implements AutoCloseable {
             }
             default -> json(ex, 200, Json.obj("text", text));
         }
+    }
+
+    /**
+     * What whisper refused, as the request's fault where it is, as it is in-process (fornax-api): a language it doesn't
+     * know ({@code unknown language: xx}, its rc -101) is the language's, and audio too long to resample to 16 kHz
+     * ({@code Audio.resample}) or with samples no sound has the file's. Anything else it refuses the server asked for
+     * (a temperature, a pool's slots), so it stays a 500.
+     */
+    static RuntimeException transcriptionError(IllegalArgumentException e) {
+        String m = String.valueOf(e.getMessage());
+        if (m.startsWith("unknown language")) return ApiError.badRequest(m, "language");
+        if (m.contains("sample")) return ApiError.badRequest(m, "file");
+        return e;
     }
 
     /**

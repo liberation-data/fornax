@@ -5,7 +5,6 @@ import org.junit.jupiter.api.io.TempDir;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.llama.LlamaModel.Options;
-import org.liberationdata.fornax.whisper.WhisperModel.Alignment;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -235,13 +234,6 @@ class CommandsTest {
         assertTrue(Chat.forModel(Options.DEFAULT, "qwen3.5-4b", true).thinking());
         assertTrue(Chat.forModel(Options.DEFAULT, null, false).thinking());   // a GGUF by path: as given
         assertTrue(Chat.forModel(Options.DEFAULT, "gpt-oss-120b", false).thinking());
-    }
-
-    @Test
-    void whisperFilesGetTheirAlignmentHeads() {
-        assertEquals(Alignment.BASE_EN, Transcribe.alignment(Path.of("/cache/snapshots/abc/ggml-base.en.bin")));
-        assertEquals(Alignment.LARGE_V3_TURBO, Transcribe.alignment(Path.of("ggml-large-v3-turbo-q5_0.bin")));
-        assertEquals(Alignment.NONE, Transcribe.alignment(Path.of("my-whisper.bin")));
     }
 
     @Test

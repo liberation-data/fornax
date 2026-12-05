@@ -295,6 +295,10 @@ final class PooledEngines implements Engines {
 
     // ---- models ----
 
+    /**
+     * The models it was started with, then what is here ({@link LocalModels#here}): those loaded, the catalogue's
+     * downloaded models and {@link #EMBEDDING} if it is downloaded, as fornax-api's in-process providers list theirs.
+     */
     @Override public List<Listed> models() {
         Map<String, Listed> out = new LinkedHashMap<>();
         Set<String> loaded = new java.util.HashSet<>();
@@ -304,33 +308,24 @@ final class PooledEngines implements Engines {
             String id = models.canonical(name, use);
             out.putIfAbsent(id, listed(id, use, loaded.contains(LocalModels.key(use, id))));
         }
-        for (String key : loaded) {
-            int colon = key.indexOf(':');
-            String id = key.substring(colon + 1);
-            out.putIfAbsent(id, listed(id, Capability.valueOf(key.substring(0, colon)), true));
-        }
-        for (ModelSet m : ModelCatalog.all()) {
-            if (!ModelCatalog.hasServerEndpoint(m.kind()) || !LocalModels.served(m) || out.containsKey(m.id())) continue;
-            if (hub.status(m).available()) out.put(m.id(), listed(m.id(), models.use(m.id()), false));
-        }
-        if (!out.containsKey(EMBEDDING) && hub.find(EMBEDDING_WEIGHTS.repo, EMBEDDING_WEIGHTS.modelFile).isPresent())
-            out.put(EMBEDDING, listed(EMBEDDING, Capability.EMBEDDING, false));
+        for (LocalModels.Here h : models.here(LocalModels.USES)) out.putIfAbsent(h.id(), listed(h.id(), h.use(), h.loaded()));
         return List.copyOf(out.values());
     }
 
     private Listed listed(String id, Capability use, boolean loaded) {
-        String kind = kind(id, use);
-        return new Listed(id, kind, loaded, facts(id, use), capabilities(id, kind));
+        return new Listed(id, kind(id, use), loaded, facts(id, use), capabilities(id, use));
     }
 
-    /** What a request can ask of the model here: nothing of one that every request is refused for. */
-    private List<String> capabilities(String id, String kind) {
-        return switch (kind) {
-            case "vision" -> jitllm ? List.of() : List.of("chat", "vision");   // as check() refuses
-            case "image" -> ModelCatalog.byName(id).filter(ModelCatalog::needsRefImage).isPresent() ? List.of() : List.of("image");   // as images() refuses
-            case "chat", "embedding", "speech", "transcription" -> List.of(kind);
-            default -> List.of();
-        };
+    /**
+     * What a request can ask of the model here: its traits ({@link LocalModels#traits}), as fornax-api's in-process
+     * providers give them, but nothing of one that every request is refused for.
+     */
+    private List<String> capabilities(String id, Capability use) {
+        ModelSet set = use == Capability.EMBEDDING ? null : ModelCatalog.byName(id).orElse(null);
+        Set<Capability> traits = LocalModels.traits(use, set);
+        if (traits.contains(Capability.VISION) && jitllm) return List.of();   // as check() refuses
+        if (traits.contains(Capability.IMAGE) && set != null && ModelCatalog.needsRefImage(set)) return List.of();   // as images() refuses
+        return traits.stream().map(c -> c.name().toLowerCase(Locale.ROOT)).toList();
     }
 
     /** A language or embedding model's facts, from its GGUF if it is here (nothing is fetched). Each file is read once. */

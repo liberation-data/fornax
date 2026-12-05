@@ -245,10 +245,19 @@ class InProcessProviderTest {
 
     @Test
     void aVisionModelChatsWithImagesToo() {
-        assertEquals(Set.of(Capability.CHAT, Capability.VISION), InProcessProvider.traits(Capability.CHAT,
+        assertEquals(Set.of(Capability.CHAT, Capability.VISION), LocalModels.traits(Capability.CHAT,
                 org.liberationdata.fornax.hub.ModelCatalog.byName("qwen3-vl-4b").orElseThrow()));
-        assertEquals(Set.of(Capability.CHAT), InProcessProvider.traits(Capability.CHAT, null));
-        assertEquals(Set.of(Capability.TRANSCRIPTION), InProcessProvider.traits(Capability.TRANSCRIPTION, null));
+        assertEquals(Set.of(Capability.CHAT), LocalModels.traits(Capability.CHAT, null));
+        assertEquals(Set.of(Capability.TRANSCRIPTION), LocalModels.traits(Capability.TRANSCRIPTION, null));
+        assertEquals(Set.of(Capability.EMBEDDING), LocalModels.traits(Capability.EMBEDDING, null));
+    }
+
+    /** A model of a kind its use doesn't take (a song model named for chat) can be asked nothing, as on a server. */
+    @Test
+    void aSetOfAKindItsUseDoesntTakeHasNoTraits() {
+        var song = org.liberationdata.fornax.hub.ModelCatalog.all().stream()
+                .filter(m -> m.kind() == org.liberationdata.fornax.hub.ModelSet.Kind.SONG).findFirst().orElseThrow();
+        assertEquals(Set.of(), LocalModels.traits(Capability.CHAT, song));
     }
 
     /** An engine whose chat answers with the last message, and whose embeddings are never called. */

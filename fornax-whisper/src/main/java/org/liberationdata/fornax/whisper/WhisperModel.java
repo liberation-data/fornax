@@ -106,7 +106,7 @@ public final class WhisperModel implements FailableModel {
 
         /**
          * The heads for one of whisper.cpp's own files ({@link Weights}), told by its file name, else {@code NONE}:
-         * what the server and the in-process provider load a model file with, as {@code fornax transcribe} does, as a
+         * what {@code fornax transcribe}, the server, Studio and the in-process provider load a model file with, as a
          * file found in the cache has lost the alias or reference that named it.
          */
         public static Alignment ofFile(Path model) {

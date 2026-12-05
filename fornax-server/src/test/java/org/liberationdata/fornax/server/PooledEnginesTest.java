@@ -464,6 +464,22 @@ class PooledEnginesTest {
                 "qwen3.embedding_length", width, "qwen3.context_length", 32768);
     }
 
+    /** A model loaded for a request is listed loaded, after those it was started with, with its use's traits. */
+    @Test void aLoadedModelIsListedLoadedAfterTheConfiguredOnes() {
+        var pool = new ModelPool(1L << 30, null);
+        AutoCloseable engine = () -> {};
+        try (var e = new PooledEngines(hub(), pool, List.of("qwen3-0.6b"), 0, 1, PullListener.NONE, s -> {}, true)) {
+            pool.acquire("CHAT:qwen3-vl-4b", 1, () -> engine).close();   // given back, it stays loaded
+            pool.acquire("EMBEDDING:" + REF, 1, () -> engine).close();
+            var listed = e.models();
+            assertEquals(List.of("qwen3-0.6b", "qwen3-vl-4b", REF), listed.stream().map(Engines.Listed::id).limit(3).toList());
+            assertEquals(List.of(false, true, true), listed.stream().map(Engines.Listed::loaded).limit(3).toList());
+            assertEquals(List.of("chat", "vision"), listed.get(1).capabilities());
+            assertEquals("embedding", listed.get(2).kind());
+            assertEquals(List.of("embedding"), listed.get(2).capabilities());
+        }
+    }
+
     @Test void aModelOnDiskIsListedWithItsHeadersFactsUnloaded() throws Exception {
         Path models = Files.createDirectories(dir.resolve("models"));
         var chat = ModelCatalog.byName("qwen3-0.6b").orElseThrow();

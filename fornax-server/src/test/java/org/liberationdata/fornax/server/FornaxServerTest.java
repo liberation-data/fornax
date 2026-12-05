@@ -482,14 +482,31 @@ class FornaxServerTest {
 
     /** A language whisper doesn't know is the request's fault (a 400), as fornax-api's in-process transcriber has it. */
     @Test void aLanguageWhisperDoesntKnowIsABadRequest() throws Exception {
+        var r = transcribeFailing(new IllegalArgumentException("unknown language: xx"));
+        assertEquals(400, r.statusCode(), r.body());
+        assertEquals("unknown language: xx", get(json(r), "error", "message"));
+        assertEquals("language", get(json(r), "error", "param"));
+    }
+
+    /** Audio too long to resample to whisper's 16 kHz is the file's fault, not the language's. */
+    @Test void audioTooLongToResampleIsTheFilesFault() throws Exception {
+        var r = transcribeFailing(new IllegalArgumentException("1500000000 samples at 8000 Hz are too many at 16000 Hz"));
+        assertEquals(400, r.statusCode(), r.body());
+        assertEquals("file", get(json(r), "error", "param"));
+    }
+
+    /** What whisper refuses that the server, not the request, asked for is the server's fault: a 500. */
+    @Test void anotherRefusalFromWhisperIsTheServers() throws Exception {
+        var r = transcribeFailing(new IllegalArgumentException("temperature must be a number, and its increment 0 or at least 0.001"));
+        assertEquals(500, r.statusCode(), r.body());
+    }
+
+    private HttpResponse<String> transcribeFailing(RuntimeException failure) throws Exception {
         java.io.File wav = java.io.File.createTempFile("fornax-server", ".wav");
         try {
             Audio.ofMono(new float[1600], 16000).writeWav(wav);
-            engines.transcribeFailure = new IllegalArgumentException("unknown language xx");
-            var r = multipart(Map.of("model", "whisper-base.en", "language", "xx"), java.nio.file.Files.readAllBytes(wav.toPath()));
-            assertEquals(400, r.statusCode(), r.body());
-            assertEquals("unknown language xx", get(json(r), "error", "message"));
-            assertEquals("language", get(json(r), "error", "param"));
+            engines.transcribeFailure = failure;
+            return multipart(Map.of("model", "whisper-base.en", "language", "xx"), java.nio.file.Files.readAllBytes(wav.toPath()));
         } finally {
             assertTrue(wav.delete());
         }

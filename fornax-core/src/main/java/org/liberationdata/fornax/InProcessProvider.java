@@ -7,19 +7,14 @@ import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.UnsupportedCapabilityException;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.FornaxHub;
-import org.liberationdata.fornax.hub.ModelCatalog;
-import org.liberationdata.fornax.hub.ModelRef;
 import org.liberationdata.fornax.hub.ModelReferences;
-import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.PullListener;
 
 import java.util.Collections;
 import java.util.EnumSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -78,13 +73,10 @@ public abstract class InProcessProvider implements LocalProvider {
     }
 
     private final Runtime runtime;
-    private final FornaxHub hub;
     private final LocalModels models;
     private final Set<Capability> capabilities;
     /** What it finds models for: its traits that are {@link LocalModels#USES}. */
     private final Set<Capability> uses;
-    /** The embedding models it knows by name, to their references. */
-    private final Map<String, String> embeddings;
     /** For each call under way, what stops it: {@link #close} runs them all. */
     private final Set<Runnable> running = ConcurrentHashMap.newKeySet();
     private volatile boolean closed;
@@ -101,8 +93,7 @@ public abstract class InProcessProvider implements LocalProvider {
         EnumSet<Capability> u = EnumSet.copyOf(capabilities);
         u.retainAll(LocalModels.USES);
         this.uses = Collections.unmodifiableSet(u);
-        this.embeddings = Map.copyOf(embeddings);
-        this.hub = Objects.requireNonNull(hub, "hub");
+        Objects.requireNonNull(hub, "hub");
         this.runtime = shared.get(Runtime.class, Runtime::new);
         System.Logger log = System.getLogger(getClass().getName());
         this.models = new LocalModels(hub, runtime.pool, List.of(), true, embeddings, PullListener.logging(),
@@ -111,7 +102,7 @@ public abstract class InProcessProvider implements LocalProvider {
 
     // ---- what the engine module provides ----
 
-    /** The handle for a model this provider runs, by the name it was opened with, with these traits ({@link #traits}). */
+    /** The handle for a model this provider runs, by the name it was opened with, with these traits ({@link LocalModels#traits}). */
     protected abstract Model model(String id, Set<Capability> traits);
 
     /** Loads a model found for its use ({@link Found#use()}): {@link LocalModels#lease} calls it, at most once a key. */
@@ -139,7 +130,7 @@ public abstract class InProcessProvider implements LocalProvider {
         Found f;
         try { f = models.find(id, use, false); }
         catch (UnknownModelException e) { return null; }
-        return model(id, traits(use, f.set()));
+        return model(id, LocalModels.traits(use, f.set()));
     }
 
     /**
@@ -148,28 +139,7 @@ public abstract class InProcessProvider implements LocalProvider {
      */
     @Override public List<ModelInfo> models() {
         checkOpen();
-        Map<String, ModelInfo> out = new LinkedHashMap<>();
-        for (var e : runtime.pool.entries()) {
-            int colon = e.key().indexOf(':');
-            Capability use = Capability.valueOf(e.key().substring(0, colon));
-            String id = e.key().substring(colon + 1);
-            // another provider of this Fornax may have loaded it: its catalogue set, not this one's finds
-            if (e.loaded() && uses.contains(use))
-                out.putIfAbsent(id, new ModelInfo(id, traits(use, ModelCatalog.byName(id).orElse(null))));
-        }
-        for (ModelSet m : ModelCatalog.all()) {
-            if (out.containsKey(m.id()) || !ModelCatalog.hasServerEndpoint(m.kind()) || !LocalModels.served(m)) continue;
-            Capability use = LocalModels.use(m.id(), Optional.empty());
-            if (uses.contains(use) && hub.status(m).available()) out.put(m.id(), new ModelInfo(m.id(), traits(use, m)));
-        }
-        if (uses.contains(Capability.EMBEDDING)) {
-            for (var e : embeddings.entrySet()) {
-                ModelRef r = ModelRef.parse(e.getValue());
-                if (!out.containsKey(e.getKey()) && hub.find(r.repo(), r.tag()).isPresent())
-                    out.put(e.getKey(), new ModelInfo(e.getKey(), Set.of(Capability.EMBEDDING)));
-            }
-        }
-        return List.copyOf(out.values());
+        return models.here(uses).stream().map(h -> new ModelInfo(h.id(), h.traits())).toList();
     }
 
     /**
@@ -190,16 +160,6 @@ public abstract class InProcessProvider implements LocalProvider {
     }
 
     // ---- for the handles ----
-
-    /**
-     * A model's traits for a use: a vision model's chat takes images too. The same as Fornax4j Server lists, so a
-     * model has the same traits in-process as on a server.
-     */
-    protected static Set<Capability> traits(Capability use, ModelSet set) {
-        if (use == Capability.CHAT && set != null && set.kind() == ModelSet.Kind.VISION)
-            return EnumSet.of(Capability.CHAT, Capability.VISION);
-        return EnumSet.of(use);
-    }
 
     /**
      * {@code work} on the model by this name, found for {@code use} (downloaded first if it isn't yet) and leased from

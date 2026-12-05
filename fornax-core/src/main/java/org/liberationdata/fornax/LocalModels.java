@@ -17,6 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -311,6 +312,52 @@ public final class LocalModels {
             log.accept("downloading " + m.id() + ": " + m.title());
             return hub.pull(m, pulls);
         } catch (IOException e) { throw new UncheckedIOException(m.id() + ": " + e.getMessage(), e); }
+    }
+
+    // ---- what is here ----
+
+    /** A model {@link #here} lists: its name, what it is found for, its traits for that ({@link #traits}), and whether it is loaded now. */
+    public record Here(String id, Capability use, Set<Capability> traits, boolean loaded) {}
+
+    /**
+     * The models here for these uses, each once: those loaded now, then the catalogue's downloaded models of kinds an
+     * endpoint takes ({@link ModelCatalog#hasServerEndpoint}) that are served, then the embedding models known by name
+     * that are downloaded. The server's {@code /v1/models} and the in-process providers' {@code Fornax.models()} list
+     * these, so the two list the same models; each adds its own (the server, the models it was started with).
+     */
+    public List<Here> here(Set<Capability> uses) {
+        Map<String, Here> out = new LinkedHashMap<>();
+        for (var e : pool.entries()) {
+            if (!e.loaded()) continue;
+            int colon = e.key().indexOf(':');
+            Capability use = Capability.valueOf(e.key().substring(0, colon));
+            String id = e.key().substring(colon + 1);
+            // the pool may be shared with another LocalModels: the catalogue's set, not this one's finds
+            if (uses.contains(use))
+                out.putIfAbsent(id, new Here(id, use, traits(use, ModelCatalog.byName(id).orElse(null)), true));
+        }
+        for (ModelSet m : ModelCatalog.all()) {
+            if (out.containsKey(m.id()) || !ModelCatalog.hasServerEndpoint(m.kind()) || !served(m)) continue;
+            Capability use = use(m.id(), Optional.empty());
+            if (uses.contains(use) && hub.status(m).available()) out.put(m.id(), new Here(m.id(), use, traits(use, m), false));
+        }
+        if (uses.contains(Capability.EMBEDDING))
+            for (String name : embeddings.keySet())
+                if (!out.containsKey(name) && embeddingFile(name).isPresent())
+                    out.put(name, new Here(name, Capability.EMBEDDING, traits(Capability.EMBEDDING, null), false));
+        return List.copyOf(out.values());
+    }
+
+    /**
+     * A model's traits for a use, from its catalogue set (null for a file or reference): a vision model's chat takes
+     * images too, and a set of a kind the use doesn't take (a song model named for chat) has none, as nothing can be
+     * asked of it. One mapping, so a model has the same traits in-process as on a server.
+     */
+    public static Set<Capability> traits(Capability use, ModelSet set) {
+        if (set == null || use == Capability.EMBEDDING) return Collections.unmodifiableSet(EnumSet.of(use));
+        if (use == Capability.CHAT && set.kind() == Kind.VISION)
+            return Collections.unmodifiableSet(EnumSet.of(Capability.CHAT, Capability.VISION));
+        return fits(set.kind(), use) ? Collections.unmodifiableSet(EnumSet.of(use)) : Set.of();
     }
 
     // ---- leasing ----
