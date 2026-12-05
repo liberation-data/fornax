@@ -53,6 +53,7 @@ public final class Fornax implements AutoCloseable {
      * Nothing loads yet; a server is asked for the model's traits.
      *
      * @throws IllegalArgumentException if no server or engine here has a model by this name
+     * @throws IllegalStateException if it would run in-process and no engine module is here
      */
     public Model open(String id) {
         Objects.requireNonNull(id, "id");
@@ -66,13 +67,16 @@ public final class Fornax implements AutoCloseable {
         throw new IllegalArgumentException("no model " + id + " here (models() lists them)");
     }
 
-    /** {@code open(id).as(Chat.class)}. */
+    /**
+     * {@code open(id).as(Chat.class)}, but an {@link IllegalStateException} saying which module to add, before
+     * anything else, if it would run in-process and no engine here chats.
+     */
     public Chat chat(String id) { return open(id, Chat.class); }
 
-    /** {@code open(id).as(Embedder.class)}. */
+    /** {@code open(id).as(Embedder.class)}, refused first as {@link #chat} is. */
     public Embedder embedder(String id) { return open(id, Embedder.class); }
 
-    /** {@code open(id).as(Transcriber.class)}. */
+    /** {@code open(id).as(Transcriber.class)}, refused first as {@link #chat} is. */
     public Transcriber transcriber(String id) { return open(id, Transcriber.class); }
 
     private <T> T open(String id, Class<T> api) {
