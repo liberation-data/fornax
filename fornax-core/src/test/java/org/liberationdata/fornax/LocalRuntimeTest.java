@@ -81,6 +81,38 @@ class LocalRuntimeTest {
         assertEquals(List.of("qwen3-4b"), s.models(), "copied: the caller's list can't change it after");
     }
 
+    /**
+     * An idle timeout of zero or less would unload every model a second after its call, not keep it: refused, as the
+     * server's flag is; null is the way to keep models.
+     */
+    @Test
+    void refusesAnIdleTimeoutThatIsntPositive() {
+        var d = settings(List.of());
+        for (Duration idle : List.of(Duration.ZERO, Duration.ofMinutes(-1))) {
+            var e = assertThrows(IllegalArgumentException.class, () -> new LocalRuntime.Settings(d.hub(), 1, idle, 2048, 1,
+                    List.of(), false, Map.of(), d.wording(), d.pulls(), d.log()));
+            assertEquals("idleTimeout must be more than 0 (null never unloads an idle model), not " + idle, e.getMessage());
+        }
+    }
+
+    /** A runtime that fails to be made (an embedding that isn't a reference) leaves no pool thread running. */
+    @Test
+    void aRuntimeThatFailsToBeMadeLeavesNoThreads() {
+        var d = settings(List.of());
+        var bad = new LocalRuntime.Settings(d.hub(), 1, Duration.ofMinutes(15), 2048, 1, List.of(), false,
+                Map.of("e", "not a reference"), d.wording(), d.pulls(), d.log());
+        long before = reapers();
+        assertThrows(IllegalArgumentException.class, () -> new LocalRuntime(bad));
+        long deadline = System.nanoTime() + 5_000_000_000L;   // a thread shut down ends soon after, not at once
+        while (reapers() > before && System.nanoTime() < deadline) Thread.onSpinWait();
+        assertEquals(before, reapers(), "the pool's idle reaper was shut down");
+    }
+
+    static long reapers() {
+        return Thread.getAllStackTraces().keySet().stream()
+                .filter(t -> t.isAlive() && t.getName().equals("fornax-model-pool-reaper")).count();
+    }
+
     /** The first provider makes the default one; a server's, put there before, is the one every provider gets. */
     @Test
     void aSharedStateHasOneRuntimeTheDefaultUnlessOneWasPutThere() {
@@ -96,6 +128,7 @@ class LocalRuntimeTest {
         assertFalse(own.closed());
         server.close();
         assertTrue(own.closed(), "closed with the state it was put in");
+        own.close();   // a server that closes it too: harmless
         assertThrows(IllegalStateException.class, () -> own.pool().acquire("k", 1, () -> () -> {}));
     }
 

@@ -74,8 +74,9 @@ public final class LocalRuntime implements AutoCloseable {
          * Checked here rather than on a model's first load, where a bad setting would fail a request instead of the
          * start: as the server's flags are.
          *
-         * @throws IllegalArgumentException for a budget that isn't positive, a negative context, parallel below 1, or
-         *                                  parallel above 1 with the model's own context (0), which slots can't split
+         * @throws IllegalArgumentException for a budget or idle timeout that isn't positive, a negative context, parallel
+         *                                  below 1, or parallel above 1 with the model's own context (0), which slots
+         *                                  can't split
          */
         public Settings {
             Objects.requireNonNull(hub, "hub");
@@ -83,6 +84,9 @@ public final class LocalRuntime implements AutoCloseable {
             Objects.requireNonNull(pulls, "pulls");
             Objects.requireNonNull(log, "log");
             if (budgetBytes <= 0) throw new IllegalArgumentException("budgetBytes must be positive: " + budgetBytes);
+            if (idleTimeout != null && !idleTimeout.isPositive())   // the pool would unload each model a second after use
+                throw new IllegalArgumentException("idleTimeout must be more than 0 (null never unloads an idle model), not "
+                        + idleTimeout);
             if (contextSize < 0) throw new IllegalArgumentException("contextSize can't be negative: " + contextSize);
             if (parallel < 1) throw new IllegalArgumentException("parallel must be at least 1: " + parallel);
             if (parallel > 1 && contextSize == 0)
@@ -122,12 +126,21 @@ public final class LocalRuntime implements AutoCloseable {
     /** For each use, how the provider that runs it leases a model found for it: what {@link #warm} loads with. */
     private final Map<Capability, Function<Found, ? extends ModelPool.Lease<?>>> leases = new ConcurrentHashMap<>();
 
-    /** Its pool, its threads and its {@link LocalModels}, made now; nothing is loaded or downloaded. */
+    /**
+     * Its pool, its threads and its {@link LocalModels}, made now; nothing is loaded or downloaded.
+     *
+     * @throws IllegalArgumentException for an embedding model known by name whose reference doesn't name its file
+     */
     public LocalRuntime(Settings settings) {
         this.settings = Objects.requireNonNull(settings, "settings");
         this.pool = new ModelPool(settings.budgetBytes(), settings.idleTimeout());
-        this.models = new LocalModels(settings.hub(), pool, settings.models(), settings.allowDownloads(),
-                settings.embeddings(), settings.pulls(), settings.log(), settings.wording());
+        try {
+            this.models = new LocalModels(settings.hub(), pool, settings.models(), settings.allowDownloads(),
+                    settings.embeddings(), settings.pulls(), settings.log(), settings.wording());
+        } catch (RuntimeException e) {   // an embedding that isn't a reference: nobody else could stop the pool's reaper
+            close();
+            throw e;
+        }
     }
 
     /**
