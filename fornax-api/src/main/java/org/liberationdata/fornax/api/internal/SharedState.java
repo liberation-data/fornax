@@ -62,6 +62,24 @@ public final class SharedState implements LocalProvider.Shared, AutoCloseable {
     }
 
     /**
+     * Closes each provider, then this (the pool their models are in, which they may use until they are closed), past
+     * any that fails: so a {@code Fornax} and a Fornax4j Server, which make providers over one state, close them
+     * alike. Never throws.
+     *
+     * @return the first failure, with the rest suppressed in it, or null
+     */
+    public RuntimeException closeAfter(List<? extends LocalProvider> providers) {
+        RuntimeException first = null;
+        for (LocalProvider p : providers) {
+            try { p.close(); }
+            catch (RuntimeException e) { if (first == null) first = e; else first.addSuppressed(e); }
+        }
+        try { close(); }
+        catch (RuntimeException e) { if (first == null) first = e; else first.addSuppressed(e); }
+        return first;
+    }
+
+    /**
      * Closes each, the last made first, past any that fails: the first failure is thrown, the rest suppressed in it.
      * Once closed, it makes nothing more.
      */

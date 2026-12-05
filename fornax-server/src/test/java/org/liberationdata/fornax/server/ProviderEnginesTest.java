@@ -832,6 +832,25 @@ class ProviderEnginesTest {
         assertEquals("no provider here runs IMAGE", x.getMessage());
     }
 
+    /** A transcription provider without whole transcripts is refused too, and the provider made is closed, with its runtime. */
+    @Test void aTranscriptionProviderWithoutWholeTranscriptsIsRefused() {
+        List<InProcessProvider> made = new CopyOnWriteArrayList<>();
+        LocalProvider.Factory partial = (config, shared) -> {
+            var p = new InProcessProvider(shared, EnumSet.of(Capability.IMAGE, Capability.SPEECH, Capability.TRANSCRIPTION)) {
+                @Override protected Model model(String id, Set<Capability> traits) { return null; }
+                @Override protected AutoCloseable load(Found f) { return () -> {}; }
+                @Override protected void stop(AutoCloseable model) {}
+            };
+            made.add(p);
+            return p;
+        };
+        var x = assertThrows(IllegalStateException.class, () -> new ProviderEngines(settings(hub(), List.of(), 0, 1,
+                PullListener.NONE, s -> {}, false), FornaxServer.LanguageEngine.LLAMA_CPP, List.of(partial)));
+        assertEquals("the transcription provider gives no whole transcripts (Transcripts)", x.getMessage());
+        assertEquals(1, made.size());
+        assertEquals("this Fornax is closed", assertThrows(IllegalStateException.class, () -> made.getFirst().models()).getMessage());
+    }
+
     /** The server's runtime has every setting its Builder was given, and the providers run on it. */
     @Test void theServersRuntimeHasItsBuildersSettings() throws Exception {
         var hub = hub();

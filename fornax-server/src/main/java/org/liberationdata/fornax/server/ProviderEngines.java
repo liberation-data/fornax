@@ -147,7 +147,8 @@ final class ProviderEngines implements Engines {
                 throw new IllegalStateException("the transcription provider gives no whole transcripts (Transcripts)");
             this.transcripts = t;
         } catch (RuntimeException e) {   // nobody else could close what was made: the runtime's pool has a reaper thread
-            closeAll(made, e);
+            RuntimeException c = state.closeAfter(made);
+            if (c != null) e.addSuppressed(c);
             throw e;
         }
     }
@@ -442,18 +443,9 @@ final class ProviderEngines implements Engines {
      * Closes the providers, which stops the image or transcription each is running (speech, which the engine decodes
      * in one go, finishes first), and then the state, which closes the runtime: its pool unloads every model.
      */
-    @Override public void close() { closeAll(providers, null); }
-
-    /** {@link #close} for what has been made so far; failures are thrown, or added to {@code failing}'s when it fails already. */
-    private void closeAll(List<LocalProvider> made, RuntimeException failing) {
-        RuntimeException first = failing;
-        for (LocalProvider p : made) {
-            try { p.close(); }
-            catch (RuntimeException e) { if (first == null) first = e; else first.addSuppressed(e); }
-        }
-        try { state.close(); }
-        catch (RuntimeException e) { if (first == null) first = e; else first.addSuppressed(e); }
-        if (failing == null && first != null) throw first;
+    @Override public void close() {
+        RuntimeException first = state.closeAfter(providers);
+        if (first != null) throw first;
     }
 
     // ---- finding and loading ----
