@@ -3,10 +3,13 @@ package org.liberationdata.fornax.server;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.ModelPool;
 import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.internal.Languages;
 import org.liberationdata.fornax.api.internal.Requests;
+import org.liberationdata.fornax.api.internal.Wav;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.PullListener;
 import org.liberationdata.fornax.sd.ImageGeneration;
@@ -14,7 +17,6 @@ import org.liberationdata.fornax.server.Engines.ImageJob;
 import org.liberationdata.fornax.server.Engines.Stopper;
 import org.liberationdata.fornax.whisper.Transcript;
 
-import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -104,7 +106,7 @@ public final class FornaxServer implements AutoCloseable {
     /** The port it listens on unless told otherwise. */
     public static final int DEFAULT_PORT = 54154;
     /** The embedding model {@code /v1/embeddings} knows by name (Qwen3-Embedding 0.6B), and uses when a request names none. */
-    public static final String EMBEDDING_MODEL = PooledEngines.EMBEDDING;
+    public static final String EMBEDDING_MODEL = ProviderEngines.EMBEDDING;
 
     private final HttpServer http;
     private final ExecutorService executor;
@@ -140,10 +142,9 @@ public final class FornaxServer implements AutoCloseable {
             this.engines = b.engines;
             this.warm = () -> {};
         } else {
-            var pooled = new PooledEngines(b.hub != null ? b.hub : FornaxHub.standard(), new ModelPool(b.budgetBytes, b.idleTimeout),
-                    b.models, b.contextSize, b.parallel, b.pulls, b.log, b.allowDownloads, b.languageEngine);
-            this.engines = pooled;
-            this.warm = pooled::warm;
+            var provided = new ProviderEngines(b.settings(), b.languageEngine);
+            this.engines = provided;
+            this.warm = provided::warm;
         }
         this.http = HttpServer.create(new InetSocketAddress(address, b.port), 0);   // binds now: a port in use fails here
         // Platform threads: a generation is one long native call, which would pin a virtual thread's carrier throughout.
@@ -157,6 +158,9 @@ public final class FornaxServer implements AutoCloseable {
     }
 
     public static Builder builder() { return new Builder(); }
+
+    /** What it runs requests on: for tests, to see the runtime a server made from its Builder. */
+    Engines engines() { return engines; }
 
     /**
      * Downloads and loads the models given to {@link Builder#model}, then answers requests. Returns this.
@@ -191,7 +195,10 @@ public final class FornaxServer implements AutoCloseable {
         synchronized (stopped) { while (running) stopped.wait(); }
     }
 
-    /** Stops answering, waits a moment for requests in flight, stops the chat generations still running, and unloads every model. */
+    /**
+     * Stops answering, waits a moment for requests in flight, stops the generations still running (chats, images and
+     * transcriptions; speech, which the engine decodes in one go, is waited for), and unloads every model.
+     */
     @Override public void close() {
         // the listening socket is only released by the server's dispatcher, so one never started (a model that
         // wouldn't load) is started to be stopped, or its port stays taken
@@ -474,8 +481,8 @@ public final class FornaxServer implements AutoCloseable {
         ImageJob job = imageJob(body);
         String model = ChatRequest.model(body, engines.defaultModel(Capability.IMAGE));
         List<Object> data = new ArrayList<>();
-        for (BufferedImage img : engines.images(model, job))
-            data.add(Json.obj("b64_json", Base64.getEncoder().encodeToString(ImageGeneration.png(img))));
+        for (Image img : engines.images(model, job))   // the provider's PNGs, as the server encoded them (ImageGeneration.png)
+            data.add(Json.obj("b64_json", Base64.getEncoder().encodeToString(img.png())));
         json(ex, 200, Json.obj("created", System.currentTimeMillis() / 1000, "data", data, "output_format", "png",
                 "size", job.width() + "x" + job.height()));
     }
@@ -494,29 +501,29 @@ public final class FornaxServer implements AutoCloseable {
      */
     static ImageJob imageJob(Map<String, Object> body) {
         if (!(body.get("prompt") instanceof String prompt)) throw ApiError.badRequest("prompt is required", "prompt");
-        PooledEngines.checkField("prompt", () -> Requests.prompt(prompt));
+        ProviderEngines.checkField("prompt", () -> Requests.prompt(prompt));
         Object format = body.get("response_format");
         if (format != null && !"b64_json".equals(format))
             throw ApiError.badRequest("response_format must be b64_json: the server keeps no files to link to", "response_format");
         Object output = body.get("output_format");
         if (output != null && !"png".equals(output)) throw ApiError.badRequest("output_format must be png", "output_format");
         long n = body.get("n") == null ? 1 : ChatRequest.whole(body.get("n"), "n", 1);   // checked before it is an int: 2^32 + 1 isn't 1
-        PooledEngines.checkField("n", () -> Requests.imageCount(n));
+        ProviderEngines.checkField("n", () -> Requests.imageCount(n));
         Object size = body.get("size");
         int w = 1024, h = 1024;
         if (size != null && !"auto".equals(size)) {
             var wh = size instanceof String s ? SIZE.matcher(s) : null;
             if (wh == null || !wh.matches()) throw ApiError.badRequest("size must be WIDTHxHEIGHT, such as 1024x1024", "size");
             int width = Integer.parseInt(wh.group(1)), height = Integer.parseInt(wh.group(2));
-            PooledEngines.checkField("size", () -> Requests.imageSize(width, height));
+            ProviderEngines.checkField("size", () -> Requests.imageSize(width, height));
             w = width;
             h = height;
         }
         Long steps = body.get("steps") == null ? null : ChatRequest.whole(body.get("steps"), "steps", 1);
-        if (steps != null) PooledEngines.checkField("steps", () -> Requests.steps(steps));
+        if (steps != null) ProviderEngines.checkField("steps", () -> Requests.steps(steps));
         Object cfg = body.get("cfg_scale");
         if (cfg != null && !(cfg instanceof Number)) throw ApiError.badRequest("cfg_scale must be 0 or more", "cfg_scale");
-        if (cfg != null) PooledEngines.checkField("cfg_scale", () -> Requests.cfgScale(((Number) cfg).doubleValue()));
+        if (cfg != null) ProviderEngines.checkField("cfg_scale", () -> Requests.cfgScale(((Number) cfg).doubleValue()));
         long seed = body.get("seed") == null ? ImageGeneration.randomSeed() : ChatRequest.whole(body.get("seed"), "seed", 0);
         return new ImageJob(prompt, w, h, steps == null ? null : steps.intValue(), cfg == null ? null : ((Number) cfg).doubleValue(), seed, (int) n);
     }
@@ -533,7 +540,7 @@ public final class FornaxServer implements AutoCloseable {
     private void speech(HttpExchange ex) throws IOException {
         Map<String, Object> body = Json.object(body(ex));
         Object text = body.get("input");
-        String input = PooledEngines.checkedField("input", () -> Requests.speechText(text instanceof String s ? s : null, "input"));
+        String input = ProviderEngines.checkedField("input", () -> Requests.speechText(text instanceof String s ? s : null, "input"));
         String model = ChatRequest.model(body, engines.defaultModel(Capability.SPEECH));
         Object format = body.get("response_format");
         if (format != null && !"wav".equals(format)) throw ApiError.badRequest("response_format must be wav", "response_format");
@@ -543,10 +550,9 @@ public final class FornaxServer implements AutoCloseable {
         // 0 is the Java API's "the model's own pace", which a request asks for by leaving speed out
         if (speed != null && !(speed instanceof Number s && s.floatValue() != 0))   // 1e-50 is 0 as a float
             throw ApiError.badRequest("speed must be from 0.25 to 4", "speed");
-        float pace = speed == null ? 0 : PooledEngines.checkedField("speed", () -> Requests.speed(((Number) speed).floatValue()));
-        PooledEngines.checkField("voice", () -> Requests.voice((String) voice));
-        Audio audio = engines.speak(model, input, (String) voice, pace);
-        send(ex, 200, "audio/wav", audio.wav());
+        float pace = speed == null ? 0 : ProviderEngines.checkedField("speed", () -> Requests.speed(((Number) speed).floatValue()));
+        ProviderEngines.checkField("voice", () -> Requests.voice((String) voice));
+        send(ex, 200, "audio/wav", Wav.stereo16(engines.speak(model, input, (String) voice, pace)));
     }
 
     private void transcriptions(HttpExchange ex) throws IOException {
@@ -752,7 +758,7 @@ public final class FornaxServer implements AutoCloseable {
         private final Set<String> cors = new LinkedHashSet<>();
         private long budgetBytes = ModelPool.DEFAULT_BUDGET_BYTES;
         private Duration idleTimeout = ModelPool.DEFAULT_IDLE_TIMEOUT;
-        private int contextSize = 8192;
+        private int contextSize = LocalRuntime.Settings.DEFAULT_CONTEXT;
         private int parallel = 1;
         private FornaxHub hub;
         private PullListener pulls = PullListener.logging();
@@ -875,6 +881,15 @@ public final class FornaxServer implements AutoCloseable {
             if (bytes <= 0) throw new IllegalArgumentException("maxBufferedBytes must be more than 0, not " + bytes);
             this.maxBufferedBytes = bytes;
             return this;
+        }
+
+        /**
+         * The runtime's settings, its every choice from this builder: the in-process providers and the language models
+         * then find and keep models as the server's options say ({@link ProviderEngines}).
+         */
+        LocalRuntime.Settings settings() {
+            return new LocalRuntime.Settings(hub != null ? hub : FornaxHub.standard(), budgetBytes, idleTimeout, contextSize,
+                    parallel, models, allowDownloads, LocalRuntime.EMBEDDINGS, ProviderEngines.WORDING, pulls, log);
         }
 
         /** A test's engines instead of Fornax's. */

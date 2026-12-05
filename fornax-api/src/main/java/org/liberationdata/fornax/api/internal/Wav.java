@@ -28,16 +28,48 @@ public final class Wav {
      * samples.
      */
     public static byte[] write(int sampleRate, float[]... channels) {
-        int n = channels[0].length, c = channels.length, data = n * c * 2;
+        int n = channels[0].length, c = channels.length;
         for (float[] ch : channels)
             if (ch.length != n) throw new IllegalArgumentException("channels of " + n + " and " + ch.length + " samples");
-        ByteBuffer b = ByteBuffer.allocate(44 + data).order(ByteOrder.LITTLE_ENDIAN);
-        b.put("RIFF".getBytes(StandardCharsets.US_ASCII)).putInt(36 + data).put("WAVE".getBytes(StandardCharsets.US_ASCII));
-        b.put("fmt ".getBytes(StandardCharsets.US_ASCII)).putInt(16).putShort((short) 1).putShort((short) c)
-                .putInt(sampleRate).putInt(sampleRate * c * 2).putShort((short) (c * 2)).putShort((short) 16);
-        b.put("data".getBytes(StandardCharsets.US_ASCII)).putInt(data);
+        ByteBuffer b = header(sampleRate, c, n);
         for (int i = 0; i < n; i++) for (float[] ch : channels) b.putShort(pcm16(ch[i]));
         return b.array();
+    }
+
+    /**
+     * Speech as the stereo WAV a Fornax4j Server sends from {@code /v1/audio/speech}, both sides the same, each sample
+     * the 16-bit one it was read from ({@link #exact16}): so a server that speaks through an in-process
+     * {@link org.liberationdata.fornax.api.Speaker} sends the bytes it sent when it wrote the engine's audio itself
+     * ({@code Audio.wav()}). Written by {@link #write} instead, by 32767, each sample past half scale would come out a
+     * step nearer zero.
+     */
+    public static byte[] stereo16(Speech speech) {
+        float[] s = speech.samples();
+        ByteBuffer b = header(speech.sampleRate(), 2, s.length);
+        for (float x : s) {
+            short pcm = exact16(x);
+            b.putShort(pcm).putShort(pcm);
+        }
+        return b.array();
+    }
+
+    /**
+     * The 16-bit sample a sample read from a 16-bit WAV ({@link #sample16}) was: by 32768, the inverse of the read, so
+     * the round trip is exact. Clipped to the 16-bit range, for a sample that wasn't read so.
+     */
+    static short exact16(float sample) {
+        return (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, Math.round(sample * 32768f)));
+    }
+
+    /** A 16-bit PCM WAV's 44-byte header for {@code frames} frames of {@code channels}, ready for the samples. */
+    private static ByteBuffer header(int sampleRate, int channels, int frames) {
+        int data = frames * channels * 2;
+        ByteBuffer b = ByteBuffer.allocate(44 + data).order(ByteOrder.LITTLE_ENDIAN);
+        b.put("RIFF".getBytes(StandardCharsets.US_ASCII)).putInt(36 + data).put("WAVE".getBytes(StandardCharsets.US_ASCII));
+        b.put("fmt ".getBytes(StandardCharsets.US_ASCII)).putInt(16).putShort((short) 1).putShort((short) channels)
+                .putInt(sampleRate).putInt(sampleRate * channels * 2).putShort((short) (channels * 2)).putShort((short) 16);
+        b.put("data".getBytes(StandardCharsets.US_ASCII)).putInt(data);
+        return b;
     }
 
     /**

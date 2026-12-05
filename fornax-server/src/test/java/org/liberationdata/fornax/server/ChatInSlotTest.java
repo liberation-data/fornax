@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * A chat on a model with slots, as the server runs it ({@link PooledEngines#chatInSlot}), against a ModelThread with
+ * A chat on a model with slots, as the server runs it ({@link ProviderEngines#chatInSlot}), against a ModelThread with
  * lanes standing in for the model: an engine that streams numbered pieces and, stopped, ends with what it has, as the
  * batched llama.cpp shim does. No model is loaded.
  */
@@ -31,7 +31,7 @@ class ChatInSlotTest {
      * machine, and overflow instead.)
      */
     String chat(int n, java.util.function.Consumer<String> onContent, Stopper stop) {
-        return PooledEngines.chatInSlot(sub -> thread.<String, String>submit((c, sink) -> {
+        return ProviderEngines.chatInSlot(sub -> thread.<String, String>submit((c, sink) -> {
             for (int i = 0; i < n; i++) {
                 if (c.stopRequested()) return "stopped after " + i;
                 sink.accept(String.valueOf(i));
@@ -83,7 +83,7 @@ class ChatInSlotTest {
     }
 
     @Test void theEnginesRefusalIsTheSameApiErrorAsTheSerialPath() {
-        ApiError e = assertThrows(ApiError.class, () -> PooledEngines.chatInSlot(sub -> thread.<String, String>submit((c, sink) -> {
+        ApiError e = assertThrows(ApiError.class, () -> ProviderEngines.chatInSlot(sub -> thread.<String, String>submit((c, sink) -> {
             throw new IllegalStateException("llama chat failed (rc=2): the prompt is 9000 tokens, more than the context");
         }, sub), null, new Stopper()));
         assertEquals(400, e.status);

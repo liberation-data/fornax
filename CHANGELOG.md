@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Fornax4j Server runs `/v1/images/generations`, `/v1/audio/speech` and `/v1/audio/transcriptions` on the same
+  in-process providers that `Fornax.open()` gives a Java caller (fornax-sd's, fornax-tts's and fornax-whisper's), over
+  one `LocalRuntime` made from the server's options, so each of those capabilities has one implementation. Chat and
+  embeddings still load their models in the server, but in the same pool, under the same budget. Requests and replies
+  are unchanged, byte for byte: the same PNGs, the same WAV, the same errors. Stopping the server now stops an image or
+  a transcription under way, as it stops a chat, rather than waiting for it to finish (speech, which the engine
+  decodes in one go, is still waited for).
+
 - The in-process providers share a `LocalRuntime` (fornax-core), so that Fornax4j Server can run its routes on them
   later: one `ModelPool`, one `LocalModels` and the async threads, made from one `Settings` record (hub, budget, idle
   timeout, context size, `parallel`, the models it starts with, downloads, wording, pulls, log). `Fornax.open()` gives

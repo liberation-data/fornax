@@ -123,7 +123,7 @@ public final class Fornax implements AutoCloseable {
             try {
                 for (LocalProvider.Factory f : ServiceLoader.load(LocalProvider.Factory.class, loader)) found.add(f.create(config, state));
             } catch (RuntimeException | ServiceConfigurationError e) {   // else those made already stay open, unclosable
-                RuntimeException c = closeAll(found, state);
+                RuntimeException c = state.closeAfter(found);
                 if (c != null) e.addSuppressed(c);
                 throw e;
             }
@@ -159,25 +159,10 @@ public final class Fornax implements AutoCloseable {
     @Override public synchronized void close() {
         if (closed) return;
         closed = true;
-        RuntimeException first = providers == null ? null : closeAll(providers, shared);
+        RuntimeException first = providers == null ? null : shared.closeAfter(providers);
         for (RemoteServer s : servers.values()) s.close();
         servers.clear();
         if (first != null) throw first;
-    }
-
-    /**
-     * Closes every provider, then what they share (the pool their models are in, which they may use until they are
-     * closed), past any that fails: the first failure, with the rest suppressed in it, or null.
-     */
-    private static RuntimeException closeAll(List<LocalProvider> providers, SharedState shared) {
-        RuntimeException first = null;
-        for (LocalProvider p : providers) {
-            try { p.close(); }
-            catch (RuntimeException e) { if (first == null) first = e; else first.addSuppressed(e); }
-        }
-        try { shared.close(); }
-        catch (RuntimeException e) { if (first == null) first = e; else first.addSuppressed(e); }
-        return first;
     }
 
     @Override public String toString() {

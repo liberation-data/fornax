@@ -3,28 +3,54 @@ package org.liberationdata.fornax.server;
 import org.liberationdata.fornax.hub.ModelFacts;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.InProcessProvider;
 import org.liberationdata.fornax.LocalModels;
+import org.liberationdata.fornax.LocalModels.Found;
+import org.liberationdata.fornax.LocalRuntime;
+import org.liberationdata.fornax.ModelFailedException;
 import org.liberationdata.fornax.ModelPool;
+import org.liberationdata.fornax.ModelRefusedException;
 import org.liberationdata.fornax.UnknownModelException;
 import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.Image;
+import org.liberationdata.fornax.api.ImageMaker;
+import org.liberationdata.fornax.api.ImageRequest;
+import org.liberationdata.fornax.api.Model;
+import org.liberationdata.fornax.api.Speaker;
+import org.liberationdata.fornax.api.Speech;
+import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.GgufHeaderTest;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelFolders;
 import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.PullListener;
+import org.liberationdata.fornax.whisper.Transcript;
+import org.liberationdata.fornax.whisper.internal.Transcripts;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.util.EnumSet;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Which models a request may name: by default those the server was started with and catalogue models already
  * downloaded; with allowDownloads, any. The hub is offline over an empty cache, so nothing is downloaded or loaded.
+ * And the providers the routes run on: one runtime with the language models, warm through it, close stopping their
+ * calls, and their failures as the server's HTTP errors, with a provider of the test's own ({@link Fake}).
  */
-class PooledEnginesTest {
+class ProviderEnginesTest {
     static final String REF = "someone/some-model-GGUF:Q4_K_M";
     @TempDir Path dir;
 
@@ -33,15 +59,33 @@ class PooledEnginesTest {
                 .offline(true).build();
     }
 
-    PooledEngines engines(boolean allowDownloads, String... models) {
-        return new PooledEngines(hub(), new ModelPool(1L << 30, null), List.of(models), 0, 1, PullListener.NONE, s -> {}, allowDownloads);
+    ProviderEngines engines(boolean allowDownloads, String... models) {
+        return engines(hub(), List.of(models), 0, 1, PullListener.NONE, s -> {}, allowDownloads);
+    }
+
+    /** The server's engines over a runtime with these settings, a 1 GB budget and no idle timeout, on llama.cpp. */
+    static ProviderEngines engines(FornaxHub hub, List<String> models, int contextSize, int parallel, PullListener pulls,
+                                   java.util.function.Consumer<String> log, boolean allowDownloads) {
+        return engines(hub, models, contextSize, parallel, pulls, log, allowDownloads, FornaxServer.LanguageEngine.LLAMA_CPP);
+    }
+
+    static ProviderEngines engines(FornaxHub hub, List<String> models, int contextSize, int parallel, PullListener pulls,
+                                   java.util.function.Consumer<String> log, boolean allowDownloads,
+                                   FornaxServer.LanguageEngine engine) {
+        return new ProviderEngines(settings(hub, models, contextSize, parallel, pulls, log, allowDownloads), engine);
+    }
+
+    static LocalRuntime.Settings settings(FornaxHub hub, List<String> models, int contextSize, int parallel, PullListener pulls,
+                                          java.util.function.Consumer<String> log, boolean allowDownloads) {
+        return new LocalRuntime.Settings(hub, 1L << 30, null, contextSize, parallel, models, allowDownloads,
+                LocalRuntime.EMBEDDINGS, ProviderEngines.WORDING, pulls, log);
     }
 
     private Path gguf(String name, Object... header) throws Exception {
         return Files.write(dir.resolve(name), GgufHeaderTest.gguf(header));
     }
 
-    private static String listedKind(PooledEngines e, String id) {
+    private static String listedKind(ProviderEngines e, String id) {
         return e.models().stream().filter(m -> m.id().equals(id)).findFirst().orElseThrow(() -> new AssertionError(id)).kind();
     }
 
@@ -101,7 +145,7 @@ class PooledEnginesTest {
         var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(false).token(null)
                 .endpoint(java.net.URI.create("http://127.0.0.1:" + api.getAddress().getPort())).build();
         List<String> logged = new java.util.concurrent.CopyOnWriteArrayList<>();
-        try (var e = new PooledEngines(hub, new ModelPool(1L << 30, null), List.of(ref), 0, 1, PullListener.NONE, logged::add, false)) {
+        try (var e = engines(hub, List.of(ref), 0, 1, PullListener.NONE, logged::add, false)) {
             assertEquals(Capability.CHAT, e.use(ref), "before: its name says chat");
             try { e.warm(); } catch (RuntimeException | LinkageError notAModel) { /* a header alone doesn't load */ }
             assertTrue(logged.contains("loading " + ref + " for embeddings"), logged.toString());
@@ -118,7 +162,7 @@ class PooledEnginesTest {
     private void unsendable(String token) {
         var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(new ModelFolders(List.of(dir.resolve("models"))))
                 .offline(false).endpoint(java.net.URI.create("http://127.0.0.1:9")).token(token, "/home/someone/private/token").build();
-        try (var e = new PooledEngines(hub, new ModelPool(1L << 30, null), List.of(REF, "qwen3-4b"), 0, 1, PullListener.NONE, s -> {}, false)) {
+        try (var e = engines(hub, List.of(REF, "qwen3-4b"), 0, 1, PullListener.NONE, s -> {}, false)) {
             for (String model : List.of(REF, "qwen3-4b")) {   // a reference, and a catalogue model
                 ApiError x = assertThrows(ApiError.class, () -> e.chat(model, "{}", false, null, new Engines.Stopper()), model);
                 assertEquals(500, x.status, model);
@@ -214,7 +258,7 @@ class PooledEnginesTest {
         var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(false)
                 .endpoint(java.net.URI.create("http://someone:" + password + "@127.0.0.1:" + fake.getAddress().getPort()))
                 .retryDelay(java.time.Duration.ofMillis(1)).build();
-        try (var e = new PooledEngines(hub, new ModelPool(1L << 30, null), List.of(), 0, 1, PullListener.NONE, s -> {}, true)) {
+        try (var e = engines(hub, List.of(), 0, 1, PullListener.NONE, s -> {}, true)) {
             for (int status : new int[]{404, 500}) {
                 answer.set(status);
                 ApiError a = assertThrows(ApiError.class, () -> e.embed(REF, List.of("a")));
@@ -240,7 +284,7 @@ class PooledEnginesTest {
         }
         var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(new ModelFolders(List.of(dir.resolve("models"))))
                 .offline(false).endpoint(java.net.URI.create("someone:" + password + "@hub.example")).build();
-        try (var e = new PooledEngines(hub, new ModelPool(1L << 30, null), List.of(), 0, 1, PullListener.NONE, s -> {}, true)) {
+        try (var e = engines(hub, List.of(), 0, 1, PullListener.NONE, s -> {}, true)) {
             assertTrue(e.models().stream().anyMatch(m -> m.id().equals("qwen3-0.6b")));
             e.checkChat("qwen3-0.6b", false);
             ApiError a = assertThrows(ApiError.class, () -> e.embed(REF, List.of("a")));
@@ -273,16 +317,16 @@ class PooledEnginesTest {
     }
 
     @Test void aPromptLongerThanTheContextIsOpenAIsContextLengthError() {
-        var e = (ApiError) PooledEngines.engineError(new IllegalStateException("llama chat failed (rc=2): prompt (9000 tokens) exceeds context 8192"));
+        var e = (ApiError) ProviderEngines.engineError(new IllegalStateException("llama chat failed (rc=2): prompt (9000 tokens) exceeds context 8192"));
         assertEquals(400, e.status);
         assertEquals("context_length_exceeded", e.code);
         assertEquals("messages", e.param);
         assertEquals("prompt (9000 tokens) exceeds context 8192", e.getMessage());
-        var schema = (ApiError) PooledEngines.engineError(new IllegalStateException("llama chat failed (rc=6): bad schema"));
+        var schema = (ApiError) ProviderEngines.engineError(new IllegalStateException("llama chat failed (rc=6): bad schema"));
         assertEquals(400, schema.status);
         assertNull(schema.code);
         var other = new IllegalStateException("llama chat failed (rc=3): llama_process failed: 1");
-        assertSame(other, PooledEngines.engineError(other));
+        assertSame(other, ProviderEngines.engineError(other));
     }
 
     @Test void qwen3AsrIsRefusedForTranscriptionsWithTheWhisperModelsAndNotListed() throws Exception {
@@ -339,14 +383,14 @@ class PooledEnginesTest {
     }
 
     @Test void withParallelAChatModelHasSlotsButAVisionModelAndEmbeddingsHaveOne() {
-        try (var e = new PooledEngines(hub(), new ModelPool(1L << 30, null), List.of("qwen3-4b", "qwen3-vl-4b", REF), 2048, 4,
+        try (var e = engines(hub(), List.of("qwen3-4b", "qwen3-vl-4b", REF), 2048, 4,
                 PullListener.NONE, s -> {}, false)) {
             assertEquals(4, e.slots(e.find("qwen3-4b", Capability.CHAT, false)));
             assertEquals(4, e.slots(e.find(REF, Capability.CHAT, false)));
             assertEquals(1, e.slots(e.find("qwen3-vl-4b", Capability.CHAT, false)), "a model with slots takes no images");
             assertEquals(1, e.slots(e.find(REF, Capability.EMBEDDING, false)));
         }
-        assertThrows(IllegalArgumentException.class, () -> new PooledEngines(hub(), new ModelPool(1L << 30, null), List.of(), 0, 4,
+        assertThrows(IllegalArgumentException.class, () -> engines(hub(), List.of(), 0, 4,
                 PullListener.NONE, s -> {}, false), "slots need a context size each");
         assertThrows(IllegalArgumentException.class, () -> FornaxServer.builder().parallel(0));
         assertThrows(IllegalArgumentException.class, () -> FornaxServer.builder().parallel(257));
@@ -377,8 +421,8 @@ class PooledEnginesTest {
         assertEquals(before, reapers.getAsLong(), "no model pool left behind");
     }
 
-    PooledEngines jitllm(boolean allowDownloads, String... models) {
-        return new PooledEngines(hub(), new ModelPool(1L << 30, null), List.of(models), 0, 1, PullListener.NONE, s -> {},
+    ProviderEngines jitllm(boolean allowDownloads, String... models) {
+        return engines(hub(), List.of(models), 0, 1, PullListener.NONE, s -> {},
                 allowDownloads, FornaxServer.LanguageEngine.JITLLM);
     }
 
@@ -397,15 +441,15 @@ class PooledEnginesTest {
             ApiError startup = assertThrows(ApiError.class, e::warm);
             assertTrue(startup.getMessage().contains("vision model"), startup.getMessage());
         }
-        assertThrows(IllegalArgumentException.class, () -> new PooledEngines(hub(), new ModelPool(1L << 30, null), List.of(),
+        assertThrows(IllegalArgumentException.class, () -> engines(hub(), List.of(),
                 2048, 4, PullListener.NONE, s -> {}, false, FornaxServer.LanguageEngine.JITLLM));
     }
 
     /** jitllm reserves an embedding model's whole context when it loads: llama.cpp's embedding default, not 8192. */
     @Test void aJitllmEmbeddingModelHasLlamaCppsEmbeddingContextAtMost() {
-        assertEquals(2048, PooledEngines.jitllmEmbeddingContext(8192));
-        assertEquals(2048, PooledEngines.jitllmEmbeddingContext(0));   // the model's own would reserve the most
-        assertEquals(512, PooledEngines.jitllmEmbeddingContext(512));
+        assertEquals(2048, ProviderEngines.jitllmEmbeddingContext(8192));
+        assertEquals(2048, ProviderEngines.jitllmEmbeddingContext(0));   // the model's own would reserve the most
+        assertEquals(512, ProviderEngines.jitllmEmbeddingContext(512));
     }
 
     /** Qwen-Image-Edit needs a picture, which /v1/images/generations doesn't take: refused, naming the image models that don't. */
@@ -436,7 +480,7 @@ class PooledEnginesTest {
         }
     }
 
-    private ModelFacts factsOf(PooledEngines e, String id) {
+    private ModelFacts factsOf(ProviderEngines e, String id) {
         return e.models().stream().filter(m -> m.id().equals(id)).findFirst().orElseThrow().facts();
     }
 
@@ -447,9 +491,9 @@ class PooledEnginesTest {
 
     /** A model loaded for a request is listed loaded, after those it was started with, with its use's traits. */
     @Test void aLoadedModelIsListedLoadedAfterTheConfiguredOnes() {
-        var pool = new ModelPool(1L << 30, null);
         AutoCloseable engine = () -> {};
-        try (var e = new PooledEngines(hub(), pool, List.of("qwen3-0.6b"), 0, 1, PullListener.NONE, s -> {}, true)) {
+        try (var e = engines(hub(), List.of("qwen3-0.6b"), 0, 1, PullListener.NONE, s -> {}, true)) {
+            var pool = e.runtime().pool();
             pool.acquire("CHAT:qwen3-vl-4b", 1, () -> engine).close();   // given back, it stays loaded
             pool.acquire("EMBEDDING:" + REF, 1, () -> engine).close();
             var listed = e.models();
@@ -505,7 +549,7 @@ class PooledEnginesTest {
             assertEquals(List.of("image"), byId.get("flux2-klein").get("capabilities"));
             assertEquals(List.of("speech"), byId.get("kokoro").get("capabilities"));
             assertEquals(List.of("transcription"), byId.get("whisper-base.en").get("capabilities"));
-            var embed = byId.get(PooledEngines.EMBEDDING);
+            var embed = byId.get(ProviderEngines.EMBEDDING);
             assertEquals(List.of("embedding"), embed.get("capabilities"));
             assertEquals(1024, ((Number) embed.get("dimensions")).intValue());
             assertEquals(32768, ((Number) embed.get("context_length")).intValue());
@@ -550,24 +594,24 @@ class PooledEnginesTest {
 
     /** What LocalModels throws, as the HTTP error a request gets: the one place the server maps them. */
     @Test void localModelsRefusalsAreTheirHttpErrors() {
-        var unknown = (ApiError) PooledEngines.apiError(new UnknownModelException("no model x"));
+        var unknown = (ApiError) ProviderEngines.apiError(new UnknownModelException("no model x"));
         assertEquals(404, unknown.status);
         assertEquals("model_not_found", unknown.code);
         assertEquals("model", unknown.param);
         assertEquals("no model x", unknown.getMessage());
-        var bad = (ApiError) PooledEngines.apiError(new IllegalArgumentException("x is a text-to-image model"));
+        var bad = (ApiError) ProviderEngines.apiError(new IllegalArgumentException("x is a text-to-image model"));
         assertEquals(400, bad.status);
         assertEquals("model", bad.param);
         assertNull(bad.code);
         assertEquals("x is a text-to-image model", bad.getMessage());
-        var io = (ApiError) PooledEngines.apiError(new java.io.UncheckedIOException("x: disk gone", new java.io.IOException("disk gone")));
+        var io = (ApiError) ProviderEngines.apiError(new java.io.UncheckedIOException("x: disk gone", new java.io.IOException("disk gone")));
         assertEquals(500, io.status);
         assertEquals("x: disk gone", io.getMessage());
-        var state = (ApiError) PooledEngines.apiError(new IllegalStateException("x has no gguf among []"));
+        var state = (ApiError) ProviderEngines.apiError(new IllegalStateException("x has no gguf among []"));
         assertEquals(500, state.status);
         assertEquals("x has no gguf among []", state.getMessage());
         var other = new UnsupportedOperationException("other");
-        assertSame(other, PooledEngines.apiError(other));
+        assertSame(other, ProviderEngines.apiError(other));
     }
 
     /** A use the server has no engine for fails as the server's own fault, not the request's, once it gets that far. */
@@ -576,6 +620,291 @@ class PooledEnginesTest {
             var f = new LocalModels.Found("VISION:x", "x", Capability.VISION, java.util.Map.of(), null);
             var x = assertThrows(IllegalStateException.class, () -> e.lease(f));
             assertEquals("x: the server loads no model for VISION", x.getMessage());
+        }
+    }
+
+    // ---- the providers: one runtime, one pool, warm and close ----
+
+    /**
+     * One provider for images, speech and transcription, as fornax-sd's, fornax-tts's and fornax-whisper's are three:
+     * an engine that loads nothing, and that blocks, when asked to, until close() stops it. No native library.
+     */
+    static final class Fake extends InProcessProvider implements Transcripts {
+        final List<String> loaded = new CopyOnWriteArrayList<>();
+        final CountDownLatch started = new CountDownLatch(1);
+        volatile boolean block;
+        /** Thrown by the engine, or null. */
+        volatile RuntimeException failure;
+
+        Fake(Shared shared) { super(shared, EnumSet.of(Capability.IMAGE, Capability.SPEECH, Capability.TRANSCRIPTION)); }
+
+        static final class Engine implements AutoCloseable {
+            volatile boolean stopped;
+            @Override public void close() {}
+        }
+
+        @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits); }
+
+        @Override protected AutoCloseable load(Found f) {
+            loaded.add(f.key());
+            return new Engine();
+        }
+
+        @Override protected void stop(AutoCloseable model) { ((Engine) model).stopped = true; }
+
+        <T> T run(Engine e, T result) {
+            started.countDown();
+            while (block && !e.stopped) LockSupport.parkNanos(1_000_000);
+            if (failure != null) throw failure;
+            return result;
+        }
+
+        @Override public Transcript transcript(String model, Audio audio, String language, String prompt) {
+            return call(model, Capability.TRANSCRIPTION, (Engine e) -> run(e, new Transcript(" Hi.", language, List.of())));
+        }
+
+        final class Handle extends InProcessProvider.Handle implements ImageMaker, Speaker {
+            Handle(String id, Set<Capability> traits) { super(id, traits); }
+
+            @Override public List<Image> generate(ImageRequest request) {
+                need(Capability.IMAGE);
+                return call(id(), Capability.IMAGE, (Engine e) -> run(e, List.of(new Image(new byte[] {1}, 1, 1))));
+            }
+
+            @Override public CompletableFuture<List<Image>> generateAsync(ImageRequest request) {
+                throw new UnsupportedOperationException("the server draws on its own thread");
+            }
+
+            @Override public Speech speak(String text, String voice, float speed) {
+                need(Capability.SPEECH);
+                return call(id(), Capability.SPEECH, (Engine e) -> {
+                    if ("nobody".equals(voice)) throw new IllegalArgumentException("kokoro has no voice nobody");
+                    return run(e, new Speech(new float[1], 24000));
+                });
+            }
+        }
+    }
+
+    /** The provider the engines made, once they are made. */
+    volatile Fake fake;
+
+    /** Engines over the fake provider, with the image, speech and transcription models "downloaded" (files of a header). */
+    ProviderEngines faked(List<String> models, java.util.function.Consumer<String> log) throws Exception {
+        downloaded("flux2-klein", "kokoro", "whisper-base.en");
+        LocalProvider.Factory factory = (config, shared) -> fake = new Fake(shared);
+        return new ProviderEngines(settings(hub(), models, 0, 1, PullListener.NONE, log, false),
+                FornaxServer.LanguageEngine.LLAMA_CPP, List.of(factory));
+    }
+
+    static final Engines.ImageJob JOB = new Engines.ImageJob("a kiln", 64, 64, 1, null, 0, 1);
+    static final Audio AUDIO = Audio.ofMono(new float[1600], 16000);
+
+    /**
+     * The routes' engine calls go to the providers, whose models are kept in the runtime's pool, where the language
+     * models are kept too: one pool and one budget. A chat model found for a request is in the runtime's LocalModels,
+     * and the listing reads the pool the image was loaded in.
+     */
+    @Test void chatAndTheProvidersShareTheRuntimesPoolAndLocalModels() throws Exception {
+        downloaded("qwen3-0.6b");
+        try (var e = faked(List.of(), s -> {})) {
+            assertArrayEquals(new byte[] {1}, e.images("flux2-klein", JOB).getFirst().png());
+            assertEquals(24000, e.speak("kokoro", "Hi", null, 0).sampleRate());
+            assertEquals("Hi.", e.transcribe("whisper-base.en", AUDIO, "en", null).text().strip());
+            assertEquals(List.of("IMAGE:flux2-klein", "SPEECH:kokoro", "TRANSCRIPTION:whisper-base.en"), fake.loaded);
+            ModelPool pool = e.runtime().pool();
+            assertEquals(Set.of("IMAGE:flux2-klein", "SPEECH:kokoro", "TRANSCRIPTION:whisper-base.en"),
+                    pool.entries().stream().filter(ModelPool.Entry::loaded).map(ModelPool.Entry::key)
+                            .collect(java.util.stream.Collectors.toSet()));
+            assertTrue(e.models().stream().anyMatch(m -> m.id().equals("flux2-klein") && m.loaded()), "listed from that pool");
+            e.find("qwen3-0.6b", Capability.CHAT, true);
+            assertTrue(e.runtime().models().found(Capability.CHAT, "qwen3-0.6b").isPresent(), "chat finds in the same LocalModels");
+            assertEquals(EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.IMAGE, Capability.SPEECH,
+                    Capability.TRANSCRIPTION), e.runtime().leasable(), "chat and embeddings lease from here, the rest from the providers");
+        }
+    }
+
+    /** warm is the runtime's: each model loaded by what leases its use, logged as the server logged it. */
+    @Test void warmLoadsEachModelThroughTheRuntime() throws Exception {
+        List<String> logged = new CopyOnWriteArrayList<>();
+        try (var e = faked(List.of("flux2-klein", "kokoro", "whisper-base.en"), logged::add)) {
+            assertEquals(List.of(), fake.loaded, "nothing loaded until warm");
+            e.warm();
+            assertEquals(List.of("IMAGE:flux2-klein", "SPEECH:kokoro", "TRANSCRIPTION:whisper-base.en"), fake.loaded);
+            for (String id : List.of("flux2-klein", "kokoro", "whisper-base.en"))
+                assertTrue(logged.stream().anyMatch(l -> l.matches("loaded " + id.replace(".", "\\.") + " in \\d+\\.\\ds")), logged.toString());
+        }
+    }
+
+    /** What the lookup refuses at start fails as before: the HTTP error, which start() reports by its message. */
+    @Test void warmFailsAsARequestWould() throws Exception {
+        try (var e = faked(List.of("qwen3-4b"), s -> {})) {   // started with it, and offline: it can't be downloaded
+            ApiError x = assertThrows(ApiError.class, e::warm);
+            assertEquals(500, x.status);
+            assertTrue(x.getMessage().contains("HF_HUB_OFFLINE"), x.getMessage());
+        }
+        try (var e = faked(List.of(dir.resolve("no-such.bin").toString()), s -> {})) {
+            assertThrows(ApiError.class, e::warm);
+        }
+    }
+
+    /**
+     * close() closes the providers before the runtime, so an image, a speech or a transcription under way is stopped
+     * (as a chat's generation is) rather than waited for, and its call fails; then the runtime and its pool close.
+     */
+    @Test void closeStopsTheImageSpeechOrTranscriptionUnderWay() throws Exception {
+        List<java.util.function.Function<ProviderEngines, Object>> calls = List.of(e -> e.images("flux2-klein", JOB),
+                e -> e.speak("kokoro", "Hi", null, 0), e -> e.transcribe("whisper-base.en", AUDIO, null, null));
+        for (var call : calls) {
+            var e = faked(List.of(), s -> {});
+            fake.block = true;
+            var running = CompletableFuture.supplyAsync(() -> call.apply(e));
+            assertTrue(fake.started.await(10, TimeUnit.SECONDS));
+            var closing = CompletableFuture.runAsync(e::close);
+            closing.get(10, TimeUnit.SECONDS);   // else it waited for the call, which nothing would end
+            var x = assertThrows(ExecutionException.class, () -> running.get(10, TimeUnit.SECONDS));
+            assertEquals("this Fornax is closed", x.getCause().getMessage());
+            assertTrue(e.runtime().closed());
+        }
+    }
+
+    /** A model that failed is the engine's own exception, with its detail for the log, and still a 503 model_failed. */
+    @Test void aModelThatFailedIsTheEnginesException() throws Exception {
+        var failed = new ModelFailedException("ggml: device fault in /home/someone/models/flux.gguf");
+        try (var e = faked(List.of(), s -> {})) {
+            fake.failure = failed;
+            assertSame(failed, assertThrows(ModelFailedException.class, () -> e.images("flux2-klein", JOB)));
+            assertSame(failed, assertThrows(ModelFailedException.class, () -> e.transcribe("whisper-base.en", AUDIO, null, null)));
+            ApiError a = ApiError.server(failed);
+            assertEquals(503, a.status);
+            assertEquals("model_failed", a.code);
+            assertEquals(org.liberationdata.fornax.api.ModelFailedException.FAILED, a.getMessage());
+        }
+    }
+
+    @Test void aVoiceTheModelHasntIsA400OnVoice() throws Exception {
+        try (var e = faked(List.of(), s -> {})) {
+            ApiError x = assertThrows(ApiError.class, () -> e.speak("kokoro", "Hi", "nobody", 0));
+            assertEquals(400, x.status);
+            assertEquals("voice", x.param);
+            assertEquals("kokoro has no voice nobody", x.getMessage());
+        }
+    }
+
+    /** Whisper's refusals reach the route as they are, which places them ({@link FornaxServer#transcriptionError}). */
+    @Test void whispersRefusalIsLeftToTheRoute() throws Exception {
+        var unknown = new IllegalArgumentException("unknown language: xx");
+        try (var e = faked(List.of(), s -> {})) {
+            fake.failure = unknown;
+            assertSame(unknown, assertThrows(IllegalArgumentException.class, () -> e.transcribe("whisper-base.en", AUDIO, "xx", null)));
+        }
+    }
+
+    /** What the providers throw, as the HTTP errors the server gave when it ran the engines itself. */
+    @Test void theProvidersFailuresAreTheServersErrors() {
+        var unknown = (ApiError) ProviderEngines.provided(new UnknownModelException("no model x"), "prompt");
+        assertEquals(404, unknown.status);
+        assertEquals("model", unknown.param);
+        assertEquals("model_not_found", unknown.code);
+        var refused = (ApiError) ProviderEngines.provided(new ModelRefusedException(new IllegalArgumentException("x is a chat model")), "voice");
+        assertEquals(400, refused.status);
+        assertEquals("model", refused.param, "the model's fault, not the field's");
+        assertEquals("x is a chat model", refused.getMessage());
+        var io = (ApiError) ProviderEngines.provided(new java.io.UncheckedIOException("x: disk gone", new java.io.IOException()), null);
+        assertEquals(500, io.status);
+        assertEquals("x: disk gone", io.getMessage());
+        var bad = (ApiError) ProviderEngines.provided(new IllegalArgumentException("a <image:x> prompt"), "prompt");
+        assertEquals(400, bad.status);
+        assertEquals("prompt", bad.param);
+        var plain = new IllegalArgumentException("unknown language: xx");
+        assertSame(plain, ProviderEngines.provided(plain, null));
+        var engine = new ModelFailedException("ggml failed");
+        assertSame(engine, ProviderEngines.provided(org.liberationdata.fornax.api.ModelFailedException.of(engine), null));
+        var remote = new org.liberationdata.fornax.api.ModelFailedException("a computation failed");   // no engine's to give
+        assertSame(remote, ProviderEngines.provided(remote, null));
+        var closed = new IllegalStateException("this Fornax is closed");
+        assertSame(closed, ProviderEngines.provided(closed, "prompt"));
+    }
+
+    /** A provider list without one for a route is refused, and what was made is closed: no pool reaper is left. */
+    @Test void enginesWithoutAProviderForARouteAreRefused() {
+        var x = assertThrows(IllegalStateException.class, () -> new ProviderEngines(settings(hub(), List.of(), 0, 1,
+                PullListener.NONE, s -> {}, false), FornaxServer.LanguageEngine.LLAMA_CPP, List.of()));
+        assertEquals("no provider here runs IMAGE", x.getMessage());
+    }
+
+    /** A transcription provider without whole transcripts is refused too, and the provider made is closed, with its runtime. */
+    @Test void aTranscriptionProviderWithoutWholeTranscriptsIsRefused() {
+        List<InProcessProvider> made = new CopyOnWriteArrayList<>();
+        LocalProvider.Factory partial = (config, shared) -> {
+            var p = new InProcessProvider(shared, EnumSet.of(Capability.IMAGE, Capability.SPEECH, Capability.TRANSCRIPTION)) {
+                @Override protected Model model(String id, Set<Capability> traits) { return null; }
+                @Override protected AutoCloseable load(Found f) { return () -> {}; }
+                @Override protected void stop(AutoCloseable model) {}
+            };
+            made.add(p);
+            return p;
+        };
+        var x = assertThrows(IllegalStateException.class, () -> new ProviderEngines(settings(hub(), List.of(), 0, 1,
+                PullListener.NONE, s -> {}, false), FornaxServer.LanguageEngine.LLAMA_CPP, List.of(partial)));
+        assertEquals("the transcription provider gives no whole transcripts (Transcripts)", x.getMessage());
+        assertEquals(1, made.size());
+        assertEquals("this Fornax is closed", assertThrows(IllegalStateException.class, () -> made.getFirst().models()).getMessage());
+    }
+
+    /** The server's runtime has every setting its Builder was given, and the providers run on it. */
+    @Test void theServersRuntimeHasItsBuildersSettings() throws Exception {
+        var hub = hub();
+        PullListener pulls = progress -> {};
+        java.util.function.Consumer<String> log = s -> {};
+        try (var server = FornaxServer.builder().port(0).hub(hub).budgetBytes(3L << 30).idleTimeout(Duration.ofMinutes(2))
+                .contextSize(4096).parallel(3).model("qwen3-4b").model("kokoro").allowDownloads(true).pullListener(pulls)
+                .log(log).build()) {
+            var r = ((ProviderEngines) server.engines()).runtime();
+            var s = r.settings();
+            assertSame(hub, s.hub());
+            assertEquals(3L << 30, s.budgetBytes());
+            assertEquals(Duration.ofMinutes(2), s.idleTimeout());
+            assertEquals(4096, s.contextSize());
+            assertEquals(3, s.parallel());
+            assertEquals(List.of("qwen3-4b", "kokoro"), s.models());
+            assertTrue(s.allowDownloads());
+            assertEquals(LocalRuntime.EMBEDDINGS, s.embeddings());
+            assertSame(ProviderEngines.WORDING, s.wording());
+            assertSame(pulls, s.pulls());
+            assertSame(log, s.log());
+            assertEquals(EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.IMAGE, Capability.SPEECH,
+                    Capability.TRANSCRIPTION), r.leasable());
+        }
+    }
+
+    /**
+     * The runtime a server makes in its constructor is closed with it, whether it stops or never starts (a model that
+     * won't download): tests start many servers in one JVM, and each runtime's pool has a reaper thread.
+     */
+    @Test void aServerClosesTheRuntimeItMade() throws Exception {
+        var server = FornaxServer.builder().port(0).hub(hub()).log(s -> {}).build().start();
+        var r = ((ProviderEngines) server.engines()).runtime();
+        assertFalse(r.closed());
+        server.close();
+        assertTrue(r.closed());
+
+        var failing = FornaxServer.builder().port(0).hub(hub()).model("qwen3-4b").log(s -> {}).build();   // offline
+        assertThrows(IllegalStateException.class, failing::start);
+        assertTrue(((ProviderEngines) failing.engines()).runtime().closed());
+    }
+
+    /** With no options, today's: 24 GB, 15 minutes idle, 8192 tokens, one slot, no models, no downloads, the standard hub. */
+    @Test void aServerWithNoOptionsHasTodaysDefaults() throws Exception {
+        try (var server = FornaxServer.builder().port(0).log(s -> {}).build()) {
+            var s = ((ProviderEngines) server.engines()).runtime().settings();
+            assertEquals(24L << 30, s.budgetBytes());
+            assertEquals(Duration.ofMinutes(15), s.idleTimeout());
+            assertEquals(8192, s.contextSize());
+            assertEquals(1, s.parallel());
+            assertEquals(List.of(), s.models());
+            assertFalse(s.allowDownloads());
+            assertEquals(FornaxHub.standard().cacheRoot(), s.hub().cacheRoot());
+            assertSame(ProviderEngines.WORDING, s.wording());
         }
     }
 }

@@ -11,6 +11,7 @@ import org.liberationdata.fornax.api.Transcription;
 import org.liberationdata.fornax.api.internal.Languages;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.spi.LocalProvider;
+import org.liberationdata.fornax.whisper.internal.Transcripts;
 
 import java.nio.file.Path;
 import java.util.EnumSet;
@@ -24,8 +25,9 @@ import java.util.Set;
  * names, downloads, the pool, closing).
  *
  * <p>Public only for {@link java.util.ServiceLoader}, which finds its {@link Factory}; use it through {@code Fornax}.
+ * Fornax4j Server makes it from its factory and runs its transcriptions through {@link Transcripts}, which is internal.
  */
-public final class WhisperProvider extends InProcessProvider {
+public final class WhisperProvider extends InProcessProvider implements Transcripts {
 
     /** Makes the provider for a {@code Fornax}: registered in {@code META-INF/services}. */
     public static final class Factory implements LocalProvider.Factory {
@@ -49,6 +51,20 @@ public final class WhisperProvider extends InProcessProvider {
     }
 
     @Override protected void stop(AutoCloseable model) { ((WhisperModel) model).cancel(); }
+
+    /**
+     * The whole transcript, as the server's route needs it; the audio as it is (whisper mixes stereo down), and the
+     * language and prompt as the route checked them: whisper refuses a language it doesn't know.
+     */
+    @Override public Transcript transcript(String model, Audio audio, String language, String prompt) {
+        var options = options(language, prompt);
+        return call(model, Capability.TRANSCRIPTION, (WhisperModel m) -> m.transcribe(audio, options));
+    }
+
+    /** whisper's defaults with the route's language and prompt (null for none): apart, to be checked without a model. */
+    static WhisperModel.Options options(String language, String prompt) {
+        return WhisperModel.Options.DEFAULT.withLanguage(language).withInitialPrompt(prompt);
+    }
 
     /**
      * A transcript as a {@link Transcription}: its text stripped, and its language as a server's client reads it, the

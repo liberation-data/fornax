@@ -4,6 +4,9 @@ import org.liberationdata.fornax.hub.ModelFacts;
 import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.Image;
+import org.liberationdata.fornax.api.Speech;
+import org.liberationdata.fornax.sd.ImageGeneration;
 import org.liberationdata.fornax.whisper.Transcript;
 
 import java.awt.image.BufferedImage;
@@ -76,18 +79,24 @@ class StubEngines implements Engines {
         return new LlamaModel.Embeddings(out, tokens);
     }
 
-    @Override public List<BufferedImage> images(String model, ImageJob job) {
+    /** Black PNGs of the size asked for, encoded as fornax-sd's provider encodes them. */
+    @Override public List<Image> images(String model, ImageJob job) {
         models.add(model);
         requests.add(job.toString());
-        List<BufferedImage> out = new ArrayList<>();
-        for (int i = 0; i < job.n(); i++) out.add(new BufferedImage(job.width(), job.height(), BufferedImage.TYPE_INT_RGB));
+        List<Image> out = new ArrayList<>();
+        for (int i = 0; i < job.n(); i++)
+            out.add(new Image(ImageGeneration.png(new BufferedImage(job.width(), job.height(), BufferedImage.TYPE_INT_RGB)),
+                    job.width(), job.height()));
         return out;
     }
 
-    @Override public Audio speak(String model, String text, String voice, float speed) {
+    /** What speak gives: a tenth of a second of silence at Kokoro's rate unless a test sets it. */
+    volatile Speech speech = new Speech(new float[2400], 24000);
+
+    @Override public Speech speak(String model, String text, String voice, float speed) {
         models.add(model);
         requests.add(text + "|" + voice + "|" + speed);
-        return Audio.ofMono(new float[2400], 24000);
+        return speech;
     }
 
     @Override public Transcript transcribe(String model, Audio audio, String language, String prompt) {
