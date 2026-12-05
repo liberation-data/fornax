@@ -224,6 +224,17 @@ on the GPU a `ModelFailedException` with the same message on either, and `close(
 | `Message`, `ModelInfo` | a chat's turn (`system`, `user`, `assistant`), and a model `models(...)` lists with its traits |
 | `spi.LocalProvider` | for engine modules: runs models in-process, found through `ServiceLoader` as a `LocalProvider.Factory`, which `create(config, shared)` gets the `Fornax`'s `LocalProvider.Shared` state: one of each type for all its providers (their models' pool), closed after them. fornax-llama's `LlamaProvider`, fornax-whisper's `WhisperProvider`, fornax-sd's `DiffusionProvider` and fornax-tts's `TtsProvider`, each over fornax-core's `InProcessProvider` |
 
+## fornax-server
+
+Package `org.liberationdata.fornax.server`, JDK only: an OpenAI-compatible HTTP server over the engines. See
+[OpenAI-compatible server](/docs/guides/openai-server/).
+
+| Type | |
+|---|---|
+| `FornaxServer` | `builder()` (`host`, `port`, `apiKey`, `keysFile`, `corsOrigin`, `budgetBytes`, `idleTimeout`, `contextSize`, `parallel`, `hub`, `pullListener`, `log`, `model`, `allowDownloads`, `languageEngine`, `maxBodyBytes`, `maxBufferedBytes`, `build()`), then `start()`, `url()`, `port()`, `await()`, `close()` |
+| `FornaxServer.Builder.keysFile(Path)` | a file of named API keys a request may carry any of, re-read at most once a second so a revoked key stops working without a restart; `build()` fails on a file that can't be read or is malformed, an empty one lets no request in, and one that turns bad while it runs makes every request a 503. With `apiKey`, that key is one more, named `default` |
+| `ApiKeys` | the keys file: `add(file, name)` (makes a key, `fxk_` and 32 random bytes, adds its SHA-256's line, and returns the key, which isn't kept), `revoke(file, name)`, `list(file)` (`Entry`: name and created date, never the hash), `validName(name)`; writes go through a temporary file and an atomic rename, under `FILE.lock`, and a new file is 0600 on POSIX. `PREFIX` (`fxk_`), `DEFAULT_NAME` (`default`) |
+
 ## fornax-examples
 
 Package `org.liberationdata.fornax.examples`: runnable programs, each a Gradle task, and the best place to see the API
@@ -264,4 +275,5 @@ used end to end.
 | `-Dfornax.model.<id>.server`, `FORNAX_MODEL_<ID>_SERVER` | `fornax-api`: one model's server, or `local`, whatever `fornax.server` says; the variable's name is the property's in upper case with `_` for anything else |
 | `-Dfornax.api.key`, `FORNAX_API_KEY` | `fornax-api`: the key sent to the `fornax.server` server as `Authorization: Bearer`, and to no other; https, or http only on this machine (localhost, 127.x, ::1). `FORNAX_API_KEY` is refused when `-Dfornax.server` names a different server from `FORNAX_SERVER` (the same for a model's own pair) |
 | `-Dfornax.model.<id>.api.key`, `FORNAX_MODEL_<ID>_API_KEY` | `fornax-api`: the key for that model's own server; a model on its own server gets this key or none |
+| `FORNAX_KEYS_FILE` | `fornax server`'s `--keys` file, and `fornax server keys`'s `--file`, when they aren't given |
 | `FORNAX_JAVA`, `FORNAX_CLI_LIB` | the `fornax` launcher's Java and jars folder (see [The fornax command](/docs/guides/cli/#the-launcher)) |

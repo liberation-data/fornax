@@ -194,6 +194,8 @@ fornax server [-m MODEL]... [options]
   --port N             default 54154
   --host ADDR          default 127.0.0.1 (this machine only); 0.0.0.0 for every interface, with an API key
   --api-key K          require Authorization: Bearer K (default FORNAX_API_KEY, if set)
+  --keys FILE          take the named keys in FILE, made with fornax server keys add (default
+                       FORNAX_KEYS_FILE, if set); with --api-key, either works
   --cors ORIGIN        let web pages from ORIGIN call it (repeat for more; * for any)
   --budget-gb N        memory for loaded models, by their files' size (default 24)
   --idle-minutes N     unload a model unused this long (default 15; 0 = never)
@@ -208,7 +210,9 @@ fornax server [-m MODEL]... [options]
                        models and catalogue models already downloaded)
 ```
 
-`FornaxServer.builder()` has the same settings, plus the hub to download with, a download progress listener, a
+`fornax server keys add|revoke|list` manages the keys file (see [API keys](#api-keys)).
+
+`FornaxServer.builder()` has the same settings (`keysFile(Path)` for `--keys`), plus the hub to download with, a download progress listener, a
 log line consumer, the largest request body (`maxBodyBytes`) and the most request body held at once
 (`maxBufferedBytes`).
 
@@ -269,8 +273,62 @@ That alone doesn't keep out the web pages open in your browser, which can send r
 - **A request from a web page is refused** (403): browsers send an `Origin` with every cross-origin request.
   `--cors https://app.example` allows that origin, which then gets CORS headers, its preflight answered and the
   response readable (a refusal too, so a page can tell a missing API key). `--cors '*'` allows any origin.
-- **`--api-key`** (or `FORNAX_API_KEY`) makes every request need `Authorization: Bearer <key>` (401 otherwise), which
+- **`--keys FILE`** or **`--api-key`** makes every request need `Authorization: Bearer <key>` (401 otherwise), which
   is what the OpenAI clients send as their `api_key`. Set one before listening on another address: the `Host` check
-  is off then, as other machines reach it by other names.
+  is off then, as other machines reach it by other names. See [API keys](#api-keys).
 - **A server error (500) names the file that failed, not its directory**, so a caller doesn't learn the machine's
   paths.
+
+## API keys
+
+A server that other machines can reach needs keys. `fornax server keys` makes named ones, kept in a file that the
+server reads with `--keys FILE` (or `FORNAX_KEYS_FILE`; `FornaxServer.builder().keysFile(path)` in Java):
+
+```sh
+fornax server keys add laptop --file ~/.config/fornax/keys     # prints the key, once
+fornax server keys add ci --file ~/.config/fornax/keys
+fornax server keys list --file ~/.config/fornax/keys           # names and dates, never keys or hashes
+fornax server --host 0.0.0.0 --keys ~/.config/fornax/keys
+fornax server keys revoke laptop --file ~/.config/fornax/keys  # refused within a second, no restart
+```
+
+`--file` defaults to `FORNAX_KEYS_FILE`; with neither, `keys` refuses rather than guess a place. A client sends its
+key as `Authorization: Bearer <key>`, which an OpenAI client does with `api_key="fxk_..."`.
+
+- **Making one.** `add NAME` makes a key, `fxk_` and 32 random bytes (base64url), adds its line to the file (making
+  the file if it's missing), and prints the key to stdout, once, with "Shown once: store it now." on stderr. Nothing
+  keeps the key: lost, revoke it and add another. A name is 1 to 64 of `a-z 0-9 . _ -`, starting with a letter or
+  digit, and is unique in the file; `default` is `--api-key`'s.
+- **The file** holds one line per key, `NAME sha256:<hash> created=<date>`, with blank lines and `#` comments
+  allowed. It holds the key's SHA-256, never the key, so reading it gives no key away. A fast hash is right for a
+  key of 256 random bits, where a slow one, as a password needs, would protect nothing and cost every request.
+  `add` and `revoke` write it through a temporary file and a rename, so a server never reads half of one, under a
+  lock file (`FILE.lock`) so that two at once keep both their changes. A file they make is readable by its owner
+  alone (0600, on POSIX); one they rewrite keeps its permissions, so run them as a user that may write it.
+- **Names are labels, not permissions.** Every key may do everything. A name says in the log who called, and is what
+  `revoke` takes.
+- **Revoking** takes effect without a restart: the server looks at the file again at most once a second (comparing
+  a hash of its content, so two saves in one second at the same size are still seen), and refuses the key from
+  then on. A request already under way when its key is revoked runs to its end: a long streaming chat can outlive
+  its key.
+- **`--api-key`** still works, alone or with `--keys`: its key is one more, named `default`, held only as its
+  SHA-256. For anything reachable from a network, prefer `keys add`: a key you choose by hand is as strong as your
+  choice, while `add`'s is 256 random bits; and each client's own key can be revoked without changing the others'.
+
+What the log says: an authorised request's line ends with `key=NAME` (`POST /v1/chat/completions 200 1.20s
+key=laptop`); a refused one logs `refused: invalid API key from 192.0.2.7`, the address alone; the keys in use are
+logged at start and when the file changes (`API keys: 2 (laptop, ci)`). The `Authorization` header, the key, any
+part of it and its hash are never logged. Without keys, the log is as it was.
+
+It fails closed:
+
+- **A server started with `--keys` never runs open.** An empty file, or one with only comments, refuses every
+  request (401), rather than being taken for "no keys".
+- **A bad file at start stops it**, with the reason: missing, unreadable, malformed (by line number), a duplicate
+  name, the name `default`, or a hash tag other than `sha256:`.
+- **A file that turns bad while it runs** (deleted, unreadable, or edited into something malformed) makes every
+  request a 503 (`server_error`, "the server's API keys couldn't be read"), and logs the reason once, not per
+  request. Once the file is good again, the server takes its keys at the next look.
+
+On POSIX systems (Linux, macOS), the server warns at start when the file is readable by its group or others. The
+check is POSIX only: on Windows it is skipped.

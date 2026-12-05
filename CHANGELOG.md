@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Fornax4j Server takes named API keys: `fornax server --keys FILE` (or `FORNAX_KEYS_FILE`, or
+  `FornaxServer.Builder.keysFile(Path)`), a file that `fornax server keys add NAME`, `revoke NAME` and `list` manage.
+  `add` makes a key (`fxk_` and 32 random bytes) and prints it once; the file holds each key's name, SHA-256 and
+  date, never the key. The server re-reads the file at most once a second, by a hash of its content, so a revoked key
+  is refused without a restart (a request under way runs to its end). An authorised request's log line ends with
+  `key=NAME`, and a refused one logs `refused: invalid API key` with the caller's address; the header, the key and its
+  hash are never logged. It fails closed: an empty file refuses every request, a bad one stops the server at start
+  with the reason, and one that turns bad while it runs makes every request a 503 until it is fixed. On POSIX, the
+  server warns when others may read the file. `--api-key` still works, alone or with `--keys`, as a key named
+  `default`, now held only as its SHA-256. New public type: `ApiKeys`.
+
 - Fornax4j Server runs chat and embeddings on the in-process providers too: fornax-llama's `LlamaProvider`, or, when
   its language engine is jitllm, fornax-jitllm's new `JitLlmProvider` (which only the server makes: jitllm has no
   `Fornax.open()` plan yet, so it isn't found through `ServiceLoader`). The server now loads no model itself, and every

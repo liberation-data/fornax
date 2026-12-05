@@ -1,0 +1,182 @@
+package org.liberationdata.fornax.cli;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.server.ApiKeys;
+
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** {@code fornax server keys add|revoke|list}: what each prints, where, its exit code, and that no key or hash is shown twice. */
+class KeysCommandTest {
+    @TempDir Path dir;
+    ByteArrayOutputStream out = new ByteArrayOutputStream(), err = new ByteArrayOutputStream();
+    /** Everything printed, to check that no key or hash is in any of it. */
+    final List<String> printed = new ArrayList<>();
+
+    int run(String... argv) {
+        out.reset();
+        err.reset();
+        int code = Main.run(argv, new PrintStream(out, true, StandardCharsets.UTF_8), new PrintStream(err, true, StandardCharsets.UTF_8));
+        printed.add(out.toString(StandardCharsets.UTF_8));
+        printed.add(err.toString(StandardCharsets.UTF_8));
+        return code;
+    }
+
+    String out() { return out.toString(StandardCharsets.UTF_8); }
+
+    String err() { return err.toString(StandardCharsets.UTF_8); }
+
+    static String hex(String key) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(key.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    @Test void addPrintsTheKeyOnceRevokeAndListShowNoHash() throws Exception {
+        String f = dir.resolve("keys").toString();
+        assertEquals(0, run("server", "keys", "add", "laptop", "--file", f));
+        String laptop = out().strip();
+        assertEquals(laptop + System.lineSeparator(), out(), "the key alone on stdout");
+        assertTrue(laptop.matches("fxk_[A-Za-z0-9_-]{43}"), laptop);
+        assertEquals("Shown once: store it now." + System.lineSeparator(), err());
+        assertEquals(0, run("server", "keys", "add", "ci.runner-2", "--file=" + f));
+        String ci = out().strip();
+
+        assertEquals(0, run("server", "keys", "list", "--file", f));
+        String today = LocalDate.now().toString();
+        assertEquals(List.of("laptop       created " + today, "ci.runner-2  created " + today), out().lines().toList());
+        assertEquals("", err());
+
+        assertEquals(0, run("server", "keys", "revoke", "laptop", "--file", f));
+        assertTrue(out().startsWith("revoked laptop"), out());
+        assertEquals(0, run("server", "keys", "list", "--file", f));
+        assertEquals(List.of("ci.runner-2  created " + today), out().lines().toList());
+        assertEquals(0, run("server", "keys", "revoke", "ci.runner-2", "--file", f));
+        assertEquals(0, run("server", "keys", "list", "--file", f));
+        assertEquals("", out());
+        assertTrue(err().startsWith("no keys in " + f + ": a server using it refuses every request"), err());
+
+        // the keys were printed once each, by add; nothing else printed has them, or their hashes, or Bearer
+        assertEquals(1, printed.stream().filter(p -> p.contains(laptop)).count());
+        assertEquals(1, printed.stream().filter(p -> p.contains(ci)).count());
+        for (String p : printed) {
+            assertFalse(p.contains(hex(laptop)) || p.contains(hex(ci)) || p.contains("sha256") || p.contains("Bearer"), p);
+            if (!p.contains(laptop) && !p.contains(ci)) assertFalse(p.contains("fxk_"), p);
+        }
+    }
+
+    @Test void mistakesAndTheirExitCodes() throws Exception {
+        String f = dir.resolve("keys").toString();
+        assertEquals(2, run("server", "keys"));
+        assertTrue(err().contains("add, revoke or list?") && err().contains("usage: fornax server keys add"), err());
+        assertEquals(2, run("server", "keys", "frob", "--file", f));
+        assertTrue(err().startsWith("fornax server keys: add, revoke or list, not frob"), err());
+        assertEquals(2, run("server", "keys", "add", "--file", f));
+        assertTrue(err().contains("add takes one NAME"), err());
+        assertEquals(2, run("server", "keys", "add", "a", "b", "--file", f));
+        assertEquals(2, run("server", "keys", "add", "Bad Name", "--file", f));
+        assertTrue(err().contains("a key's name is 1 to 64 of a-z 0-9 . _ -"), err());
+        assertFalse(err().contains("Bad Name"), "a name that may be a pasted key isn't echoed");
+        assertEquals(2, run("server", "keys", "add", "default", "--file", f));
+        assertTrue(err().contains("default is --api-key's"), err());
+        assertEquals(2, run("server", "keys", "list", "extra", "--file", f));
+        assertEquals(2, run("server", "keys", "list", "--frob"));
+        assertTrue(err().contains("unknown option --frob"), err());
+        assertFalse(Files.exists(Path.of(f)), "nothing written by a mistake");
+
+        assertEquals(1, run("server", "keys", "list", "--file", f));
+        assertEquals("fornax server keys: there is no keys file at " + f + " (fornax server keys add NAME makes one)", err().strip());
+        assertEquals(1, run("server", "keys", "revoke", "a", "--file", f));
+        assertTrue(err().contains("there is no keys file at"), err());
+
+        assertEquals(0, run("server", "keys", "add", "a", "--file", f));
+        assertEquals(1, run("server", "keys", "add", "a", "--file", f));
+        assertEquals("fornax server keys: there is already a key of that name in " + f, err().strip());
+        assertEquals("", out(), "no key printed for a refused add");
+        assertEquals(1, run("server", "keys", "revoke", "b", "--file", f));
+        assertEquals("fornax server keys: there is no key of that name in " + f, err().strip());
+
+        Files.writeString(Path.of(f), "garbage\n");
+        assertEquals(1, run("server", "keys", "list", "--file", f));
+        assertEquals("fornax server keys: line 1: expected NAME sha256:HASH created=DATE", err().strip());
+    }
+
+    @Test void theFileComesFromFileOrTheEnvironmentAndIsNeverGuessed() throws Exception {
+        Path f = dir.resolve("keys");
+        var none = Args.parse(List.of("list"), Keys.OPTIONS, Set.of());
+        var e = assertThrows(Args.UsageException.class, () -> Keys.run(none, null, System.out, System.err));
+        assertEquals("which keys file? Pass --file FILE (or set FORNAX_KEYS_FILE)", e.getMessage());
+        assertThrows(Args.UsageException.class, () -> Keys.run(none, "  ", System.out, System.err));
+        var add = Args.parse(List.of("add", "laptop"), Keys.OPTIONS, Set.of());
+        var o = new ByteArrayOutputStream();
+        assertEquals(0, Keys.run(add, f.toString(), new PrintStream(o, true, StandardCharsets.UTF_8), new PrintStream(new ByteArrayOutputStream())));
+        assertEquals(List.of("laptop"), ApiKeys.list(f).stream().map(ApiKeys.Entry::name).toList());
+        // --file wins over the environment
+        Path other = dir.resolve("other");
+        var addOther = Args.parse(List.of("add", "phone", "--file", other.toString()), Keys.OPTIONS, Set.of());
+        assertEquals(0, Keys.run(addOther, f.toString(), new PrintStream(new ByteArrayOutputStream()), new PrintStream(new ByteArrayOutputStream())));
+        assertEquals(1, ApiKeys.list(f).size());
+        assertEquals(1, ApiKeys.list(other).size());
+    }
+
+    @Test void helpForKeys() {
+        assertEquals(0, run("server", "keys", "--help"));
+        assertTrue(out().startsWith("usage: fornax server keys add NAME"), out());
+        assertEquals(0, run("help", "server", "keys"));
+        assertTrue(out().startsWith("usage: fornax server keys add NAME"), out());
+        assertEquals(0, run("server", "--help"));
+        assertTrue(out().contains("--keys FILE") && out().contains("fornax server keys"), out());
+    }
+
+    @Test void theServerTakesItsKeysFileAndRefusesABadOneBeforeStarting() throws Exception {
+        Path f = dir.resolve("keys");
+        assertEquals(1, run("server", "--keys", f.toString(), "--port", "0"));
+        assertEquals("fornax server: the API keys file " + f + " doesn't exist", err().strip());
+        Files.writeString(f, "default sha256:" + "0".repeat(64) + " created=2026-12-06\n");
+        assertEquals(1, run("server", "--keys", f.toString(), "--port", "0"));
+        assertTrue(err().strip().endsWith("line 1: the name default is reserved for --api-key's key"), err());
+        assertFalse(err().contains("0".repeat(64)), "the hash isn't repeated");
+        assertEquals(2, run("server", "--keys", "", "--port", "0"));
+        assertTrue(err().contains("--keys needs a file"), err());
+    }
+
+    @Test void theOpenServerWarningIsQuietWithAnyKey() {
+        assertNotNull(Server.openWarning("0.0.0.0", false, null, null));
+        assertNotNull(Server.openWarning("0.0.0.0", false, " ", null));
+        assertNull(Server.openWarning("0.0.0.0", false, "sk-chosen", null));
+        assertNull(Server.openWarning("0.0.0.0", false, null, "/etc/fornax/keys"));
+        assertNull(Server.openWarning("127.0.0.1", true, null, null));
+    }
+
+    /** Two {@code add}s at once, in processes of their own: the lock file keeps both lines. */
+    @Test void concurrentAddsInSeveralProcessesLoseNoLine() throws Exception {
+        Path f = dir.resolve("keys");
+        String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        List<Process> ps = new ArrayList<>();
+        int n = 6;
+        for (int i = 0; i < n; i++)
+            ps.add(new ProcessBuilder(java, "--enable-native-access=ALL-UNNAMED", "-cp", System.getProperty("java.class.path"),
+                    "org.liberationdata.fornax.cli.Main", "server", "keys", "add", "k" + i, "--file", f.toString())
+                    .redirectError(ProcessBuilder.Redirect.DISCARD).start());
+        List<String> keys = new ArrayList<>();
+        for (Process p : ps) {
+            assertTrue(p.waitFor(60, TimeUnit.SECONDS));
+            assertEquals(0, p.exitValue());
+            keys.add(new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip());
+        }
+        assertEquals(n, ApiKeys.list(f).size(), Files.readString(f));
+        String text = Files.readString(f);
+        for (String k : keys) assertTrue(text.contains(hex(k)), k);
+    }
+}
