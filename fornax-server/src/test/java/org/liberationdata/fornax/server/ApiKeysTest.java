@@ -70,8 +70,11 @@ class ApiKeysTest {
         assertTrue(reason("x".repeat(65) + " sha256:" + h + " created=2026-12-06").startsWith("line 1: a name is"));
         assertTrue(reason("-x sha256:" + h + " created=2026-12-06").startsWith("line 1: a name is"));
         assertTrue(reason("default sha256:" + h + " created=2026-12-06").contains("reserved"));
+        assertTrue(reason("fxk_ci sha256:" + h + " created=2026-12-06").startsWith("line 1: a name is"));
         assertEquals("line 3: a duplicate name: line 1 has it too",
                 reason(line("a", "1") + "\n# c\n" + line("a", "2")));
+        assertEquals("line 2: the same key as line 1: revoking one name would leave it working",
+                reason("a sha256:" + h + " created=2026-12-06\nb sha256:" + h + " created=2026-12-06"));
         assertEquals("line 1: an unknown hash tag (only sha256: is known)", reason("a argon2:" + h + " created=2026-12-06"));
         assertEquals("line 1: an unknown hash tag (only sha256: is known)", reason("a SHA256:" + h + " created=2026-12-06"));
         assertEquals("line 1: expected a tagged hash, sha256:HASH", reason("a " + h + " created=2026-12-06"));
@@ -88,7 +91,8 @@ class ApiKeysTest {
 
     @Test void namesAndTheReservedName() throws Exception {
         for (String ok : List.of("a", "0", "laptop", "ci.runner_2-b", "x".repeat(64))) assertTrue(ApiKeys.validName(ok), ok);
-        for (String bad : List.of("", "default", "Laptop", ".a", "_a", "-a", "a b", "a/b", "x".repeat(65), "café", "a\n"))
+        for (String bad : List.of("", "default", "Laptop", ".a", "_a", "-a", "a b", "a/b", "x".repeat(65), "café", "a\n",
+                "fxk_ci"))   // a name is logged, and the logs never have the key prefix in them
             assertFalse(ApiKeys.validName(bad), bad);
         assertFalse(ApiKeys.validName(null));
         Path f = dir.resolve("keys");

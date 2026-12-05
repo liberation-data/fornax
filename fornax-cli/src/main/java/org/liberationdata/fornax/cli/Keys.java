@@ -34,8 +34,8 @@ final class Keys {
             already under way, such as a long streaming chat, runs to its end).
 
               add NAME       make a key called NAME (1 to 64 of a-z 0-9 . _ -; not "default", which is
-                             --api-key's), add it to the file (made, readable by you alone, if missing), and
-                             print it
+                             --api-key's, nor starting fxk_), add it to the file (made, readable by you
+                             alone, if missing), and print it
               revoke NAME    remove NAME's key
               list           the keys' names and the days they were made
               --file FILE    the keys file (default FORNAX_KEYS_FILE, if set)
@@ -95,7 +95,8 @@ final class Keys {
         String name = rest.get(0);
         if (name.equals(ApiKeys.DEFAULT_NAME)) throw new UsageException("the name default is --api-key's; choose another");
         if (!ApiKeys.validName(name))
-            throw new UsageException("a key's name is 1 to 64 of a-z 0-9 . _ - , starting with a letter or digit");
+            throw new UsageException("a key's name is 1 to 64 of a-z 0-9 . _ - , starting with a letter or digit, and not with "
+                    + ApiKeys.PREFIX);
         return name;
     }
 

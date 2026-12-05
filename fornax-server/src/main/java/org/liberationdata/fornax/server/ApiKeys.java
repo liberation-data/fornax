@@ -66,8 +66,12 @@ public final class ApiKeys {
     /** The name {@link FornaxServer.Builder#apiKey}'s key goes by: refused in a file, where it would be ambiguous. */
     public static final String DEFAULT_NAME = "default";
 
-    /** A key's name: what is logged, so nothing a terminal or a log reader would act on (no spaces, no control characters). */
-    private static final Pattern NAME = Pattern.compile("[a-z0-9][a-z0-9._-]{0,63}");
+    /**
+     * A key's name: what is logged, so nothing a terminal or a log reader would act on (no spaces, no control
+     * characters), and not starting with {@link #PREFIX}, which would put the key prefix in every log line it names.
+     */
+    private static final Pattern NAME = Pattern.compile("(?!" + PREFIX + ")[a-z0-9][a-z0-9._-]{0,63}");
+    private static final String NAME_RULE = "1 to 64 of a-z 0-9 . _ - , starting with a letter or digit, and not with " + PREFIX;
     private static final Pattern HEX = Pattern.compile("[0-9a-f]{64}");
     private static final String TAG = "sha256";
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -86,8 +90,8 @@ public final class ApiKeys {
     record Line(String text, String name, byte[] digest, LocalDate created) {}
 
     /**
-     * Whether a key may be called this: 1 to 64 of {@code a-z 0-9 . _ -}, starting with a letter or digit, and not
-     * {@value #DEFAULT_NAME}.
+     * Whether a key may be called this: 1 to 64 of {@code a-z 0-9 . _ -}, starting with a letter or digit but not with
+     * {@value #PREFIX}, and not {@value #DEFAULT_NAME}.
      */
     public static boolean validName(String name) {
         return name != null && NAME.matcher(name).matches() && !name.equals(DEFAULT_NAME);
@@ -165,6 +169,7 @@ public final class ApiKeys {
     private static List<Line> lines(String text) {
         List<Line> out = new ArrayList<>();
         Map<String, Integer> names = new HashMap<>();
+        Map<String, Integer> hashes = new HashMap<>();   // one key under two names: revoking one would leave it working
         int number = 0;
         for (String raw : text.lines().toList()) {
             number++;
@@ -174,7 +179,7 @@ public final class ApiKeys {
             if (f.length != 3)
                 throw malformed(number, "expected NAME sha256:HASH created=DATE");
             if (!NAME.matcher(f[0]).matches())
-                throw malformed(number, "a name is 1 to 64 of a-z 0-9 . _ - , starting with a letter or digit");
+                throw malformed(number, "a name is " + NAME_RULE);
             if (f[0].equals(DEFAULT_NAME))
                 throw malformed(number, "the name " + DEFAULT_NAME + " is reserved for --api-key's key");
             Integer first = names.putIfAbsent(f[0], number);
@@ -184,6 +189,8 @@ public final class ApiKeys {
             if (!f[1].substring(0, colon).equals(TAG)) throw malformed(number, "an unknown hash tag (only sha256: is known)");
             String hex = f[1].substring(colon + 1);
             if (!HEX.matcher(hex).matches()) throw malformed(number, "a sha256: hash is 64 lowercase hex digits");
+            Integer same = hashes.putIfAbsent(hex, number);
+            if (same != null) throw malformed(number, "the same key as line " + same + ": revoking one name would leave it working");
             if (!f[2].startsWith("created=")) throw malformed(number, "expected created=DATE");
             LocalDate created;
             try { created = LocalDate.parse(f[2].substring("created=".length())); }
@@ -211,7 +218,7 @@ public final class ApiKeys {
         if (DEFAULT_NAME.equals(name))
             throw new IllegalArgumentException("the name " + DEFAULT_NAME + " is reserved for --api-key's key; choose another");
         if (!validName(name))
-            throw new IllegalArgumentException("a key's name is 1 to 64 of a-z 0-9 . _ - , starting with a letter or digit");
+            throw new IllegalArgumentException("a key's name is " + NAME_RULE);
     }
 
     /** SHA-256 of the token's UTF-8 bytes: what the file holds, and what the server compares. */

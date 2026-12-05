@@ -298,7 +298,7 @@ key as `Authorization: Bearer <key>`, which an OpenAI client does with `api_key=
 - **Making one.** `add NAME` makes a key, `fxk_` and 32 random bytes (base64url), adds its line to the file (making
   the file, and its directory, if missing), and prints the key to stdout, once, with "Shown once: store it now." on stderr. Nothing
   keeps the key: lost, revoke it and add another. A key that can't be printed (stdout closed) isn't added. A name is 1 to 64 of `a-z 0-9 . _ -`, starting with a letter or
-  digit, and is unique in the file; `default` is `--api-key`'s.
+  digit (but not `fxk_`, which would put the key prefix in the log), and is unique in the file; `default` is `--api-key`'s.
 - **The file** holds one line per key, `NAME sha256:<hash> created=<date>`, with blank lines and `#` comments
   allowed. It holds the key's SHA-256, never the key, so reading it gives no key away. A fast hash is right for a
   key of 256 random bits, where a slow one, as a password needs, would protect nothing and cost every request.

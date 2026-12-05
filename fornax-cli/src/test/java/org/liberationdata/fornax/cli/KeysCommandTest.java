@@ -89,6 +89,8 @@ class KeysCommandTest {
         assertEquals(2, run("server", "keys", "add", "Bad Name", "--file", f));
         assertTrue(err().contains("a key's name is 1 to 64 of a-z 0-9 . _ -"), err());
         assertFalse(err().contains("Bad Name"), "a name that may be a pasted key isn't echoed");
+        assertEquals(2, run("server", "keys", "add", "fxk_ci", "--file", f));   // a name with the key prefix: in every log line
+        assertTrue(err().contains("not with fxk_"), err());
         assertEquals(2, run("server", "keys", "add", "default", "--file", f));
         assertTrue(err().contains("default is --api-key's"), err());
         assertEquals(2, run("server", "keys", "list", "extra", "--file", f));
