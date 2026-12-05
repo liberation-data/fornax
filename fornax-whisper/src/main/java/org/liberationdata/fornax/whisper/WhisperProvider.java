@@ -11,11 +11,9 @@ import org.liberationdata.fornax.api.Transcription;
 import org.liberationdata.fornax.api.internal.Languages;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.spi.LocalProvider;
-import org.liberationdata.fornax.hub.FornaxHub;
 
 import java.nio.file.Path;
 import java.util.EnumSet;
-import java.util.Map;
 import java.util.Set;
 
 /**
@@ -35,12 +33,12 @@ public final class WhisperProvider extends InProcessProvider {
         public Factory() {}
 
         @Override public LocalProvider create(FornaxConfig config, Shared shared) {
-            return new WhisperProvider(shared, FornaxHub.standard());
+            return new WhisperProvider(shared);
         }
     }
 
-    WhisperProvider(Shared shared, FornaxHub hub) {
-        super(shared, EnumSet.of(Capability.TRANSCRIPTION), Map.of(), hub);
+    WhisperProvider(Shared shared) {
+        super(shared, EnumSet.of(Capability.TRANSCRIPTION));
     }
 
     @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits); }

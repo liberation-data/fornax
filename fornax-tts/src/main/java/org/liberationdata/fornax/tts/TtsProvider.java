@@ -10,11 +10,9 @@ import org.liberationdata.fornax.api.Speech;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.internal.Wav;
 import org.liberationdata.fornax.api.spi.LocalProvider;
-import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelCatalog;
 
 import java.util.EnumSet;
-import java.util.Map;
 import java.util.Set;
 
 /**
@@ -34,12 +32,12 @@ public final class TtsProvider extends InProcessProvider {
         public Factory() {}
 
         @Override public LocalProvider create(FornaxConfig config, Shared shared) {
-            return new TtsProvider(shared, FornaxHub.standard());
+            return new TtsProvider(shared);
         }
     }
 
-    TtsProvider(Shared shared, FornaxHub hub) {
-        super(shared, EnumSet.of(Capability.SPEECH), Map.of(), hub);
+    TtsProvider(Shared shared) {
+        super(shared, EnumSet.of(Capability.SPEECH));
     }
 
     @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits); }

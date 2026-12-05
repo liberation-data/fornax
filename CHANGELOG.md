@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- The in-process providers share a `LocalRuntime` (fornax-core), so that Fornax4j Server can run its routes on them
+  later: one `ModelPool`, one `LocalModels` and the async threads, made from one `Settings` record (hub, budget, idle
+  timeout, context size, `parallel`, the models it starts with, downloads, wording, pulls, log). `Fornax.open()` gives
+  none, and its providers get `Settings.defaults()`, which are the settings they had before (a 24 GB budget, 15 minutes
+  idle, an 8192-token context, one slot, downloads on first use). A server makes its own and puts it in the providers'
+  shared state first (`SharedState.put`). Only the logger has changed: "downloading" and "loading" lines go to
+  `System.Logger` `org.liberationdata.fornax.LocalRuntime` rather than each provider's own. A call whose model the lookup
+  refuses (a name of another kind, a file that isn't a GGUF) throws `ModelRefusedException`, still an
+  `IllegalArgumentException`, so it can be told apart from a fault in the rest of the request. `InProcessProvider` has
+  `slots(found)` and `extraBytes(found)` for the lease, and fornax-llama's provider counts a chat model's slots and their
+  KV cache as the server does: the rule is now one class, fornax-llama's `ChatSlots`, which the server uses too.
+
 - fornax-api draws images and speaks text (#324): `Capability.IMAGE` is an `ImageMaker` (`generate(prompt)`,
   `generate(ImageRequest)` and `generateAsync`; an `ImageRequest` has the size, `n`, `steps`, `cfgScale` and `seed` that
   `/v1/images/generations` takes, and an `Image` is a PNG's bytes with its width and height), and `Capability.SPEECH` a

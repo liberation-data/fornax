@@ -10,14 +10,12 @@ import org.liberationdata.fornax.api.ImageRequest;
 import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.spi.LocalProvider;
-import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelCatalog;
 
 import java.awt.image.BufferedImage;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -40,12 +38,12 @@ public final class DiffusionProvider extends InProcessProvider {
         public Factory() {}
 
         @Override public LocalProvider create(FornaxConfig config, Shared shared) {
-            return new DiffusionProvider(shared, FornaxHub.standard());
+            return new DiffusionProvider(shared);
         }
     }
 
-    DiffusionProvider(Shared shared, FornaxHub hub) {
-        super(shared, EnumSet.of(Capability.IMAGE), Map.of(), hub);
+    DiffusionProvider(Shared shared) {
+        super(shared, EnumSet.of(Capability.IMAGE));
     }
 
     @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits); }

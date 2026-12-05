@@ -42,6 +42,16 @@ class InProcessProviderTest {
     @AfterEach
     void closeShared() { shared.close(); }
 
+    /**
+     * The default settings over {@code hub}, but with a tiny embedding model known by name, downloads as given, and
+     * these models to start with.
+     */
+    static LocalRuntime.Settings settings(FornaxHub hub, boolean allowDownloads, String... models) {
+        var d = LocalRuntime.Settings.defaults(hub);
+        return new LocalRuntime.Settings(hub, d.budgetBytes(), d.idleTimeout(), d.contextSize(), d.parallel(), List.of(models),
+                allowDownloads, Map.of("tiny-embedding", "org/tiny-embedding-GGUF:tiny.gguf"), d.wording(), d.pulls(), d.log());
+    }
+
     FornaxHub hub() {
         return FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(true).token(null).build();
     }
@@ -348,6 +358,142 @@ class InProcessProviderTest {
         }
     }
 
+    // ---- what the lookup refuses, and what the request does ----
+
+    /**
+     * A name of another kind is the lookup's refusal, a ModelRefusedException (a server's 400 on model), with the
+     * lookup's message; sync and async alike, and before anything loads.
+     */
+    @Test
+    void aModelTheLookupRefusesIsModelRefused() throws Exception {
+        try (var p = new Echo(shared, hub())) {
+            var e = assertThrows(ModelRefusedException.class, () -> p.call("kokoro", Capability.CHAT, (Engine x) -> "no"));
+            assertTrue(e.getMessage().startsWith("kokoro is a"), e.getMessage());
+            assertTrue(e.getMessage().contains("chat takes"), e.getMessage());
+            assertInstanceOf(IllegalArgumentException.class, e.getCause());
+            assertEquals(e.getMessage(), e.getCause().getMessage());
+            var async = assertThrows(ExecutionException.class, () -> p.callAsync("kokoro", Capability.CHAT,
+                    (Engine x, CompletableFuture<String> out) -> "no").get(10, TimeUnit.SECONDS)).getCause();
+            assertInstanceOf(ModelRefusedException.class, async);
+            String file = chatGguf("x.gguf").toString();
+            var path = assertThrows(ModelRefusedException.class, () -> p.call(file, Capability.IMAGE,
+                    (Engine x) -> "no"), "a set named by path");
+            assertTrue(path.getMessage().contains("needs several files"), path.getMessage());
+            assertTrue(p.loaded.isEmpty());
+        }
+    }
+
+    /** A load the engine refuses as an IllegalArgumentException (a file it has no model for) is the model's fault too. */
+    @Test
+    void aLoadThatRefusesTheModelIsModelRefused() throws Exception {
+        try (var p = new Echo(shared, hub())) {
+            Chat chat = p.open(chatGguf("model.gguf").toString()).as(Chat.class);
+            p.onLoad = () -> { throw new IllegalArgumentException("model.gguf: no model this engine runs"); };
+            var e = assertThrows(ModelRefusedException.class, () -> chat.chat(List.of(Message.user("hi"))));
+            assertEquals("model.gguf: no model this engine runs", e.getMessage());
+        }
+    }
+
+    /** The request's own fault, from the work on the model, stays a plain IllegalArgumentException: not the model's. */
+    @Test
+    void theRequestsOwnFaultIsAPlainIllegalArgument() throws Exception {
+        try (var p = new Echo(shared, hub())) {
+            Chat chat = p.open(chatGguf("model.gguf").toString()).as(Chat.class);
+            var e = assertThrows(IllegalArgumentException.class, () -> chat.chat(List.of(Message.user("fail"))));
+            assertFalse(e instanceof ModelRefusedException);
+            var async = assertThrows(ExecutionException.class,
+                    () -> chat.chatAsync(List.of(Message.user("fail"))).get(10, TimeUnit.SECONDS)).getCause();
+            assertFalse(async instanceof ModelRefusedException);
+        }
+    }
+
+    /**
+     * With downloads off (a server's runtime), a model of its own that isn't here is an UnknownModelException (a 404),
+     * not a refusal; open() says so with the runtime's wording rather than returning null, which Fornax would turn into
+     * a bare "no model here". A name nothing could find is still null, for the next provider.
+     */
+    @Test
+    void aModelNotServedIsUnknownWithTheRuntimesWording() throws Exception {
+        shared.put(LocalRuntime.class, new LocalRuntime(settings(hub(), false)));
+        try (var p = new Echo(shared, hub())) {
+            var open = assertThrows(UnknownModelException.class, () -> p.open("qwen3-4b"));
+            assertTrue(open.getMessage().contains("Download it first: fornax pull qwen3-4b"), open.getMessage());
+            var embedding = assertThrows(UnknownModelException.class, () -> p.open("tiny-embedding"), "known by name, not downloaded");
+            assertTrue(embedding.getMessage().contains("isn't downloaded"), embedding.getMessage());
+            assertThrows(UnknownModelException.class, () -> p.open("org/model-GGUF:Q4_K_M"), "a reference");
+            String path = chatGguf("other.gguf").toString();
+            var file = assertThrows(UnknownModelException.class, () -> p.open(path), "a file it wasn't started with");
+            assertTrue(file.getMessage().contains("isn't one this application was started with"), file.getMessage());
+            assertNull(p.open("no such model"));
+            var call = assertThrows(IllegalArgumentException.class, () -> p.call("qwen3-4b", Capability.CHAT, (Engine x) -> "no"));
+            assertInstanceOf(UnknownModelException.class, call);
+            assertFalse(call instanceof ModelRefusedException);
+        }
+    }
+
+    // ---- slots, extra bytes and warming ----
+
+    /** A model's slots and extra bytes are its lease's: two calls at once on one model, its size counting the extra. */
+    @Test
+    void aModelsSlotsAndExtraBytesAreItsLease() throws Exception {
+        try (var p = new Echo(shared, hub())) {
+            p.slots = 2;
+            p.extraBytes = 1000;
+            Path path = chatGguf("model.gguf");
+            Chat chat = p.open(path.toString()).as(Chat.class);
+            p.blockUntilStopped = true;
+            var a = chat.chatAsync(List.of(Message.user("a")));
+            var b = chat.chatAsync(List.of(Message.user("b")));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (p.threads.size() < 2 && System.nanoTime() < deadline) LockSupport.parkNanos(1_000_000);
+            assertEquals(2, p.threads.size(), "both under way at once: one slot would hold the second back");
+            assertEquals(1, p.loaded.size(), "one model, two slots");
+            assertEquals(Files.size(path) + 1000, p.pool().entries().getFirst().sizeBytes());
+            p.blockUntilStopped = false;
+            assertEquals("a", a.get(10, TimeUnit.SECONDS).text());
+            assertEquals("b", b.get(10, TimeUnit.SECONDS).text());
+        }
+    }
+
+    /** By default one slot and no extra: a second call waits for the first, and the size is the file's. */
+    @Test
+    void byDefaultAModelTakesOneCallAndCountsItsFiles() throws Exception {
+        try (var p = new Echo(shared, hub())) {
+            Path path = chatGguf("model.gguf");
+            Chat chat = p.open(path.toString()).as(Chat.class);
+            p.blockUntilStopped = true;
+            var a = chat.chatAsync(List.of(Message.user("a")));
+            var b = chat.chatAsync(List.of(Message.user("b")));
+            assertTrue(p.started.await(10, TimeUnit.SECONDS));
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(200));
+            assertEquals(1, p.threads.size(), "the second waits for the model");
+            assertEquals(Files.size(path), p.pool().entries().getFirst().sizeBytes());
+            p.blockUntilStopped = false;
+            a.get(10, TimeUnit.SECONDS);
+            b.get(10, TimeUnit.SECONDS);
+        }
+    }
+
+    /**
+     * A provider registers its uses (not its other traits) with the runtime when it is made, so the runtime's warm()
+     * loads a model it was started with through it, with its hooks, and a call after finds it loaded.
+     */
+    @Test
+    void theRuntimeWarmsAModelThroughTheProviderForItsUse() throws Exception {
+        Path path = chatGguf("model.gguf");
+        shared.put(LocalRuntime.class, new LocalRuntime(settings(hub(), false, path.toString())));
+        try (var p = new Echo(shared, hub())) {
+            p.extraBytes = 7;
+            LocalRuntime r = LocalRuntime.in(shared);
+            assertEquals(Set.of(Capability.CHAT, Capability.EMBEDDING), r.leasable(), "its uses: vision is a trait");
+            r.warm();
+            assertEquals(1, p.loaded.size());
+            assertEquals(Files.size(path) + 7, p.pool().entries().getFirst().sizeBytes());
+            assertEquals("hi", p.open(path.toString()).as(Chat.class).chat(List.of(Message.user("hi"))).text());
+            assertEquals(1, p.loaded.size(), "loaded by warm(), not again");
+        }
+    }
+
     /** An engine whose chat answers with the last message, and whose embeddings are an engine call for each text. */
     static final class Echo extends InProcessProvider {
         final List<Engine> loaded = new CopyOnWriteArrayList<>();
@@ -359,9 +505,19 @@ class InProcessProviderTest {
         /** Run as a model loads, before it is made: to close or fail meanwhile. */
         volatile Runnable onLoad;
 
+        /** What {@link #slots} and {@link #extraBytes} give: the hooks' defaults unless a test sets them. */
+        volatile int slots = 1;
+        volatile long extraBytes;
+
+        /** Over the runtime in {@code shared}: the one there, else one {@link #withRuntime} makes over {@code hub}. */
         Echo(Shared shared, FornaxHub hub) {
-            super(shared, EnumSet.of(Capability.CHAT, Capability.VISION, Capability.EMBEDDING),
-                    Map.of("tiny-embedding", "org/tiny-embedding-GGUF:tiny.gguf"), hub);
+            super(withRuntime(shared, hub), EnumSet.of(Capability.CHAT, Capability.VISION, Capability.EMBEDDING));
+        }
+
+        /** {@code shared}, with a runtime of the default settings over {@code hub}, its embedding model a tiny one. */
+        static Shared withRuntime(Shared shared, FornaxHub hub) {
+            shared.get(LocalRuntime.class, () -> new LocalRuntime(settings(hub, true)));
+            return shared;
         }
 
         @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits); }
@@ -372,6 +528,10 @@ class InProcessProviderTest {
             loaded.add(e);
             return e;
         }
+
+        @Override protected int slots(Found found) { return slots; }
+
+        @Override protected long extraBytes(Found found) { return extraBytes; }
 
         @Override protected void stop(AutoCloseable model) {
             ((Engine) model).stopped = true;
