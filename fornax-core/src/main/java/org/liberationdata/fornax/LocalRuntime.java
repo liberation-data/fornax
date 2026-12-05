@@ -188,7 +188,8 @@ public final class LocalRuntime implements AutoCloseable {
      * {@link LocalModels#use} says it is, and leaves it in the pool, so the first request doesn't wait for it: as a
      * server does before it answers. A reference just downloaded has a header to read, which may say otherwise.
      *
-     * @throws IllegalStateException for a model whose use no provider here runs, before it is downloaded
+     * @throws IllegalStateException for a model whose use no provider here runs, before it is downloaded (but after,
+     *         for a reference whose header, read once downloaded, names a use no provider here runs)
      * @throws RuntimeException      as {@link LocalModels#find} and the provider's lease throw, for a model that won't
      *                               download or load
      */
